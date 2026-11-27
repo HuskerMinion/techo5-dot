@@ -252,28 +252,32 @@ adopt_audio() {
 	$BB sync
 }
 
-# --- The codec paths Fire OS sets for each output, /system/etc/audio_device.xml. The Echo 2nd gen's
-# speaker EQ (the biquad coefficients of its ext_speaker_output path) is in it, and without them its
-# speaker is silent; echod reads them from the store. Amazon's too, so adopted the same way, once. It is
-# checked by its own presence, not MBCL.cfg's: a unit that adopted the coefficients above before this
-# existed has those and not this. A biscuit takes its copy as well; nothing there needs it.
-adopt_audio_device() {
+# --- Files from the system partition's /system/etc that echod reads from the store. Not ours to ship,
+# so adopted the same way, once each, each checked by its own presence: a unit that adopted the
+# coefficients above before a file was added here has those and not it. A biscuit takes its copies as
+# well; nothing there needs them.
+#   audio_device.xml   the codec paths for each output. The Echo 2nd gen's speaker EQ (the biquad
+#                      coefficients of its ext_speaker_output path) is in it; without them its speaker
+#                      is silent.
+#   VolumeCurves.xml   the level each volume step plays at, per output and stream. The Echo 2nd gen's
+#                      speaker follows it (echod speaker/vendor_volume.go).
+adopt_system_etc() {
 	[ -d $S ] || return 0
-	{ [ -e $S/audio_device.xml ] || [ -e $S/audio_device.xml.missing ]; } && return 0
+	{ [ -e $S/$1 ] || [ -e $S/$1.missing ]; } && return 0
 	if $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
-		if $BB cp /android/system/etc/audio_device.xml $S/audio_device.xml.new 2>/dev/null; then
-			$BB mv $S/audio_device.xml.new $S/audio_device.xml
-			say "audio_device.xml adopted from the system partition"
+		if $BB cp /android/system/etc/$1 $S/$1.new 2>/dev/null; then
+			$BB mv $S/$1.new $S/$1
+			say "$1 adopted from the system partition"
 		else
 			# Not looked for again on every boot: the system partition is not mounted for nothing.
-			$BB rm -f $S/audio_device.xml.new
-			: > $S/audio_device.xml.missing
-			say "no audio_device.xml on the system partition"
+			$BB rm -f $S/$1.new
+			: > $S/$1.missing
+			say "no $1 on the system partition"
 		fi
 		$BB umount /android
 		$BB sync
 	else
-		say "no system partition to adopt audio_device.xml from"
+		say "no system partition to adopt $1 from"
 	fi
 }
 
@@ -299,7 +303,8 @@ if [ ! -e $FW/WIFI_RAM_CODE_8163 ]; then
 	fi
 	$BB sync
 fi
-adopt_audio_device
+adopt_system_etc audio_device.xml
+adopt_system_etc VolumeCurves.xml
 if [ -e $FW/WIFI_RAM_CODE_8163 ]; then
 	[ -L /etc/firmware ] || $BB rm -rf /etc/firmware
 	$BB ln -sfn $FW /etc/firmware

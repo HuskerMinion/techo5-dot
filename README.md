@@ -392,10 +392,12 @@ The Echo Dot 5th gen (2022, `cannoli`) is a different machine: a MediaTek MT8519
 two boot slots. Fire OS stays in slot A, rooted by [firebreak](https://github.com/Gamer92000/firebreak)'s
 cannoli route, and starts on every ordinary power-on. TECHO5 Linux goes in slot B and starts when
 Volume-Up is held at power-on. Its image is the unit's own signed kernel with TECHO5's ramdisk, built on
-your computer from that unit's backup. A reboot from Linux lands in Fire OS, unless
-`tools/cannoli-boot-default.py` has turned this around: then the Dot boots TECHO5 by default, a reboot
-from Linux comes back to Linux, and Fire OS starts when Volume-Up is held. The same tool, run from Linux
-over SSH, makes Fire OS the default again. The rooted slot A has Fire OS's OTA autostart off.
+your computer from that unit's backup. The rooted slot A has Fire OS's OTA autostart off.
+
+As installed, a reboot from Linux lands in Fire OS. `tools/cannoli-boot-default.py` can turn the button
+around: the Dot then boots TECHO5 by default, a reboot from Linux comes back to Linux, and Fire OS starts
+when Volume-Up is held. Run over SSH from Linux, the same tool makes Fire OS the default again, which is
+the way back on a Dot whose Volume-Up doesn't work.
 
 > **Working on one unit.** TECHO5's slot B is built for Fire OS NS6575/8349 (its kernel modules' CRCs
 > and the stock boot FIT are 8349's). The installer upgrades an older unit to it, one-way, after asking,

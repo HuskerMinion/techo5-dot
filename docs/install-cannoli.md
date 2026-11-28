@@ -216,6 +216,7 @@ button held then boots TECHO5, and holding Volume-Up at power-on boots Fire OS:
 python3 tools/cannoli-boot-default.py --serial <serial> probe     # RAM test, twice: no button, then Volume-Up
 python3 tools/cannoli-boot-default.py --serial <serial> techo5    # from rooted Fire OS
 python3 tools/cannoli-boot-default.py --serial <serial> fireos    # back to Fire OS by default
+python3 tools/cannoli-boot-default.py --serial <serial> --ssh root@<address> fireos   # the same, from TECHO5
 ```
 
 Why it works this way, and not by selecting slot B:
@@ -258,7 +259,8 @@ The input and every output are pinned by sha256.
 What changes once TECHO5 is the default:
 
 - A `reboot` from Fire OS lands in TECHO5, and so does a reboot from Linux (`reboot`, a restart from Home
-  Assistant, an update's restart). To reach Fire OS, hold Volume-Up at power-on (about 5 s).
+  Assistant, an update's restart). To reach Fire OS, hold Volume-Up at power-on (about 5 s). Without a
+  working Volume-Up, run `fireos` from TECHO5 with `--ssh` ([Going back](#going-back)).
 - A `boot_b` that doesn't boot means a reboot loop (`bootm` fails, then `reset`). Volume-Up at power-on
   gets out of it into Fire OS.
 - If slot A's U-Boot itself fails to start, only firebreak's BL2 route over the soldered pads gets

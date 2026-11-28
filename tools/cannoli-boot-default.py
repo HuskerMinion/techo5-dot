@@ -4,6 +4,7 @@
     python3 tools/cannoli-boot-default.py --serial <serial> probe            # RAM test, writes nothing
     python3 tools/cannoli-boot-default.py --serial <serial> techo5           # TECHO5 by default
     python3 tools/cannoli-boot-default.py --serial <serial> fireos           # back to Fire OS by default
+    python3 tools/cannoli-boot-default.py --serial <serial> --ssh root@<address> fireos   # the same, from TECHO5
 
 The unit keeps one boot selection, slot A, and slot A's U-Boot (firebreak's root-a, from the unit's
 bundle) reads the CPLD's Volume-Up twice at power-on. As built by cannoli-os-builder it loads boot_b
@@ -19,15 +20,19 @@ CVE-2026-46728 route). Input and output are pinned by sha256, so only firebreak'
   probe   loads a test U-Boot into RAM through BL2 (firebreak's listener; the USB pads soldered) that
           only reports the decision: fastboot's product reads cannoli-keys-<read1>-<read2>-<U|N>, U for
           TECHO5, N for Fire OS. Run it once without a button and once with Volume-Up held.
-  techo5  from rooted Fire OS (or TWRP): checks uboot_a holds a known image, pushes the new one, checks
-  fireos  it on the unit, writes it with ubiupdatevol and reads it back. A readback that differs puts
-          the previous image back before anything reboots.
+  techo5  from rooted Fire OS (or TWRP) over adb, or from TECHO5 over SSH (--ssh): checks uboot_a holds
+  fireos  a known image, pushes the new one, checks it on the unit, writes it (ubiupdatevol; on TECHO5,
+          ubiblock update) and reads it back. A readback that differs puts the previous image back before
+          anything reboots. The write runs on the unit in a session of its own, so a USB cable or Wi-Fi
+          that drops does not cut it short, and Ctrl-C is ignored until it is written and read back.
 
-Once TECHO5 is the default, Fire OS is Volume-Up at power-on; a reboot from Fire OS lands in TECHO5.
-docs/install-cannoli.md has the details and the way back.
+Once TECHO5 is the default, Fire OS is Volume-Up at power-on; a reboot from Fire OS lands in TECHO5. On a
+unit whose Volume-Up does not work, `--ssh root@<address> fireos` from TECHO5 is the way back.
+docs/install-cannoli.md has the details.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -37,7 +42,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from techo5lib import CONSOLE_TECHO5, Adb, confirm, fail, interactive, list_consoles, note, run_main, step, wait_for  # noqa: E402
+from techo5lib import (CONSOLE_TECHO5, Adb, confirm, fail, interactive, list_consoles, note, run_main, step,  # noqa: E402
+                       tool, wait_for)
 
 # firebreak's root-a uboot_a, as cannoli-os-builder builds it for 8349 (bundle.json's uboot_a; the same
 # for every unit), and the U-Boot payload inside it.
@@ -80,6 +86,9 @@ PROBE_PATCH = TECHO5_PATCH + (
 )
 
 STAGE = '/data/local/tmp/techo5-uboot_a.img'
+# On TECHO5: in memory (/ and /data share one nearly full ubifs), in the root-only /run/techo5.
+TECHO5_STAGE = '/run/techo5/uboot_a.img'
+TECHO5_WRITER = '/run/techo5/ubiblock-update'
 END = 'T5-END'
 
 
@@ -198,6 +207,55 @@ def probe(a, image):
 
 # ---------------------------------------------------------------------------------------------- write
 
+def uninterrupted(unit):
+    """install-cannoli.py's uninterrupted(): SIGINT ignored, and adb or ssh started with no terminal and,
+    on Windows, in a process group of its own, out of the console's Ctrl-C, until the block ends."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'install-cannoli.py')
+    spec = importlib.util.spec_from_file_location('install_cannoli', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.uninterrupted(unit)
+
+
+class Ssh:
+    """TECHO5 on the unit over SSH (root@<address>, with the key install-cannoli.py set up), shaped like
+    techo5lib's Adb where write() uses it: sh, push, state, root, reboot, and the stdin and spawn that
+    uninterrupted() sets. A connection that is gone answers '', as adb's does."""
+
+    def __init__(self, host, key=None, exe='ssh'):
+        self.cmd = tool(exe) + ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=5',
+                                '-o', 'ServerAliveCountMax=3'] + (['-i', key] if key else []) + [host]
+        self.stdin, self.spawn = None, {}
+
+    def run(self, command, stdin=None, timeout=60):
+        try:
+            return subprocess.run(self.cmd + [command], stdin=stdin or self.stdin or subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, **self.spawn)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(self.cmd, 255, b'', b'no answer in %d s' % timeout)
+
+    def sh(self, command):
+        r = self.run(command)
+        # 255 is ssh's own failure (no connection), not the command's exit code.
+        return '' if r.returncode == 255 else r.stdout.decode('utf-8', 'replace').replace('\r\n', '\n').strip()
+
+    def state(self):
+        return 'techo5' if self.sh('echo up') == 'up' else ''
+
+    def root(self):
+        pass
+
+    def push(self, local, remote, **_):
+        with open(local, 'rb') as f:
+            r = self.run('umask 077; cat > %s' % remote, stdin=f, timeout=300)
+        if r.returncode != 0:
+            fail('copying %s to the unit over SSH failed: %s'
+                 % (os.path.basename(local), r.stderr.decode('utf-8', 'replace').strip()))
+
+    def reboot(self, target=None):
+        self.run('reboot', timeout=20)
+
+
 def checked(adb, command, what):
     out = adb.sh('%s; echo %s' % (command, END))
     if not out.endswith(END):
@@ -213,34 +271,71 @@ def volume_sha1(adb, node):
     return h
 
 
+def detached(unit, command, done, seconds=180, every=1):
+    """Runs command on the unit in a session of its own (setsid, HUP ignored) and waits for the exit code
+    it leaves in done. A USB cable or Wi-Fi that drops ends adb's or ssh's shell, and must not end a
+    uboot_a write with it: the write goes on, and this waits for the unit to answer again. None when no
+    exit code came in that time."""
+    if "'" in command:
+        raise ValueError('a detached command is quoted with single quotes: %r' % command)
+    # HUP is ignored before the fork, not only in the new session: the shell's session ends as soon as it
+    # has started the job, and on TECHO5 its SIGHUP otherwise reached the job before setsid had run. An
+    # ignored signal stays ignored through fork and exec. The command runs in a subshell of its own, so
+    # nothing in it can skip the line that records its exit code.
+    unit.sh("rm -f {d} {d}.tmp {d}.log; (trap '' HUP INT TERM PIPE; S=$(command -v setsid); $S sh -c '"
+            "({c}) </dev/null >{d}.log 2>&1; echo rc=$? >{d}.tmp; mv {d}.tmp {d}' </dev/null >/dev/null 2>&1 &)"
+            .format(d=done, c=command))
+    start, away = time.time(), False
+    while time.time() - start < seconds:
+        out = unit.sh('cat %s 2>/dev/null; echo %s' % (done, END))
+        if out.endswith(END):
+            m = re.match(r'rc=(\d+)', out)
+            if m:
+                return int(m[1])
+            if away:
+                note('the unit answers again; the write is still going')
+                away = False
+        elif not away:
+            note('no answer from the unit: waiting for it (the write goes on without this connection)')
+            away = True
+        time.sleep(every)
+    return None
+
+
 def write(a, imgs, target):
-    adb = Adb(a.serial, a.adb)
-    state = adb.state()
-    if state not in ('device', 'recovery'):
-        fail('the unit is not on adb (%r): boot Fire OS (no button, or Volume-Up held if TECHO5 is already '
-             'the default) or TWRP, then run this again' % state)
-    if adb.sh('id -u') != '0':
-        adb.root()
-        if adb.sh('id -u') != '0':
-            fail('adb on the unit is not root: this needs firebreak\'s rooted slot A or TWRP')
-    if state == 'device' and adb.sh('getprop ro.boot.slot_suffix') != '_a':
-        fail('Fire OS is not running from slot A')
-    found = checked(adb, 'for d in /sys/class/ubi/ubi0_*; do [ "$(cat $d/name 2>/dev/null)" = uboot_a ] && '
-                         'echo "${d##*/} $(cat $d/data_bytes)"; done', 'the uboot_a volume').split()
+    if a.ssh:
+        unit, stage = Ssh(a.ssh, a.ssh_key, a.ssh_exe), TECHO5_STAGE
+        if unit.state() != 'techo5':
+            fail('no answer over SSH from %s: is TECHO5 up, and is this its key (--ssh-key)?' % a.ssh)
+        if unit.sh('id -u') != '0':
+            fail('SSH on the unit is not root (%s): pass root@<address>' % a.ssh)
+    else:
+        unit, stage = Adb(a.serial, a.adb), STAGE
+        state = unit.state()
+        if state not in ('device', 'recovery'):
+            fail('the unit is not on adb (%r): boot Fire OS (no button, or Volume-Up held if TECHO5 is already '
+                 'the default) or TWRP, then run this again; from TECHO5, pass --ssh root@<address>' % state)
+        if unit.sh('id -u') != '0':
+            unit.root()
+            if unit.sh('id -u') != '0':
+                fail('adb on the unit is not root: this needs firebreak\'s rooted slot A or TWRP')
+        if state == 'device' and unit.sh('getprop ro.boot.slot_suffix') != '_a':
+            fail('Fire OS is not running from slot A')
+    found = checked(unit, 'for d in /sys/class/ubi/ubi0_*; do [ "$(cat $d/name 2>/dev/null)" = uboot_a ] && '
+                          'echo "${d##*/} $(cat $d/data_bytes)"; done', 'the uboot_a volume').split()
     if len(found) != 2 or int(found[1]) != IMAGE_SIZE:
         fail('no uboot_a volume of %d bytes on the unit (%r)' % (IMAGE_SIZE, found))
     node = '/dev/' + found[0]
-    if checked(adb, 'command -v ubiupdatevol', 'ubiupdatevol') == '':
-        fail('the unit has no ubiupdatevol')
 
     known = {sha1(data): name for name, data in imgs.items() if name != 'probe'}
-    now = volume_sha1(adb, node)
+    now = volume_sha1(unit, node)
     if now not in known:
         fail('uboot_a on the unit (sha1 %s) is neither root-a nor TECHO5\'s: not touching it' % now)
     if known[now] == target:
         print('   uboot_a already boots %s by default; nothing to do' % ('TECHO5' if target == 'techo5' else 'Fire OS'))
         return
     previous, image = imgs[known[now]], imgs[target]
+    writer = techo5_writer(a, unit) if a.ssh else fireos_writer(unit)
 
     step('Writing uboot_a (%s, %s)' % (node, 'TECHO5 by default' if target == 'techo5' else 'Fire OS by default'))
     lines = ['This rewrites slot A\'s U-Boot, which starts every boot of the unit.',
@@ -248,53 +343,101 @@ def write(a, imgs, target):
     if target == 'techo5':
         lines += ['Afterwards a power-on without a button boots TECHO5; Fire OS is Volume-Up held at power-on.']
     confirm(a.force, lines, word='WRITE')
-    put(adb, node, image, 'the new uboot_a', previous=previous)
+    note('Ctrl-C is ignored until uboot_a is written and read back')
+    try:
+        with uninterrupted(unit):
+            put(unit, node, image, 'the new uboot_a', stage, writer, previous=previous)
+    finally:
+        if writer.startswith(TECHO5_WRITER):
+            unit.sh('rm -f ' + TECHO5_WRITER)
     print('   uboot_a written and read back (sha1 %s)' % sha1(image))
     if a.reboot:
-        reboot(a, adb, target)
+        reboot(a, unit, target)
     else:
         note('the change takes effect at the next boot')
 
 
-def put(adb, node, image, what, previous=None):
-    """Writes image to uboot_a and reads it back. previous, when given, is what was there: a readback
-    that differs puts it back (checked the same way) before failing."""
+def fireos_writer(adb):
+    if checked(adb, 'command -v ubiupdatevol', 'ubiupdatevol') == '':
+        fail('the unit has no ubiupdatevol')
+    return 'ubiupdatevol'
+
+
+def techo5_writer(a, unit):
+    """What writes uboot_a on TECHO5: its own ubiblock (cmd/ubiblock) once that has `update`, else the one
+    built here (--ubiblock), copied into memory for this run."""
+    def has_update(exe):
+        return checked(unit, '%s 2>&1 | grep -c "ubiblock update"' % exe, 'ubiblock') not in ('', '0')
+    if has_update('ubiblock'):
+        return 'ubiblock update'
+    if not a.ubiblock or not os.path.exists(a.ubiblock):
+        fail("this TECHO5's ubiblock has no `update` yet, and there is no %s to copy over: build it (GOOS=linux "
+             'GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o bin/ubiblock ./cmd/ubiblock) or pass --ubiblock'
+             % a.ubiblock)
+    unit.push(a.ubiblock, TECHO5_WRITER)
+    unit.sh('chmod 700 ' + TECHO5_WRITER)
+    if not has_update(TECHO5_WRITER):
+        unit.sh('rm -f ' + TECHO5_WRITER)
+        fail('%s has no `update`: is it cmd/ubiblock built for the unit (GOARCH=arm)?' % a.ubiblock)
+    return TECHO5_WRITER + ' update'
+
+
+def put(unit, node, image, what, stage, writer, previous=None):
+    """Writes image to uboot_a and reads it back; write() calls it inside uninterrupted(). previous, when
+    given, is what was there: a readback that differs puts it back (checked the same way) before failing."""
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, 'uboot_a.img')
         with open(path, 'wb') as f:
             f.write(image)
-        adb.push(path, STAGE)
-    staged = checked(adb, 'sha1sum %s' % STAGE, 'the staged image').split()[:1]
+        unit.push(path, stage)
+    staged = checked(unit, 'sha1sum %s' % stage, 'the staged image').split()[:1]
     if staged != [sha1(image)]:
-        adb.sh('rm -f ' + STAGE)
+        unit.sh('rm -f ' + stage)
         fail('the image pushed to the unit differs from %s; uboot_a was not touched' % what)
-    out = checked(adb, 'ubiupdatevol %s %s; echo rc=$?' % (node, STAGE), 'ubiupdatevol')
-    adb.sh('rm -f ' + STAGE)
-    back = volume_sha1(adb, node)
-    if 'rc=0' in out and back == sha1(image):
+    done = stage + '.rc'
+    rc = detached(unit, '%s %s %s' % (writer, node, stage), done)
+    if rc is None:
+        fail('no word from the unit for 3 minutes while it wrote %s. Do not power it off or reboot it: once it '
+             "answers again, run this again. If uboot_a then reads as neither image, write the bundle's "
+             'uboot_a.img back by hand first (%s %s <it>).' % (what, writer, node))
+    log = checked(unit, 'cat %s.log 2>/dev/null; rm -f %s %s %s.log' % (done, stage, done, done), "the write's output")
+    back = volume_sha1(unit, node)
+    if rc == 0 and back == sha1(image):
         return
     if previous is None:
         fail('uboot_a differs from %s after writing it (sha1 %s). Do not reboot: write the bundle\'s '
-             'uboot_a.img back with ubiupdatevol by hand now.' % (what, back))
-    note('the readback differs (%s, %s): putting the previous uboot_a back' % (out.strip(), back))
-    put(adb, node, previous, 'the previous uboot_a')
+             'uboot_a.img back by hand now (%s %s <it>).' % (what, back, writer, node))
+    note('the readback differs (rc=%d, sha1 %s, %s): putting the previous uboot_a back'
+         % (rc, back, log or 'no output'))
+    put(unit, node, previous, 'the previous uboot_a', stage, writer)
     fail('writing uboot_a did not read back; the previous one is back in place and checked')
 
 
-def reboot(a, adb, target):
-    adb.reboot()
+def reboot(a, unit, target):
+    # From TECHO5 the unit may be on Wi-Fi only. Over USB it shows as TECHO5's console, not on adb: with
+    # no console here, Fire OS will not show on adb either.
+    cabled = not a.ssh or any(s == a.serial for _, s in list_consoles(CONSOLE_TECHO5))
+    unit.reboot()
     if target == 'techo5':
+        if a.ssh:
+            time.sleep(15)  # TECHO5 still answers SSH for a moment after the reboot was asked for
         # Run from TWRP, slot B may still hold TWRP: it coming back on adb is slot B booting by default too.
         # TWRP stays on adb for a moment after the reboot was asked for: wait for it to go first.
         gone = time.time() + 60
-        while adb.state() == 'recovery' and time.time() < gone:
+        while not a.ssh and unit.state() == 'recovery' and time.time() < gone:
             time.sleep(2)
 
         def up():
-            return any(s == a.serial for _, s in list_consoles(CONSOLE_TECHO5)) or adb.state() == 'recovery'
-        wait_for('TECHO5\'s console (%s:%s) with no button held' % CONSOLE_TECHO5, 180, up)
-        print('   slot B (%s) booted by default' % ('TWRP' if adb.state() == 'recovery' else 'TECHO5'))
+            if a.ssh:
+                return unit.state() == 'techo5'
+            return any(s == a.serial for _, s in list_consoles(CONSOLE_TECHO5)) or unit.state() == 'recovery'
+        wait_for('TECHO5 with no button held', 180, up)
+        print('   slot B (%s) booted by default' % ('TWRP' if not a.ssh and unit.state() == 'recovery' else 'TECHO5'))
     else:
+        adb = Adb(a.serial, a.adb)
+        if not cabled:
+            note('rebooting into Fire OS; the unit has no USB console on this computer, so not waiting for it')
+            return
         wait_for('Fire OS on adb', 240, lambda: adb.state() == 'device')
         print('   Fire OS booted by default')
 
@@ -308,6 +451,12 @@ def main():
     p.add_argument('--firebreak', default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                                        '..', 'firebreak'), help='firebreak checkout, for probe')
     p.add_argument('--adb', default='adb')
+    p.add_argument('--ssh', help='root@<address>: write from TECHO5 over SSH instead of from Fire OS over adb')
+    p.add_argument('--ssh-key', help="the SSH key TECHO5 takes (default: ssh's own)")
+    p.add_argument('--ssh-exe', default='ssh')
+    p.add_argument('--ubiblock', default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                      'bin', 'ubiblock'),
+                   help="cmd/ubiblock built for the unit, copied over with --ssh when TECHO5's own has no update")
     p.add_argument('--fastboot', default='fastboot')
     p.add_argument('--wait', type=int, default=90, help='seconds the probe listens for BL2')
     p.add_argument('--reboot', action='store_true', help='reboot afterwards and wait for the default to come up')

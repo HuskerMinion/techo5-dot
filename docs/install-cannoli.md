@@ -243,10 +243,17 @@ The input and every output are pinned by sha256.
   Fire OS. On the first unit, no button gave `cannoli-keys-1e-1e-U` and Volume-Up gave
   `cannoli-keys-1a-1a-N`. Run it before the first write. Unplug the power afterwards to leave the RAM
   fastboot.
-- **`techo5` / `fireos`** run from rooted Fire OS or TWRP. The tool reads uboot_a's sha1 and refuses
-  anything that is neither image. It pushes the new image, checks it on the unit, writes it with
-  `ubiupdatevol` and reads it back. If the readback differs, it puts the previous image back and checks
-  that too, before anything reboots. `--reboot` waits for the new default to come up.
+- **`techo5` / `fireos`** run from rooted Fire OS or TWRP over adb, or from TECHO5 over SSH
+  (`--ssh root@<address>`, `--ssh-key` for the key TECHO5 takes). The tool reads uboot_a's sha1 and
+  refuses anything that is neither image. It pushes the new image, checks it on the unit, writes it with
+  `ubiupdatevol` (on TECHO5, `ubiblock update`) and reads it back. If the readback differs, it puts the
+  previous image back and checks that too, before anything reboots. `--reboot` waits for the new default
+  to come up.
+- **The write can't be cut short from this side.** Ctrl-C is ignored from the push until the readback,
+  with adb or ssh kept out of the console's Ctrl-C (install-cannoli.py's `uninterrupted()`). The write
+  runs on the unit in a session of its own, so a USB cable or Wi-Fi that drops ends only the connection.
+  The tool waits up to 3 minutes for the unit to answer again and then reads the result. Only a power
+  loss during the few seconds of the write itself can leave uboot_a half written.
 
 What changes once TECHO5 is the default:
 
@@ -265,6 +272,12 @@ What changes once TECHO5 is the default:
 
 - **To Fire OS:** power on without Volume-Up. Slot A is never written by this installer. If you made
   TECHO5 the default, hold Volume-Up at power-on instead, or run `cannoli-boot-default.py fireos`.
+- **To Fire OS by default, from TECHO5** (for a unit whose Volume-Up doesn't work):
+  `cannoli-boot-default.py --serial <serial> --ssh root@<address> fireos --reboot`. It writes firebreak's
+  root-a back from TECHO5 with `ubiblock update`. A TECHO5 built before `ubiblock` had `update` gets
+  `bin/ubiblock` from this computer, copied into memory for the run (`--ubiblock`, built as in
+  [building.md](building.md)). If TECHO5 doesn't come up either, only firebreak's BL2 route over the
+  soldered pads is left.
 - **To TWRP in slot B:** from Fire OS, push `backups/<serial>/twrp-boot_b.img` to `/data/local/tmp/` and
   run `ubiupdatevol /dev/ubi0_<boot_b> /data/local/tmp/twrp-boot_b.img` (`boot_b` is volume 8 on the
   first unit; `cat /sys/class/ubi/ubi0_8/name` says).

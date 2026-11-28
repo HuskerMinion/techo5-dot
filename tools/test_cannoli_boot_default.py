@@ -5,6 +5,8 @@ import hashlib
 import importlib.util
 import os
 import re
+import signal
+import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
@@ -85,14 +87,20 @@ class Probe(unittest.TestCase):
 
 
 class FakeUnit:
-    """adb on a rooted slot-A Fire OS whose uboot_a is ubi0_0; bad_writes makes that many writes land
-    corrupted."""
+    """adb on a rooted slot-A Fire OS whose uboot_a is ubi0_0, or with techo5=True TECHO5 over SSH.
+    bad_writes makes that many writes land corrupted; away makes that many answers after the write
+    starts come back empty, as from a USB cable or Wi-Fi that dropped. ubiblock_update=False is a TECHO5
+    whose ubiblock predates update."""
 
-    def __init__(self, volume, bad_writes=0):
+    def __init__(self, volume, bad_writes=0, away=0, techo5=False, ubiblock_update=True):
         self.volume, self.staged, self.bad_writes, self.writes = volume, None, bad_writes, 0
+        self.away, self.techo5, self.ubiblock_update = away, techo5, ubiblock_update
+        self.stage = cbd.TECHO5_STAGE if techo5 else cbd.STAGE
+        self.files, self.during = {}, []
+        self.stdin, self.spawn = None, {}
 
     def state(self):
-        return 'device'
+        return 'techo5' if self.techo5 else 'device'
 
     def root(self):
         pass
@@ -102,39 +110,82 @@ class FakeUnit:
 
     def push(self, local, remote, **_):
         with open(local, 'rb') as f:
-            self.staged = f.read()
+            self.files[remote] = f.read()
+        if remote == self.stage:
+            self.staged = self.files[remote]
+
+    def write_volume(self):
+        self.writes += 1
+        self.volume = self.staged
+        if self.bad_writes:
+            self.bad_writes -= 1
+            self.volume = b'\xff' * cbd.IMAGE_SIZE
 
     def sh(self, command):
         end = ' ' + cbd.END if command.endswith('echo ' + cbd.END) else ''
+        if self.away and self.writes:
+            self.away -= 1
+            return ''
         if command == 'id -u':
             return '0'
         if command.startswith('getprop'):
+            assert not self.techo5
             return '_a'
-        if command.startswith('rm -f'):
+        if command.startswith('rm -f %s.rc ' % self.stage):
+            # The detached write: what it sees of this side is recorded, then it runs on the unit.
+            self.during.append((signal.getsignal(signal.SIGINT), self.stdin))
+            writer = 'ubiblock update' if self.techo5 else 'ubiupdatevol'
+            assert ("sh -c '(%s /dev/ubi0_0 %s)" % (writer, self.stage)) in command \
+                or ("sh -c '(%s update /dev/ubi0_0 %s)" % (cbd.TECHO5_WRITER, self.stage)) in command, command
+            assert "(trap '' HUP INT TERM PIPE; S=$(command -v setsid); $S sh -c" in command, command
+            assert command.rstrip().endswith('&)'), command
+            self.write_volume()
+            self.files[self.stage + '.rc'] = 'rc=0'
+            return ''
+        if command.startswith('cat %s.rc.log' % self.stage):
             self.staged = None
+            self.files.pop(self.stage, None)
+            self.files.pop(self.stage + '.rc', None)
+            return end
+        if command.startswith('cat %s.rc' % self.stage):
+            return '%s\n%s' % (self.files.get(self.stage + '.rc', ''), end)
+        if command.startswith('rm -f'):
+            for path in command.split()[2:]:
+                self.files.pop(path, None)
+            if self.stage in command:
+                self.staged = None
+            return ''
+        if command.startswith('chmod 700'):
             return ''
         if 'sys/class/ubi' in command:
             return 'ubi0_0 %d\n%s' % (cbd.IMAGE_SIZE, end)
         if command.startswith('command -v ubiupdatevol'):
+            assert not self.techo5
             return '/vendor/bin/ubiupdatevol\n' + end
+        if command.startswith('ubiblock 2>&1'):
+            return ('1' if self.ubiblock_update else '0') + '\n' + end
+        if command.startswith(cbd.TECHO5_WRITER + ' 2>&1'):
+            return ('1' if cbd.TECHO5_WRITER in self.files else '0') + '\n' + end
         if command.startswith('dd if=/dev/ubi0_0'):
             return '%s  -\n%s' % (cbd.sha1(self.volume), end)
-        if command.startswith('sha1sum ' + cbd.STAGE):
-            return '%s  %s\n%s' % (cbd.sha1(self.staged), cbd.STAGE, end)
-        if command.startswith('ubiupdatevol /dev/ubi0_0'):
-            self.writes += 1
-            self.volume = self.staged
-            if self.bad_writes:
-                self.bad_writes -= 1
-                self.volume = b'\xff' * cbd.IMAGE_SIZE
-            return 'rc=0\n' + end
+        if command.startswith('sha1sum ' + self.stage):
+            return '%s  %s\n%s' % (cbd.sha1(self.staged), self.stage, end)
         raise AssertionError('unexpected command ' + command)
 
 
 class Write(unittest.TestCase):
-    def run_write(self, unit, imgs, target):
+    def setUp(self):
+        self.sleep = cbd.time.sleep
+        cbd.time.sleep = lambda s: None
+
+    def tearDown(self):
+        cbd.time.sleep = self.sleep
+
+    def run_write(self, unit, imgs, target, ssh=None, ubiblock=None):
         cbd.Adb = lambda serial, exe: unit
-        a = SimpleNamespace(serial='G0000TEST0000001', adb='adb', force=True, reboot=False)
+        cbd.Ssh = lambda host, key, exe: unit
+        a = SimpleNamespace(serial='G0000TEST0000001', adb='adb', force=True, reboot=False, ssh=ssh, ssh_key=None,
+                            ssh_exe='ssh', ubiblock=ubiblock)
         cbd.write(a, imgs, target)
 
     def test_root_a_to_techo5_and_back(self):
@@ -167,6 +218,45 @@ class Write(unittest.TestCase):
         self.assertTrue(re.search('previous one is back', str(e.exception)))
         self.assertEqual(unit.volume, imgs['fireos'])
         self.assertEqual(unit.writes, 2)
+
+    def test_the_write_and_its_restore_run_uninterrupted(self):
+        imgs = made()
+        unit = FakeUnit(imgs['fireos'], bad_writes=1)
+        before = signal.getsignal(signal.SIGINT)
+        with self.assertRaises(techo5lib.Fail):
+            self.run_write(unit, imgs, 'techo5')
+        self.assertEqual(unit.during, [(signal.SIG_IGN, subprocess.DEVNULL)] * 2)
+        self.assertEqual(signal.getsignal(signal.SIGINT), before)
+        self.assertIsNone(unit.stdin)
+
+    def test_a_dropped_connection_waits_for_the_write(self):
+        imgs = made()
+        unit = FakeUnit(imgs['fireos'], away=5)
+        self.run_write(unit, imgs, 'techo5')
+        self.assertEqual(unit.volume, imgs['techo5'])
+        self.assertEqual(unit.writes, 1)
+
+    def test_from_techo5_over_ssh(self):
+        imgs = made()
+        unit = FakeUnit(imgs['techo5'], techo5=True)
+        self.run_write(unit, imgs, 'fireos', ssh='root@192.0.2.1')
+        self.assertEqual(unit.volume, imgs['fireos'])
+        self.assertEqual(unit.files, {})
+
+    def test_an_older_techo5_gets_the_ubiblock_built_here(self):
+        imgs = made()
+        unit = FakeUnit(imgs['techo5'], techo5=True, ubiblock_update=False)
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.run_write(unit, imgs, 'fireos', ssh='root@192.0.2.1', ubiblock='/nonexistent/ubiblock')
+        self.assertIn('go build', str(e.exception))
+        self.assertEqual(unit.writes, 0)
+        self.run_write(unit, imgs, 'fireos', ssh='root@192.0.2.1', ubiblock=__file__)
+        self.assertEqual(unit.volume, imgs['fireos'])
+        self.assertNotIn(cbd.TECHO5_WRITER, unit.files)
+
+    def test_a_detached_command_has_no_single_quote(self):
+        with self.assertRaises(ValueError):
+            cbd.detached(FakeUnit(b''), "echo 'x'", '/tmp/rc')
 
 
 if __name__ == '__main__':

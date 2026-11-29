@@ -7,8 +7,9 @@
 #
 # Runs as PID 1 from the ramdisk of the FIT in boot_b (UBI volume 8), which the unit's patched U-Boot
 # boots when Volume-Up is held at power-on. The kernel, its device tree and its command line are the
-# unit's own and signed; only this ramdisk is ours (build-cannoli-image.py). Fire OS stays in slot A: a
-# reboot without Volume-Up goes back to it.
+# unit's own and signed; only this ramdisk is ours (build-cannoli-image.py). Fire OS stays in slot A. By
+# default a power-on without Volume-Up goes back to it; a unit set to boot TECHO5 by default
+# (tools/cannoli-boot-default.py) boots this slot instead, and Fire OS with Volume-Up held.
 #
 # Storage is raw NAND under UBI, attached by the kernel (ubi.mtd= on its command line): userdata is a
 # UBIFS volume, system_a a SquashFS one. Volumes are found by name in /sys/class/ubi, never by number.
@@ -60,14 +61,25 @@ fi
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
 
-# --- The way back: Fire OS boots from slot A on any power-on without Volume-Up.
+# --- The way back: Fire OS boots from slot A on a power-on without Volume-Up, or with it held on a unit
+# set to boot TECHO5 by default.
 cat > /sbin/to-fireos <<'EOF'
 #!/bin/busybox.static sh
-echo "rebooting; without Volume-Up held the unit boots Fire OS from slot A"
+echo "rebooting; Fire OS comes up from slot A unless this unit boots TECHO5 by default (cannoli-boot-default.py): then hold Volume-Up as it powers on"
 /bin/busybox.static sync
 /bin/busybox.static reboot -f
 EOF
 $BB chmod 755 /sbin/to-fireos
+
+# --- reboot: this script is PID 1, not an init that acts on busybox's reboot signal, so a plain reboot
+# here would do nothing. It syncs and restarts straight away.
+$BB rm -f /sbin/reboot
+cat > /sbin/reboot <<'EOF'
+#!/bin/busybox.static sh
+/bin/busybox.static sync
+exec /bin/busybox.static reboot -f
+EOF
+$BB chmod 755 /sbin/reboot
 
 # ubivol <name>: the UBI volume of that name, as ubiD_N, or nothing.
 ubivol() {
@@ -113,7 +125,7 @@ cat > /sbin/techo5-retry <<EOF
 #!/bin/busybox.static sh
 echo "0 retry" > $S/tries
 /bin/busybox.static sync
-echo "try count cleared; the next boot of slot B (power on holding Volume-Up) tries the slots again"
+echo "try count cleared; the next boot of slot B tries the slots again (reboot here, or hold Volume-Up as it powers on if this unit boots Fire OS by default)"
 EOF
 $BB chmod 755 /sbin/techo5-retry
 

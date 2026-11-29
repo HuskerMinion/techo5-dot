@@ -265,7 +265,9 @@ The ramdisk stays in rescue when:
 
 A slot whose echod does not stay up starts dropbear itself, so it can still be looked at over SSH.
 Its trial runs out after two boots, and `slotctl next` then falls back to the other slot if that one is
-good. `to-fireos` reboots, which is Fire OS unless Volume-Up is held.
+good. `to-fireos` reboots, which is Fire OS unless Volume-Up is held, or with it held on a unit set to
+boot TECHO5 by default (`tools/cannoli-boot-default.py`). A plain `reboot` works in the rescue too: it
+syncs and restarts at once, since the rescue's PID 1 is a script.
 
 ### Wi-Fi address
 

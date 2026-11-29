@@ -65,6 +65,9 @@ without them.
   speaker is silent. `/system/vendor/etc/audio_device.xml` is a different, older file without them.
   `boot.sh` adopts the first into the store as `/store/techo5/audio_device.xml`, once, the same way
   as the firmware: it is Amazon's, so it is never in a published image.
+- `/system/etc/VolumeCurves.xml`: the level from 0 to 100 that each of the 31 volume steps plays at,
+  per output and stream. `boot.sh` adopts it into the store the same way, and the speaker's volume
+  steps follow its speaker music row.
 - `/system/vendor/etc/audio-algorithms/`: beamformer and filter-bank files (`AFE.cfg`, `asp.cfg`,
   `coefs_FBFV2_*`, `coefs_FilterBank_*`; not all named as on biscuit), plus the speaker tuning radar
   adds: `EQ_<n>.cfg` (one per volume step), `ParametricEQ.cfg`, `MBCL.cfg` and

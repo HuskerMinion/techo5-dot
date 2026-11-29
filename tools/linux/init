@@ -76,14 +76,12 @@ crumb() {
 # here (#37, #57, #69); Volume-Down at power-on still gives fastboot, and to-android (an empty message)
 # still gives Fire OS. A loader without it would read boot-fastboot as no message and boot Fire OS every
 # time, so it is written only where the running kaeru in expdb (p7) carries it, and boot-recovery
-# otherwise. Only on the Echo Dot 2nd gen for now: the Echo 2nd gen (radar) keeps boot-recovery until
-# its loader is checked.
+# otherwise. The Echo Dot 2nd gen and the Echo 2nd gen (radar) run the same kaeru, and both were tried.
 msg=$($BB dd if=$MISC bs=32 count=1 2>/dev/null | $BB tr -cd 'a-z-')
 WANT=boot-recovery
 if [ "$msg" = boot-fastboot ]; then
 	WANT=boot-fastboot
-elif [ "$($BB cat /proc/idme/device_type_id /proc/device-tree/idme/device_type_id/value 2>/dev/null | $BB tr -d '\000\n')" != A7WXQPH584YP ] &&
-	$BB head -c 2097152 /dev/mmcblk0p7 2>/dev/null | $BB grep -q 'kaeru' &&
+elif $BB head -c 2097152 /dev/mmcblk0p7 2>/dev/null | $BB grep -q 'kaeru' &&
 	$BB head -c 2097152 /dev/mmcblk0p7 2>/dev/null | $BB grep -q 'boot-fastboot'; then
 	WANT=boot-fastboot
 fi

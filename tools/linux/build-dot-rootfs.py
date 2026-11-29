@@ -205,6 +205,9 @@ def main():
             '--overlay', overlay,
             # avahi announces only what the AirPlay and Spotify Connect receivers register, not SSH.
             '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
+            # shairport-sync's remote control is root's alone (rootfs/etc/dbus-1/system.d/techo5-shairport-sync.conf):
+            # the package's own policy, which lets any user send to it, goes.
+            '--drop', 'etc/dbus-1/system.d/shairport-sync-dbus.conf',
             '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'cannoli': 'techo5-cannoli',
                                           'brownie': 'techo5-brownie'}.get(a.board, 'techo5-dot'),
                                          a.release, commit), '-o', a.out]

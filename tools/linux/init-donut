@@ -50,9 +50,24 @@ crumb() {
 # before it is written back would leave it empty, and the next power-on would boot Fire OS (#37).
 # Written only when it isn't there already, so a power cut can't catch a write to it on an ordinary
 # boot; the breadcrumb says which it was.
+#
+# Which message: the unlock's loader (kaeru, run from expdb, p7) clears every message at boot but
+# boot-fastboot, which it starts swdl for too and keeps. So with boot-fastboot a boot cut short before
+# this point, by a power cut, a crash or a reset, still comes back here (#37, #57, #69). Volume-Down at
+# power-on still gives fastboot, and to-android (an empty message) still gives Fire OS; fastboot's own
+# reboot-bootloader comes back here rather than to fastboot, since this loader's fastboot never writes
+# misc. A loader without it would read boot-fastboot as no message and boot Fire OS every time, so it is
+# written only where the running kaeru carries it, and boot-recovery otherwise (tools/linux/init too).
 msg=$($BB dd if=$MISC bs=32 count=1 2>/dev/null | $BB tr -cd 'a-z-')
-if [ "$msg" != boot-recovery ]; then
-	printf 'boot-recovery' | $BB dd of=$MISC bs=32 count=1 conv=notrunc,sync 2>/dev/null
+WANT=boot-recovery
+if [ "$msg" = boot-fastboot ]; then
+	WANT=boot-fastboot
+elif $BB head -c 2097152 /dev/mmcblk0p7 2>/dev/null | $BB grep -q 'kaeru' &&
+	$BB head -c 2097152 /dev/mmcblk0p7 2>/dev/null | $BB grep -q 'boot-fastboot'; then
+	WANT=boot-fastboot
+fi
+if [ "$msg" != "$WANT" ]; then
+	printf '%s' "$WANT" | $BB dd of=$MISC bs=32 count=1 conv=notrunc,sync 2>/dev/null
 	$BB sync
 fi
 

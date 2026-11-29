@@ -223,7 +223,10 @@ techo5-retry
 It clears the count and reboots to try the slots again.
 
 A cut in the first seconds of a boot, before TECHO5 has asked the bootloader for the next boot, can
-land in Fire OS instead (#37). TECHO5 asks first thing, so that window is short. To get back, hold
+land in Fire OS instead (#37). The bootloader clears that request at every boot. On an Echo Dot 2nd gen
+whose unlock's bootloader (kaeru) is from September 2026 or later, TECHO5 asks with a request kaeru
+keeps, so such a cut comes back to TECHO5 too. A Dot 2 already installed gets it with
+`tools/update-boot.py`. Elsewhere TECHO5 asks first thing, so that window is short. To get back, hold
 **+** at power-on, which starts TECHO5 (Getting started,
 [Going back to TWRP or Fire OS](https://github.com/HuskerMinion/techo5/blob/main/docs/getting-started.md#going-back-to-twrp-or-fire-os)),
 or run `adb reboot recovery` if Fire OS has adb and the Dot shows up on USB. Nothing needs reinstalling.

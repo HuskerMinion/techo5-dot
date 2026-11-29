@@ -69,9 +69,26 @@ crumb() {
 # thing: a power cut in the moments before it is written back would leave it empty, and the next
 # power-on would boot Fire OS (#37). Written only when it isn't there already, so a power cut can't
 # catch a write to it on an ordinary boot; the breadcrumb says which it was.
+#
+# Which message: the unlock's loader (kaeru, run from expdb) clears every message at boot but
+# boot-fastboot, which it starts this partition for too and keeps (kaeru since 2026-09). So with
+# boot-fastboot a boot cut short before this point, by a power cut, a crash or a reset, still comes back
+# here (#37, #57, #69); Volume-Down at power-on still gives fastboot, and to-android (an empty message)
+# still gives Fire OS. A loader without it would read boot-fastboot as no message and boot Fire OS every
+# time, so it is written only where the running kaeru in expdb (p7) carries it, and boot-recovery
+# otherwise. Only on the Echo Dot 2nd gen for now: the Echo 2nd gen (radar) keeps boot-recovery until
+# its loader is checked.
 msg=$($BB dd if=$MISC bs=32 count=1 2>/dev/null | $BB tr -cd 'a-z-')
-if [ "$msg" != boot-recovery ]; then
-	printf 'boot-recovery' | $BB dd of=$MISC bs=32 count=1 conv=notrunc,sync 2>/dev/null
+WANT=boot-recovery
+if [ "$msg" = boot-fastboot ]; then
+	WANT=boot-fastboot
+elif [ "$($BB cat /proc/idme/device_type_id /proc/device-tree/idme/device_type_id/value 2>/dev/null | $BB tr -d '\000\n')" != A7WXQPH584YP ] &&
+	$BB head -c 2097152 /dev/mmcblk0p7 2>/dev/null | $BB grep -q 'kaeru' &&
+	$BB head -c 2097152 /dev/mmcblk0p7 2>/dev/null | $BB grep -q 'boot-fastboot'; then
+	WANT=boot-fastboot
+fi
+if [ "$msg" != "$WANT" ]; then
+	printf '%s' "$WANT" | $BB dd of=$MISC bs=32 count=1 conv=notrunc,sync 2>/dev/null
 	$BB sync
 fi
 
@@ -102,7 +119,7 @@ chmod 755 /sbin/to-android
 
 # --- Linux is the boot, not an excursion.
 #
-# The bootloader boots this partition when its message says boot-recovery, and a normal power-on
+# The bootloader boots this partition when its message says boot-recovery or boot-fastboot (above), and a normal power-on
 # otherwise boots Android. So every boot through here asks for the next one to come here too, which
 # makes a power cut land back in Linux rather than Fire OS.
 #

@@ -22,7 +22,7 @@ echo "=== boot tries (the initramfs stays in rescue after five unhealthy boots)"
 dd if=$MISC bs=512 skip=14 count=1 2>/dev/null | tr -d '\000'
 
 echo "=== crumbs"
-dd if=$MISC bs=512 skip=16 count=32 2>/dev/null | tr -d '\000' | grep TECHO5-DOT
+dd if=$MISC bs=512 skip=16 count=32 2>/dev/null | tr -d '\000' | grep -E "TECHO5-DO(T|NUT)"
 
 echo "=== boot log"
 dd if=$MISC bs=512 skip=128 count=240 2>/dev/null | tr -d '\000'

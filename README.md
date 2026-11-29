@@ -210,7 +210,7 @@ On Windows, type `python` for `python3`.
 
 ### Power cuts during boot
 
-On the Echo Dot 2nd gen, each boot counts one try, and the count goes back to zero once the daemon has stayed up for about a
+On the Echo Dot 2nd and 3rd gen, each boot counts one try, and the count goes back to zero once the daemon has stayed up for about a
 minute and a half. So a power cut in that first minute and a half after power comes back costs a try.
 After five such boots in a row, as on a grid with repeated brownouts, the Dot boots no slot and stays
 in its rescue environment (USB console, SSH, firewall) until someone looks. The slots are usually
@@ -227,6 +227,7 @@ land in Fire OS instead (#37). TECHO5 asks first thing, so that window is short.
 **+** at power-on, which starts TECHO5 (Getting started,
 [Going back to TWRP or Fire OS](https://github.com/HuskerMinion/techo5/blob/main/docs/getting-started.md#going-back-to-twrp-or-fire-os)),
 or run `adb reboot recovery` if Fire OS has adb and the Dot shows up on USB. Nothing needs reinstalling.
+On a Dot 3, see [Back from Fire OS](#echo-dot-3rd-gen) below.
 
 ### Echo 2nd gen
 
@@ -335,6 +336,20 @@ python3 tools/install-dot.py
 It backs up every boot partition, including `swdl` with TWRP in it, builds the image on the unit's own
 kernel, and puts the root filesystem on userdata. On Windows the TECHO5 console shows up as a USB serial
 device (`1d6b:0104`).
+
+**Back from Fire OS.** A failed update or failed boots go to the other slot or to the rescue
+environment, never to Fire OS. A Dot 3 that comes up in Fire OS's Alexa setup (orange ring) has lost
+the bootloader message that sends it to `swdl`. Without root adb, the way back is the unlock kit's
+fastboot route (#69). With the USB wires on, the Dot shows up in fastboot (`0bb4:0c01`). Run the kit's
+`fastboot-step.sh`, which puts TWRP back in `swdl` and starts it, then:
+
+```
+python3 tools/install-dot.py --dry-run
+python3 tools/install-dot.py
+```
+
+The backups from the first install are kept, and the installer keeps the Home Assistant identity, its
+key, the wake word models and Wi-Fi.
 
 ### Echo Input
 

@@ -50,12 +50,25 @@ which init-cannoli puts on its insmod line:
 
 (`ring=none` brings up no ring; an AW21036 board, not seen yet, needs `ring=` with its node.)
 
-## Boot slots
+## Boot selection
 
 - Slot A is Fire OS, rooted by firebreak's cannoli route with OTA service autostart off
-  (cannoli-os-builder). Slot B is TECHO5 Linux, chosen only by Volume-Up held at power-on.
-- So, for now, every reboot from Linux lands in Fire OS: `reboot`, a restart from Home Assistant and an
-  update's restart all start slot A. Power on holding Volume-Up to come back to Linux.
+  (cannoli-os-builder). Slot B is TECHO5 Linux.
+- As firebreak installs it, slot B is chosen only by Volume-Up held at power-on, so every reboot from
+  Linux lands in Fire OS: `reboot`, a restart from Home Assistant and an update's restart all start
+  slot A. Power on holding Volume-Up to come back to Linux.
+- Once `tools/cannoli-boot-default.py` has made TECHO5 the default, it is the other way around: a reboot
+  from Linux comes back to Linux, and Fire OS needs Volume-Up held at power-on.
+
+`misc` holds the slot record that firebreak's `select-a` and `select-b` loaders write with `bcb write`. It is
+priority, tries and successful for each slot, and at offset 0x360 it reads `00 'ABB' 01` followed by one byte per slot:
+4 bits of priority, 3 bits of tries, 1 bit for successful. After firebreak's install it is on A
+(15/7/1, B 14/7/1). Volume-Up at power-on is a hook in slot A's U-Boot that loads `boot_b` without
+changing the slot. Slot B's U-Boot has no hook. `tools/cannoli-boot-default.py` turns the hook around so
+that TECHO5 boots by default ([install-cannoli.md](install-cannoli.md#booting-techo5-by-default-optional)).
+Neither that path nor TECHO5 writes `misc`: the hook only sets U-Boot's in-memory `mtk_boot` (no `saveenv`),
+and TECHO5's init never opens it. On the first unit, booting TECHO5 by default, the whole `misc` volume
+read the same before and after a reboot, and the slot record still read A 15/7/1, B 14/7/1.
 
 ## Why 8349, and what isn't reversible
 

@@ -18,14 +18,6 @@ S=/store/techo5
 
 exec > /dev/kmsg 2>&1
 
-# /dev/null has to be the device. The boot image's init used to redirect into it before mdev had made
-# it, which left a plain file there, root's only: a program running as another user (the receivers,
-# the DNS helper, an add-on) could not send its output to /dev/null at all, and whatever read it got
-# what others had written. Put right here, so an update mends a unit whatever boot image it has.
-if [ ! -c /dev/null ]; then
-	$BB rm -f /dev/null
-	$BB mknod -m 666 /dev/null c 1 3
-fi
 
 $BB mount -o remount,rw / 2>/dev/null
 $BB mount -t proc proc /proc 2>/dev/null
@@ -42,6 +34,15 @@ done
 [ -w /proc/sys/kernel/dmesg_restrict ] && echo 1 > /proc/sys/kernel/dmesg_restrict
 $BB mount -t sysfs sysfs /sys 2>/dev/null
 $BB mount -t tmpfs -o mode=0755 tmpfs /dev 2>/dev/null
+# /dev/null has to be the device, first thing on the fresh /dev: everything from here on writes to
+# /dev/null, and a redirect into one that isn't there yet makes a plain
+# file, root's only, which mdev then leaves alone. A program running as another user (the receivers,
+# the DNS helper, an add-on) could then not send its output to /dev/null at all, and whatever read it
+# got what others had written.
+if [ ! -c /dev/null ]; then
+	$BB rm -f /dev/null
+	$BB mknod -m 666 /dev/null c 1 3
+fi
 $BB mkdir -p /dev/pts /dev/shm /tmp /data /android /store
 $BB mount -t devpts devpts /dev/pts 2>/dev/null
 # POSIX shared memory, where nqptp keeps the clock AirPlay 2's receiver reads (feature/streaming).

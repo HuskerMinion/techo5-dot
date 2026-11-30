@@ -18,7 +18,6 @@ S=/store/techo5
 
 exec > /dev/kmsg 2>&1
 
-
 $BB mount -o remount,rw / 2>/dev/null
 $BB mount -t proc proc /proc 2>/dev/null
 $BB mount -o remount,hidepid=2 /proc 2>/dev/null

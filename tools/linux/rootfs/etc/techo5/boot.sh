@@ -18,7 +18,6 @@ S=/store/techo5
 
 exec > /dev/kmsg 2>&1
 
-
 # The slot has to be writable: it keeps state. After a run of watchdog resets one boot came up with it
 # read-only and no filesystem error recorded (errors_count 0); what did that is still open, so this
 # says what it must be rather than trusting it.

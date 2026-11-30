@@ -97,7 +97,7 @@ bound | renew)
 esac
 EOF
 	chmod 755 /run/techo5/udhcpc.sh.new && mv -f /run/techo5/udhcpc.sh.new /run/techo5/udhcpc.sh
-	udhcpc -i wlan0 -s /run/techo5/udhcpc.sh -b -t 8 -p /run/udhcpc.pid >> $LOG/udhcpc.log 2>&1
+	udhcpc -i wlan0 -B -s /run/techo5/udhcpc.sh -b -t 8 -p /run/udhcpc.pid >> $LOG/udhcpc.log 2>&1
 
 	i=0
 	while [ $i -lt 30 ]; do

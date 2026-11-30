@@ -1,0 +1,22 @@
+# TECHO5: Wi-Fi (MT8163 conn_soc gen2 driver): the access point no longer panics the kernel when a Wi-Fi 6 phone
+# joins. assocProcessRxAssocReqFrame calls each element's checker from rxAssocReqIETable, whose only entry is a
+# placeholder for element 255 with no function; 255 is the Element ID Extension Wi-Fi 6 clients put in every
+# association request, so the call went to address 0 (Oops at assocProcessRxAssocReqFrame+0x1bc). An entry without
+# a checker is skipped.
+#
+diff -ruN a/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/mgmt/assoc.c b/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/mgmt/assoc.c
+--- a/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/mgmt/assoc.c
++++ b/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/mgmt/assoc.c
+@@ -1561,7 +1561,11 @@
+ 		default:
+ 			for (i = 0; i < (sizeof(rxAssocReqIETable) / sizeof(VERIFY_IE_ENTRY_T)); i++) {
+ 
+-				if ((IE_ID(pucIE)) == rxAssocReqIETable[i].ucElemID) {
++				/* TECHO5: the table's last entry is a placeholder (ELEM_ID_RESERVED, 255) with no
++				 * function. 255 is the Element ID Extension that Wi-Fi 6 clients send in every
++				 * association request, so calling it was a NULL call and a kernel panic as soon as
++				 * such a phone joined the access point. */
++				if ((IE_ID(pucIE)) == rxAssocReqIETable[i].ucElemID && rxAssocReqIETable[i].pfnVarifyIE) {
+ 					rxAssocReqIETable[i].pfnVarifyIE(prAdapter, prSwRfb, (P_IE_HDR_T) pucIE,
+ 									 &u2StatusCode);
+ 

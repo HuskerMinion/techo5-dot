@@ -4,10 +4,27 @@
 # association request, so the call went to address 0 (Oops at assocProcessRxAssocReqFrame+0x1bc). An entry without
 # a checker is skipped.
 #
+# A read-only parameter, /sys/module/wlan_mt/parameters/techo5_ap_ie_checked (always 1), says the running
+# kernel has this fix: the uname is the same with it or without, and TECHO5's sign-in hotspot is offered only
+# on a kernel that has it.
+#
 diff -ruN a/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/mgmt/assoc.c b/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/mgmt/assoc.c
 --- a/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/mgmt/assoc.c
 +++ b/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/mgmt/assoc.c
-@@ -1561,7 +1561,11 @@
+@@ -435,6 +435,12 @@
+ 	{ELEM_ID_RESERVED, NULL}	/* 255 */
+ };
+ 
++/* TECHO5: read-only and always 1, it says the running kernel has the fix in assocProcessRxAssocReqFrame
++ * below: TECHO5's sign-in hotspot is offered only on a kernel that has it
++ * (/sys/module/wlan_mt/parameters/techo5_ap_ie_checked). */
++static bool techo5_ap_ie_checked = true;
++module_param(techo5_ap_ie_checked, bool, 0444);
++
+ APPEND_VAR_IE_ENTRY_T txAssocRespIETable[] = {
+ 	{(ELEM_HDR_LEN + ELEM_MAX_LEN_ERP), NULL, rlmRspGenerateErpIE}
+ 	,			/* 42 */
+@@ -1561,7 +1567,11 @@
  		default:
  			for (i = 0; i < (sizeof(rxAssocReqIETable) / sizeof(VERIFY_IE_ENTRY_T)); i++) {
  

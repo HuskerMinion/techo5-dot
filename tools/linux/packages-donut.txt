@@ -1,12 +1,9 @@
 # Packages only the Echo Dot 3rd gen's and the Echo Input's root filesystem carries (--board donut), in
 # apks-donut-dot/. The other boards' images leave them out.
 #
-# Signing in to a hotel's or guest network's web page (TECHO5's echod feature/portal): a hotspot of ten
-# minutes at most on the access point the MT7668's driver keeps beside wlan0 (ap0), with DHCP and DNS for
-# the phone that signs in. Alpine v3.24's hostapd and dnsmasq, which use only libraries already in the
-# image (libnl3 and libssl3 from packages-rescue.txt). dnsmasq-common is left out: it holds only
-# /etc/dnsmasq.conf, which the daemon has dnsmasq skip. About 1.4 MB installed, 0.8 MB packed; no iw, which
-# the daemon does without on these boards (their ap0 is there from the start). dnsmasq runs as techo5-dns
-# (rootfs-donut/etc/techo5/boot.sh makes it).
+# hostapd: the sign-in hotspot's access point (TECHO5's echod feature/portal), on the ap0 the MT7668's driver
+# keeps beside wlan0. Alpine v3.24's, which uses only libraries already in the image (libnl3 and libssl3 from
+# packages-rescue.txt). About 1.15 MB installed, 0.61 MB packed. No iw, which the daemon does without on these
+# boards (their ap0 is there from the start). The Dot 2 needs no hostapd: its access point is the
+# wpa_supplicant already in the image, on p2p0. dnsmasq is in packages-hotspot.txt.
 hostapd-2.11-r4.apk
-dnsmasq-2.92_p2-r0.apk

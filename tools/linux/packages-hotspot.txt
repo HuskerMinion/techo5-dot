@@ -1,0 +1,8 @@
+# Packages the root filesystems of the Dots that open TECHO5's sign-in hotspot carry (echod feature/portal):
+# the Echo Dot 2nd gen and the Echo 2nd gen (--board dot) and the Echo Dot 3rd gen and the Echo Input
+# (--board donut), in apks-hotspot-dot/. Not the Echo Dot 5th gen's.
+#
+# dnsmasq: DHCP and DNS for the phone that signs in, on the hotspot only, as techo5-dns (boot.sh makes it).
+# Alpine v3.24's, which uses only the C library. dnsmasq-common is left out: it holds only /etc/dnsmasq.conf,
+# which the daemon has dnsmasq skip. About 0.27 MB installed, 0.19 MB packed.
+dnsmasq-2.92_p2-r0.apk

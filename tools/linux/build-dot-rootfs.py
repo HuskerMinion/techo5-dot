@@ -12,7 +12,8 @@ when it is there, and bin/techo5-shairport-sync and bin/techo5-nqptp (AirPlay 2)
 --board donut builds the Echo Dot 3rd gen's instead: echod built with -tags dot,donut, the Dot 3's boot
 scripts (rootfs-donut, over the Dot 2's), our wpa_supplicant (build-wpa-supplicant.sh) in place of
 Alpine's, the Bluetooth stack its stock kernel lacks as modules (build-bt-modules.sh), and its own
-packages (packages-donut.txt, apks-donut-dot/ in TECHO5_INPUTS: the sign-in hotspot's); no wmtup.
+packages (packages-donut.txt, apks-donut-dot/ in TECHO5_INPUTS: the sign-in hotspot's hostapd); no wmtup.
+The Dot 2's and the Dot 3's both carry the hotspot's dnsmasq (packages-hotspot.txt, apks-hotspot-dot/).
 The Echo Input (cupcake) is the Dot 3's board and runs this same root filesystem.
 
 --board cannoli builds the Echo Dot 5th gen's: echod built with -tags dot,cannoli, its boot scripts
@@ -57,9 +58,11 @@ def notice_data():
 # Each package list and the inputs folder that holds it.
 PACKAGE_DIRS = (('rescue', 'apks-dot'), ('bt', 'apks-bt-dot'), ('rootfs', 'apks-rootfs-dot'))
 
-# The lists only one board's image carries, and their folders: the Dot 3's and the Echo Input's sign-in
-# hotspot (packages-donut.txt).
-BOARD_PACKAGE_DIRS = {'donut': (('donut', 'apks-donut-dot'),)}
+# The lists only some boards' images carry, and their folders: the sign-in hotspot's dnsmasq on the boards
+# that open one (packages-hotspot.txt: the Dot 2, the Echo 2nd gen, the Dot 3 and the Input), and hostapd
+# on the Dot 3's and the Input's (packages-donut.txt), whose access point is hostapd's.
+HOTSPOT_DIRS = (('hotspot', 'apks-hotspot-dot'),)
+BOARD_PACKAGE_DIRS = {'dot': HOTSPOT_DIRS, 'donut': HOTSPOT_DIRS + (('donut', 'apks-donut-dot'),)}
 
 
 def package_dirs(board):

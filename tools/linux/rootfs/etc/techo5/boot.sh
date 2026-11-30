@@ -431,6 +431,22 @@ $BB grep -q '^inet:' /etc/group || echo 'inet:x:3003:' >> /etc/group
 for u in avahi streaming; do
 	$BB grep -Eq "^inet:.*[:,]$u(,|\$)" /etc/group || $BB sed -i -E "/^inet:/{s/:\$/:$u/;t;s/\$/,$u/}" /etc/group
 done
+# The sign-in hotspot's DHCP and DNS (TECHO5's echod feature/portal): dnsmasq drops root for a user of its
+# own once its sockets are open, owning nothing but the hotspot's leases, in inet (3003) for the sockets it
+# opens to the name servers after, as on the Shows (uid and gid 90). Not made where 90 is somebody else's:
+# with no techo5-dns the daemon offers no hotspot rather than run dnsmasq as root.
+if [ -x /usr/sbin/dnsmasq ] && ! $BB grep -q '^techo5-dns:' /etc/passwd; then
+	if $BB cut -d: -f3 /etc/passwd | $BB grep -qx 90 ||
+		$BB grep -v '^techo5-dns:' /etc/group | $BB cut -d: -f3 | $BB grep -qx 90; then
+		echo "techo5-dot boot: uid or gid 90 is taken; no techo5-dns, so no sign-in hotspot" > /dev/kmsg
+	else
+		$BB grep -q '^techo5-dns:' /etc/group || echo 'techo5-dns:x:90:' >> /etc/group
+		echo 'techo5-dns:x:90:90:techo5-dns:/var/empty:/sbin/nologin' >> /etc/passwd
+	fi
+fi
+if $BB grep -q '^techo5-dns:' /etc/passwd; then
+	$BB grep -Eq "^inet:.*[:,]techo5-dns(,|\$)" /etc/group || $BB sed -i -E "/^inet:/{s/:\$/:techo5-dns/;t;s/\$/,techo5-dns/}" /etc/group
+fi
 
 # --- Bluetooth, in the background: the daemon does not wait for it (usr/local/sbin/techo5-bt).
 /usr/local/sbin/techo5-bt > /dev/null 2>&1 &

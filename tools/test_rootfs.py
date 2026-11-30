@@ -82,7 +82,10 @@ class PackageDirs(unittest.TestCase):
     def test_the_lists_in_the_repository(self):
         # Each list names each package once, and no package is in two lists.
         seen = {}
-        for lst, _ in build.PACKAGE_DIRS + tuple(d for ds in build.BOARD_PACKAGE_DIRS.values() for d in ds):
+        lists = list(build.PACKAGE_DIRS)
+        for ds in build.BOARD_PACKAGE_DIRS.values():
+            lists += [d for d in ds if d not in lists]
+        for lst, _ in lists:
             for f in build.apk_list(os.path.join(HERE, 'linux', 'packages-%s.txt' % lst)):
                 name = mkrootfs.apk_name(f)
                 self.assertIsNotNone(name, f)
@@ -91,21 +94,37 @@ class PackageDirs(unittest.TestCase):
 
 
     def test_board_packages(self):
-        # The sign-in hotspot's packages go in the Dot 3's and the Echo Input's image only, after everyone's.
-        self.assertEqual(build.package_dirs('dot'), build.PACKAGE_DIRS)
+        # The sign-in hotspot's dnsmasq on the Dot 2's (and the Echo 2nd gen's) image and the Dot 3's, after
+        # everyone's; hostapd on the Dot 3's only; neither on the Dot 5th gen's.
         self.assertEqual(build.package_dirs('cannoli'), build.PACKAGE_DIRS)
-        donut = build.package_dirs('donut')
-        self.assertEqual(donut[:len(build.PACKAGE_DIRS)], build.PACKAGE_DIRS)
+        dot, donut = build.package_dirs('dot'), build.package_dirs('donut')
+        for dirs in (dot, donut):
+            self.assertEqual(dirs[:len(build.PACKAGE_DIRS)], build.PACKAGE_DIRS)
+            self.assertIn(('hotspot', 'apks-hotspot-dot'), dirs)
+        self.assertNotIn(('donut', 'apks-donut-dot'), dot)
         self.assertIn(('donut', 'apks-donut-dot'), donut)
-        names = [mkrootfs.apk_name(f) for f in build.apk_list(os.path.join(HERE, 'linux', 'packages-donut.txt'))]
-        self.assertEqual(sorted(names), ['dnsmasq', 'hostapd'])
+        names = lambda lst: [mkrootfs.apk_name(f) for f in build.apk_list(os.path.join(HERE, 'linux', 'packages-%s.txt' % lst))]
+        self.assertEqual(names('hotspot'), ['dnsmasq'])
+        self.assertEqual(names('donut'), ['hostapd'])
 
-    def test_dnsmasq_user_on_the_donut_image(self):
-        # dnsmasq drops root for techo5-dns (uid 90), in inet, as on the Shows (echod feature/portal).
-        with open(os.path.join(HERE, 'linux', 'rootfs-donut', 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
-            boot = f.read()
-        self.assertIn("techo5-dns:x:90:90:techo5-dns:/var/empty:/sbin/nologin", boot)
-        self.assertIn("s/:\\$/:techo5-dns/;t;s/\\$/,techo5-dns/", boot)
+    def test_dnsmasq_user_on_the_hotspot_images(self):
+        # dnsmasq drops root for techo5-dns (uid 90), in inet, as on the Shows (echod feature/portal): on the
+        # Dot 2's boot (the Echo 2nd gen's too) and the Dot 3's.
+        for board in ('rootfs', 'rootfs-donut'):
+            with open(os.path.join(HERE, 'linux', board, 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+                boot = f.read()
+            self.assertIn("techo5-dns:x:90:90:techo5-dns:/var/empty:/sbin/nologin", boot, board)
+            self.assertIn("s/:\\$/:techo5-dns/;t;s/\\$/,techo5-dns/", boot, board)
+
+    def test_wifi_patch_marker(self):
+        # The kernel's Wi-Fi fix for a Wi-Fi 6 phone joining the access point says it is there, read-only, at
+        # the path echod's portal reads (here_dot.go), and keeps its fix.
+        with open(os.path.join(HERE, 'linux', 'kernel-patches', '0050-wlan-ap-skip-ie-without-checker.patch'), encoding='utf-8') as f:
+            patch = f.read()
+        self.assertIn('+module_param(techo5_ap_ie_checked, bool, 0444);', patch)
+        self.assertIn('+static bool techo5_ap_ie_checked = true;', patch)
+        self.assertIn('/sys/module/wlan_mt/parameters/techo5_ap_ie_checked', patch)
+        self.assertIn('&& rxAssocReqIETable[i].pfnVarifyIE) {', patch)
 
 
 class Image(unittest.TestCase):

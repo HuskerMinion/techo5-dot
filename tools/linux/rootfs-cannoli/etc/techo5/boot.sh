@@ -18,6 +18,15 @@ S=/store/techo5
 
 exec > /dev/kmsg 2>&1
 
+# /dev/null has to be the device. The boot image's init used to redirect into it before mdev had made
+# it, which left a plain file there, root's only: a program running as another user (the receivers,
+# the DNS helper, an add-on) could not send its output to /dev/null at all, and whatever read it got
+# what others had written. Put right here, so an update mends a unit whatever boot image it has.
+if [ ! -c /dev/null ]; then
+	$BB rm -f /dev/null
+	$BB mknod -m 666 /dev/null c 1 3
+fi
+
 $BB mount -o remount,rw / 2>/dev/null
 mounted() { $BB grep -q " $1 " /proc/mounts; }
 mounted /proc || $BB mount -t proc proc /proc

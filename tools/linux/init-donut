@@ -26,6 +26,9 @@ exec > /dev/kmsg 2>&1
 $BB mount -t proc proc /proc
 $BB mount -t sysfs sysfs /sys
 $BB mount -t tmpfs -o mode=0755 tmpfs /dev
+# /dev/null first, by hand: everything after this sends errors to it, and a redirect into a /dev/null
+# that isn't there yet makes a plain file, which mdev then leaves alone.
+$BB mknod -m 666 /dev/null c 1 3
 $BB mkdir -p /dev/pts /run /tmp /data /store
 $BB mount -t devpts devpts /dev/pts
 # 0755, not the 1777 a tmpfs gets without a mode: root's scripts and the daemon use fixed names in

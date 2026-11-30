@@ -18,6 +18,15 @@ S=/store/techo5
 
 exec > /dev/kmsg 2>&1
 
+# /dev/null has to be the device. The boot image's init used to redirect into it before mdev had made
+# it, which left a plain file there, root's only: a program running as another user (the receivers,
+# the DNS helper, an add-on) could not send its output to /dev/null at all, and whatever read it got
+# what others had written. Put right here, so an update mends a unit whatever boot image it has.
+if [ ! -c /dev/null ]; then
+	$BB rm -f /dev/null
+	$BB mknod -m 666 /dev/null c 1 3
+fi
+
 # The slot has to be writable: it keeps state. After a run of watchdog resets one boot came up with it
 # read-only and no filesystem error recorded (errors_count 0); what did that is still open, so this
 # says what it must be rather than trusting it.

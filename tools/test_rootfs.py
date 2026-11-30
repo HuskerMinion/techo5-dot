@@ -82,12 +82,30 @@ class PackageDirs(unittest.TestCase):
     def test_the_lists_in_the_repository(self):
         # Each list names each package once, and no package is in two lists.
         seen = {}
-        for lst, _ in build.PACKAGE_DIRS:
+        for lst, _ in build.PACKAGE_DIRS + tuple(d for ds in build.BOARD_PACKAGE_DIRS.values() for d in ds):
             for f in build.apk_list(os.path.join(HERE, 'linux', 'packages-%s.txt' % lst)):
                 name = mkrootfs.apk_name(f)
                 self.assertIsNotNone(name, f)
                 self.assertNotIn(name, seen, '%s in packages-%s.txt and packages-%s.txt' % (name, lst, seen.get(name)))
                 seen[name] = lst
+
+
+    def test_board_packages(self):
+        # The sign-in hotspot's packages go in the Dot 3's and the Echo Input's image only, after everyone's.
+        self.assertEqual(build.package_dirs('dot'), build.PACKAGE_DIRS)
+        self.assertEqual(build.package_dirs('cannoli'), build.PACKAGE_DIRS)
+        donut = build.package_dirs('donut')
+        self.assertEqual(donut[:len(build.PACKAGE_DIRS)], build.PACKAGE_DIRS)
+        self.assertIn(('donut', 'apks-donut-dot'), donut)
+        names = [mkrootfs.apk_name(f) for f in build.apk_list(os.path.join(HERE, 'linux', 'packages-donut.txt'))]
+        self.assertEqual(sorted(names), ['dnsmasq', 'hostapd'])
+
+    def test_dnsmasq_user_on_the_donut_image(self):
+        # dnsmasq drops root for techo5-dns (uid 90), in inet, as on the Shows (echod feature/portal).
+        with open(os.path.join(HERE, 'linux', 'rootfs-donut', 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+            boot = f.read()
+        self.assertIn("techo5-dns:x:90:90:techo5-dns:/var/empty:/sbin/nologin", boot)
+        self.assertIn("s/:\\$/:techo5-dns/;t;s/\\$/,techo5-dns/", boot)
 
 
 class Image(unittest.TestCase):

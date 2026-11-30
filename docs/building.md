@@ -49,7 +49,9 @@ the packages in [tools/linux/packages-rescue.txt](../tools/linux/packages-rescue
 rescue environment's Wi-Fi, SSH and firewall), [tools/linux/packages-bt.txt](../tools/linux/packages-bt.txt)
 (`apks-bt-dot/`: BlueZ, bluez-alsa's libraries and codecs) and
 [tools/linux/packages-rootfs.txt](../tools/linux/packages-rootfs.txt) (`apks-rootfs-dot/`: what only the
-running system needs, which the rescue initramfs is too small to carry).
+running system needs, which the rescue initramfs is too small to carry), and
+[tools/linux/packages-donut.txt](../tools/linux/packages-donut.txt) (`apks-donut-dot/`: what only the Echo
+Dot 3rd gen's and the Echo Input's image carries, the sign-in hotspot's hostapd and dnsmasq).
 
 No firmware is an input: each Dot adopts its own from its Fire OS system partition into the slot store
 on first boot (`tools/linux/rootfs/etc/techo5/boot.sh`).

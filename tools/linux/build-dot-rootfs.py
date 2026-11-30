@@ -11,7 +11,8 @@ when it is there, and bin/techo5-shairport-sync and bin/techo5-nqptp (AirPlay 2)
 
 --board donut builds the Echo Dot 3rd gen's instead: echod built with -tags dot,donut, the Dot 3's boot
 scripts (rootfs-donut, over the Dot 2's), our wpa_supplicant (build-wpa-supplicant.sh) in place of
-Alpine's, and the Bluetooth stack its stock kernel lacks as modules (build-bt-modules.sh); no wmtup.
+Alpine's, the Bluetooth stack its stock kernel lacks as modules (build-bt-modules.sh), and its own
+packages (packages-donut.txt, apks-donut-dot/ in TECHO5_INPUTS: the sign-in hotspot's); no wmtup.
 The Echo Input (cupcake) is the Dot 3's board and runs this same root filesystem.
 
 --board cannoli builds the Echo Dot 5th gen's: echod built with -tags dot,cannoli, its boot scripts
@@ -55,6 +56,15 @@ def notice_data():
 
 # Each package list and the inputs folder that holds it.
 PACKAGE_DIRS = (('rescue', 'apks-dot'), ('bt', 'apks-bt-dot'), ('rootfs', 'apks-rootfs-dot'))
+
+# The lists only one board's image carries, and their folders: the Dot 3's and the Echo Input's sign-in
+# hotspot (packages-donut.txt).
+BOARD_PACKAGE_DIRS = {'donut': (('donut', 'apks-donut-dot'),)}
+
+
+def package_dirs(board):
+    """The package lists and their folders a board's image is built from: everyone's, then its own."""
+    return PACKAGE_DIRS + BOARD_PACKAGE_DIRS.get(board, ())
 
 
 def apk_list(path):
@@ -153,7 +163,7 @@ def main():
         sys.exit('more than one Alpine armv7 minirootfs in %s: keep only the one techo5lib.py names' % a.inputs)
     # Every package folder holds exactly its list: mkrootfs.py unpacks whatever is there, so a package
     # never fetched would be left out without a word, and a newer one fetched beside the old would be both.
-    for lst, d in PACKAGE_DIRS:
+    for lst, d in package_dirs(a.board):
         problem = apkdir_problem(j(HERE, 'packages-%s.txt' % lst), j(a.inputs, d))
         if problem:
             sys.exit(problem)
@@ -172,16 +182,16 @@ def main():
         if cannoli:
             # The Dot 2's way back is TWRP in recovery; the Dot 5's is a reboot (to-fireos).
             os.remove(j(overlay, 'usr', 'local', 'sbin', 'to-twrp'))
-    cmd = [sys.executable, j(HERE, 'mkrootfs.py'), '--rootfs', alpine[0],
-           '--apkdir', j(a.inputs, 'apks-dot'), '--apkdir', j(a.inputs, 'apks-bt-dot'),
-           '--apkdir', j(a.inputs, 'apks-rootfs-dot'),
-           '--add', busybox + '=/bin/busybox.static',
-           '--add', a.daemon + '=/usr/local/bin/echod', '--add', a.btbridge + '=/usr/local/bin/btbridge',
-           '--overlay', overlay,
-           # avahi announces only what the AirPlay and Spotify Connect receivers register, not SSH.
-           '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
-           '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'cannoli': 'techo5-cannoli'}.get(a.board, 'techo5-dot'),
-                                        a.release, commit), '-o', a.out]
+    cmd = [sys.executable, j(HERE, 'mkrootfs.py'), '--rootfs', alpine[0]]
+    for _, d in package_dirs(a.board):
+        cmd += ['--apkdir', j(a.inputs, d)]
+    cmd += ['--add', busybox + '=/bin/busybox.static',
+            '--add', a.daemon + '=/usr/local/bin/echod', '--add', a.btbridge + '=/usr/local/bin/btbridge',
+            '--overlay', overlay,
+            # avahi announces only what the AirPlay and Spotify Connect receivers register, not SSH.
+            '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
+            '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'cannoli': 'techo5-cannoli'}.get(a.board, 'techo5-dot'),
+                                         a.release, commit), '-o', a.out]
     for b in bluealsa:
         cmd += ['--add', b + '=/usr/bin/bluealsa']
     if donut or cannoli:

@@ -28,7 +28,7 @@ Installing: [install-cannoli.md](install-cannoli.md). Building the slot-B pieces
 |---|---|
 | SoC / storage | MediaTek MT8519, NAND with UBI: 17 volumes, mostly in `_a`/`_b` pairs, with `userdata` and `cache` among them |
 | Kernel | Amazon's 5.4.86 (`-ab0013323246848`), 32-bit ARM, `MODVERSIONS` on and no module signing |
-| Speaker amp | Maxim MAX98396 at i2c 3-0038, on eTDM2 at a fixed 96 kHz. Plays from `DL2 Playback` (card 0, device 1) |
+| Speaker amp | Maxim MAX98396 at i2c 3-0038 or, on some boards, a TI TAS2764 at i2c 3-003e, on eTDM2 at a fixed 96 kHz. Plays from `DL2 Playback` (card 0, device 1) |
 | Speaker tuning | Fire OS's own chain, IIR rather than the Dot 3's FIR: a volume EQ (`VolEQ_10..100.cfg`), 16 biquads for the driver (`Singleton_DEQ.cfg`, about +17 dB at 60–120 Hz and −7 dB at 3 kHz over 1 kHz), then a 4-band limiter (200/900/5000 Hz) and a −0.1 dB full-band one from `AFE.cfg`. Slot B's `boot.sh` adopts `/vendor/etc/audio-algorithms` once from `system_a` (SquashFS, mounted through `ubiblock`) into the store; echod's `lib/asp` runs it as `asp.Cannoli` |
 | Microphones | 3 mics on a TI TLV320ADC5140 (i2c 4-004c) or, on some boards, an AKM AK5704 (i2c 4-0010), over eTDM1, captured on `UL9` (card 0, device 9) without the HiFi5 DSP. ch0–2 are the mics, ch3 is unwired. Which hole is which channel is not known yet |
 | Echo reference | the playback looped into the same capture: `O30 I40` / `O31 I41` put DL2 on UL9's channels 4 and 5 |
@@ -39,8 +39,9 @@ Installing: [install-cannoli.md](install-cannoli.md). Building the slot-B pieces
 | USB | none on the case. D+, D− and GND are on the 3×3 test pads under the rubber foot (firebreak's [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md) shows them); power comes from the 15 V adapter |
 
 On a slot-B boot U-Boot leaves the amplifier, the microphone converter and the LED driver disabled in the
-device tree. `cannoli_hwfixup.ko` creates their devices from their nodes; of the two converters it makes
-the one that answers and links the sound card to it. The ring's chip is read first,
+device tree. `cannoli_hwfixup.ko` creates their devices from their nodes; of the two amplifiers and of
+the two converters it makes the one that answers and links the sound card to it. For a TAS2764 it also
+points the `amp_temp` thermal zone at it: 8349's driver fails its probe without one. The ring's chip is read first,
 without writing to it: an LP5036 at 0x30-0x33 is known by its configuration registers (reserved bits 0,
 DEVICE_CONFIG1 0x3c-0x3f), and anything else is taken as the IS31FL3246 at 0-0031. Its line in `dmesg`
 says what it read and chose. To pick the ring by hand, build the image with the module's parameters,

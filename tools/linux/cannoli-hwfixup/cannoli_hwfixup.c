@@ -15,12 +15,15 @@
  * them once they bind. The node's status is not looked at again after the bus has been populated.
  *
  * nodes= names the parts, by path; the default is the DVT/PVT aluminum board's amplifier and converter
- * (Maxim MAX98396 at 3-0038, either converter below). A node already populated, or whose address is
- * taken, is left alone.
+ * (either amplifier, either converter below). A node already populated, or whose address is taken, is
+ * left alone.
  *
- * Boards differ in their microphone converter: a TI TLV320ADC5140 at 4-004c or an AKM AK5704 at
- * 4-0010. An entry may list alternatives ('|'); the first that answers a one-byte read is made. If it
- * is not the first, the sound card's links to the first are pointed at it before it is made.
+ * Boards differ in their speaker amplifier: a Maxim MAX98396 at 3-0038 or a TI TAS2764 at 3-003e (the
+ * tree's tas2764_1_dac). They differ in their microphone converter
+ * too: a TI TLV320ADC5140 at 4-004c or an AKM AK5704 at 4-0010. An entry may list alternatives ('|');
+ * the first that answers a one-byte read is made. If it is not the first, the sound card's links to the
+ * first are pointed at it before it is made, and so is any thermal zone the first is the sensor of: the
+ * amplifiers are amp_temp's, and 8349's TAS2764 driver fails its probe (-ENODEV) without a zone.
  *
  * The ring's chip differs between boards at the same address: an ISSI IS31FL3246 on the first unit, a
  * TI LP5036 on others (#780), and the tree has an AW21036 too. Either driver binds to either chip,
@@ -44,7 +47,7 @@
 #define MAX_ALTS 4
 
 static char *nodes[MAX_NODES] = {
-	"/soc/i2c@11007000/max98396@38",
+	"/soc/i2c@11007000/max98396@38|/soc/i2c@11007000/tas2764@3e",
 	"/soc/i2c@11008000/tlv320adc5140@4c|/soc/i2c@11008000/ak5704@10",
 };
 static int nnodes = 2;
@@ -59,7 +62,7 @@ MODULE_PARM_DESC(ring, "the ring's node: auto (read the chip), a device tree pat
 
 static struct i2c_client *made[MAX_NODES + 1];
 
-/* The DAI and codec name each converter's driver registers. */
+/* The DAI and codec name each alternative's driver registers (the card names its codec by phandle). */
 static const struct {
 	const char *compatible;
 	const char *dai;
@@ -67,6 +70,7 @@ static const struct {
 } codec_dais[] = {
 	{ "ti,tlv320adc5140", "tlv320adc5140-codec-a", "tlv320adc5140_1" },
 	{ "akm,ak5704", "ak5704-aif-a", "ak5704-codec-a" },
+	{ "ti,tas2764", "tas2764 ASI1", "tas2764" },
 };
 
 static struct i2c_adapter *bus_of(struct device_node *np)
@@ -210,6 +214,27 @@ static void relink(struct device_node *was, struct device_node *now)
 		put_device(&pdev->dev);
 	}
 	of_node_put(card);
+}
+
+/* Points the thermal zones whose one sensor is was at now, in place, before now's driver looks. */
+static void relink_thermal(struct device_node *was, struct device_node *now)
+{
+	struct device_node *zones, *zone;
+
+	if (!was->phandle || !now->phandle)
+		return;
+	zones = of_find_node_by_path("/thermal-zones");
+	if (!zones)
+		return;
+	for_each_child_of_node(zones, zone) {
+		struct property *prop = of_find_property(zone, "thermal-sensors", NULL);
+
+		if (!prop || prop->length != sizeof(__be32) || be32_to_cpup(prop->value) != was->phandle)
+			continue;
+		*(__be32 *)prop->value = cpu_to_be32(now->phandle);
+		pr_info("cannoli_hwfixup: thermal zone %pOFn now reads %pOF\n", zone, now);
+	}
+	of_node_put(zones);
 }
 
 /* The node for an entry: the first alternative that answers. *first: the first, held, if not it. */
@@ -366,8 +391,10 @@ static int __init cannoli_hwfixup_init(void)
 		np[i] = choose(nodes[i], &first[i]);
 		if (!np[i])
 			pr_warn("cannoli_hwfixup: %s: no such node\n", nodes[i]);
-		else if (first[i])
+		else if (first[i]) {
 			relink(first[i], np[i]);
+			relink_thermal(first[i], np[i]);
+		}
 		of_node_put(first[i]);
 	}
 	for (i = 0; i < count; i++) {

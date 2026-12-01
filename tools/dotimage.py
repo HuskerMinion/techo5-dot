@@ -229,6 +229,7 @@ def build_boot_image(recovery, out, alpine_tgz, busybox, wmtup, apks, kernel=Non
             mk += ['--apk', swapped]
             continue
         mk += ['--apk', j(apks, apk)]
+    mk += ['--copy', j(linux, 'rootfs', 'etc', 'mdev.conf') + '=/etc/mdev.conf']
     for t in ('slotctl', 'techo5-net', 'wifi-set', 'to-twrp', 'techo5-firewall'):
         mk += ['--script', j(linux, 'rootfs', 'usr', 'local', 'sbin', t) + '=/usr/local/sbin/' + t]
     if subprocess.run(mk).returncode != 0:

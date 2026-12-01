@@ -59,6 +59,7 @@ PY=${PYTHON:-$( (python3 -c 1) >/dev/null 2>&1 && echo python3 || echo python )}
 	--kernel-image "$REF" \
 	--rootfs "$ROOTFS" \
 	--init "$HERE/init" \
+	--copy "$HERE/rootfs/etc/mdev.conf=/etc/mdev.conf" \
 	--add "$BUSYBOX=/bin/busybox.static" \
 	"${EXTRA[@]}" \
 	--cmdline-drop skip_initramfs --cmdline-drop root= --cmdline-drop dm= \

@@ -207,6 +207,8 @@ def initramfs(a, unit_m0):
         c.add_parents("usr/local/sbin/" + s)
         c.file("usr/local/sbin/" + s, lf(os.path.join(HERE, "rootfs", "usr", "local", "sbin", s)), 0o755)
     c.file("init", lf(os.path.join(HERE, "init-cannoli")), 0o755)
+    c.add_parents("etc/mdev.conf")
+    c.file("etc/mdev.conf", lf(os.path.join(HERE, "rootfs", "etc", "mdev.conf")), 0o644)
     c.file("etc/techo5-release", ("techo5-cannoli rescue %s\n" % a.release).encode())
 
     missing = []

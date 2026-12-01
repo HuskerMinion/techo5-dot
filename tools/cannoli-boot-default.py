@@ -3,6 +3,8 @@
 
     python3 tools/cannoli-boot-default.py --serial <serial> probe            # RAM test, writes nothing
     python3 tools/cannoli-boot-default.py --serial <serial> techo5           # TECHO5 by default
+    python3 tools/cannoli-boot-default.py --serial <serial> probe-only       # RAM test of techo5-only
+    python3 tools/cannoli-boot-default.py --serial <serial> techo5-only      # TECHO5 whatever the button says
     python3 tools/cannoli-boot-default.py --serial <serial> fireos           # back to Fire OS by default
     python3 tools/cannoli-boot-default.py --serial <serial> --ssh root@<address> fireos   # the same, from TECHO5
 
@@ -25,6 +27,9 @@ CVE-2026-46728 route). Input and output are pinned by sha256, so only firebreak'
           ubiblock update) and reads it back. A readback that differs puts the previous image back before
           anything reboots. The write runs on the unit in a session of its own, so a USB cable or Wi-Fi
           that drops does not cut it short, and Ctrl-C is ignored until it is written and read back.
+
+  techo5-only  boot_b whatever the button says, and on a failed CPLD read too (ONLY_PATCH): for a unit
+          whose Fire OS is gone. probe-only tests it in RAM: both power-ons should say U.
 
 Once TECHO5 is the default, Fire OS is Volume-Up at power-on; a reboot from Fire OS lands in TECHO5. On a
 unit whose Volume-Up does not work, `--ssh root@<address> fireos` from TECHO5 is the way back.
@@ -58,6 +63,8 @@ HASH_AT = 0xF16BC
 # What each image hashes to once made from ROOT_A (checked after making it).
 TECHO5_SHA256 = 'f6103b5d95a6c885762795593411d77497c9e67a2823e79d426128644a03a246'
 PROBE_SHA256 = '6ee1c9ff0db842973a2ccb02638385b3468d6b60e7514cd0c257c73b76daa2bf'
+ONLY_SHA256 = 'e46093154a55433f10a93ad6ec45ffa4def019bc679cd0cc8e2a445efe3eed9a'
+PROBE_ONLY_SHA256 = 'e6d821f4b84109e1c4cb2f6d75eba33a2ecb3f513b420f3f57d981f2c1f27999'
 
 NOP = '1f2003d5'
 # (payload offset, the stock-hook instruction there, the new one), little-endian AArch64.
@@ -68,9 +75,21 @@ TECHO5_PATCH = (
     (0xD5634, '01020054', 'a1000054'),  # b.ne done      -> b.ne set_boot_b (0xd5648)
     (0xD5644, '81010054', '80010054'),  # b.ne done      -> b.eq done (0xd5674)
 )
+# TECHO5 only: boot_b whatever the button says. The first read's branch is TECHO5_PATCH's; the second
+# read's "pressed too -> done" is gone, and the four ways out on a failed CPLD lookup or read go to
+# set_boot_b too, since with Fire OS gone the stock path has nothing to boot. U-Boot's own boot request
+# (the priority check at 0xd55ac: fastboot, recovery) still goes the stock way.
+ONLY_PATCH = (
+    (0xD55C8, '60050035', '00040035'),  # cbnz w0, done   -> cbnz w0, set_boot_b (no CPLD device)
+    (0xD55D0, '200500b4', 'c00300b4'),  # cbz x0, done    -> cbz x0, set_boot_b
+    (0xD55E4, '80040035', '20030035'),  # cbnz w0, done   -> cbnz w0, set_boot_b (first read failed)
+    (0xD5614, '00030035', 'a0010035'),  # cbnz w0, done   -> cbnz w0, set_boot_b (second read failed)
+    TECHO5_PATCH[0],                    # b.ne done       -> b.ne set_boot_b
+    (0xD5644, '81010054', NOP),         # b.ne done       -> fall through to set_boot_b
+)
 # The probe on top: as uboot_buttons.S with PROBE=1 (no priority check, no env_set or recovery flags),
 # and fastboot's getvar product answers with the hook's marker (product_hook at 0xd56c0).
-PROBE_PATCH = TECHO5_PATCH + (
+PROBE_EXTRA = (
     (0xD55A8, '607640b9', NOP),  # ldr w0, [x19, #116]
     (0xD55AC, 'e0060035', NOP),  # cbnz w0, priority
     (0xD5650, 'e0040030', NOP),  # adr x0, boot_variable
@@ -84,6 +103,8 @@ PROBE_PATCH = TECHO5_PATCH + (
     (0xD5670, '20000039', NOP),  # strb w0, [x1]
     (0x3F2E4, 'fd7bbea9', 'f7580214'),  # getvar product handler -> b product_hook
 )
+PROBE_PATCH = TECHO5_PATCH + PROBE_EXTRA
+PROBE_ONLY_PATCH = ONLY_PATCH + PROBE_EXTRA
 
 STAGE = '/data/local/tmp/techo5-uboot_a.img'
 # On TECHO5: in memory (/ and /data share one nearly full ubifs), in the root-only /run/techo5.
@@ -129,8 +150,10 @@ def images(bundle):
         fail('no %s: the unit\'s firebreak bundle has it (--bundle)' % path)
     with open(path, 'rb') as f:
         root = f.read()
-    out = {'fireos': root, 'techo5': make(root, TECHO5_PATCH), 'probe': make(root, PROBE_PATCH)}
-    for name, pin in (('techo5', TECHO5_SHA256), ('probe', PROBE_SHA256)):
+    out = {'fireos': root, 'techo5': make(root, TECHO5_PATCH), 'probe': make(root, PROBE_PATCH),
+           'techo5-only': make(root, ONLY_PATCH), 'probe-only': make(root, PROBE_ONLY_PATCH)}
+    for name, pin in (('techo5', TECHO5_SHA256), ('probe', PROBE_SHA256), ('techo5-only', ONLY_SHA256),
+                      ('probe-only', PROBE_ONLY_SHA256)):
         if sha256(out[name]) != pin:
             fail('the %s image came out as %s, not %s' % (name, sha256(out[name]), pin))
     return out
@@ -327,21 +350,25 @@ def write(a, imgs, target):
         fail('no uboot_a volume of %d bytes on the unit (%r)' % (IMAGE_SIZE, found))
     node = '/dev/' + found[0]
 
-    known = {sha1(data): name for name, data in imgs.items() if name != 'probe'}
+    known = {sha1(data): name for name, data in imgs.items() if not name.startswith('probe')}
     now = volume_sha1(unit, node)
     if now not in known:
         fail('uboot_a on the unit (sha1 %s) is neither root-a nor TECHO5\'s: not touching it' % now)
+    said = {'techo5': 'TECHO5 by default', 'techo5-only': 'TECHO5 only', 'fireos': 'Fire OS by default'}
     if known[now] == target:
-        print('   uboot_a already boots %s by default; nothing to do' % ('TECHO5' if target == 'techo5' else 'Fire OS'))
+        print('   uboot_a already boots %s; nothing to do' % said[target])
         return
     previous, image = imgs[known[now]], imgs[target]
     writer = techo5_writer(a, unit) if a.ssh else fireos_writer(unit)
 
-    step('Writing uboot_a (%s, %s)' % (node, 'TECHO5 by default' if target == 'techo5' else 'Fire OS by default'))
+    step('Writing uboot_a (%s, %s)' % (node, said[target]))
     lines = ['This rewrites slot A\'s U-Boot, which starts every boot of the unit.',
              'If it ever fails to start, only firebreak\'s BL2 route over the soldered USB pads gets it back.']
     if target == 'techo5':
         lines += ['Afterwards a power-on without a button boots TECHO5; Fire OS is Volume-Up held at power-on.']
+    if target == 'techo5-only':
+        lines += ['Afterwards every power-on boots TECHO5, Volume-Up or not: no button reaches Fire OS.',
+                  'Going back is `fireos` or `techo5` from TECHO5 over SSH, or firebreak over the pads.']
     confirm(a.force, lines, word='WRITE')
     note('Ctrl-C is ignored until uboot_a is written and read back')
     try:
@@ -418,7 +445,7 @@ def reboot(a, unit, target):
     # no console here, Fire OS will not show on adb either.
     cabled = not a.ssh or any(s == a.serial for _, s in list_consoles(CONSOLE_TECHO5))
     unit.reboot()
-    if target == 'techo5':
+    if target in ('techo5', 'techo5-only'):
         if a.ssh:
             time.sleep(15)  # TECHO5 still answers SSH for a moment after the reboot was asked for
         # Run from TWRP, slot B may still hold TWRP: it coming back on adb is slot B booting by default too.
@@ -444,7 +471,7 @@ def reboot(a, unit, target):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    p.add_argument('action', choices=('probe', 'techo5', 'fireos'))
+    p.add_argument('action', choices=('probe', 'probe-only', 'techo5', 'techo5-only', 'fireos'))
     p.add_argument('--serial', required=True)
     p.add_argument('--unit', help='the unit\'s folder (default ../cannoli-<serial>)')
     p.add_argument('--bundle', help='firebreak\'s bundle (default <unit>/bundle)')
@@ -472,9 +499,10 @@ def main():
         with open(a.out, 'wb') as f:
             f.write(imgs[a.action])
         note('%s image saved to %s' % (a.action, a.out))
-    if a.action == 'probe':
-        step('RAM probe of the TECHO5-default decision (writes nothing)')
-        probe(a, imgs['probe'])
+    if a.action in ('probe', 'probe-only'):
+        step('RAM probe of the %s decision (writes nothing)'
+             % ('TECHO5-only' if a.action == 'probe-only' else 'TECHO5-default'))
+        probe(a, imgs[a.action])
     else:
         write(a, imgs, a.action)
 

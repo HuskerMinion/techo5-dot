@@ -144,9 +144,32 @@ adopt() {
 	return 0
 }
 
+# slot_volumes: the slots on volumes of their own, once the store says so (its slot-volumes marker). A unit
+# whose Fire OS is gone (cannoli-boot-default.py techo5-only) gives TECHO5 Fire OS's system_a and system_b,
+# about 120 MB of UBIFS each, where userdata (192 MiB, Fire OS's files and the store) holds barely one
+# slot, so an update had no room. Each is mounted over slots/<x>: slotctl and the daemon's updater see the
+# same directories. A wiped volume is formatted by UBIFS as it is first mounted. One that will not mount
+# (Fire OS's SquashFS is still there) is left alone and the directory underneath is the slot, so a unit
+# part of the way through the change (docs/install-cannoli.md) still boots.
+slot_volumes() {
+	local x vol
+	[ -e $S/slot-volumes ] || return 0
+	for x in a b; do
+		vol=$(ubivol system_$x) || { say "slot-volumes: no system_$x volume"; continue; }
+		$BB mkdir -p $S/slots/$x
+		$BB grep -q " $S/slots/$x " /proc/mounts && continue
+		if $BB mount -t ubifs -o noatime ubi0:system_$x $S/slots/$x 2>/tmp/slotvol.err; then
+			say "slot $x on system_$x ($vol)"
+		else
+			say "slot $x: system_$x would not mount ($($BB cat /tmp/slotvol.err 2>/dev/null)); the directory on userdata stands"
+		fi
+	done
+}
+
 boot_slot() {
 	[ -n "$DATA_UP" ] || return 1
 	[ -e $S/.techo5-store ] || { say "no store on userdata ($S): rescue"; return 1; }
+	slot_volumes
 	if [ -e $S/rescue ]; then
 		$BB rm -f $S/rescue
 		$BB sync
@@ -174,7 +197,8 @@ boot_slot() {
 	$BB mount --bind $root /newroot || { say "bind of slot $slot failed"; return 1; }
 	$BB mkdir -p /newroot/run/techo5 /newroot/store /newroot/data /newroot/dev /newroot/sys /newroot/proc /newroot/config
 	echo "$slot" > /newroot/run/techo5/slot
-	$BB mount --bind $STOREDIR /newroot/store || { say "bind of the store failed"; $BB umount /newroot; return 1; }
+	# rbind: the slots on volumes of their own (slot_volumes) come along, for slotctl and the updater.
+	$BB mount -o rbind $STOREDIR /newroot/store || { say "bind of the store failed"; $BB umount /newroot; return 1; }
 	say "switching into slot $slot ($($BB cat $root/etc/techo5-release 2>/dev/null))"
 	$BB sync
 	# userdata moves in whole (the slot's boot.sh finds it mounted), and so do the kernel's filesystems;

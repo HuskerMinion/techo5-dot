@@ -92,7 +92,7 @@ Echo Show 5. Both run the same daemon source, built per device.
 
 | | Stock Echo Dot 2 (Alexa) | TECHO5 Dot |
 |---|---|---|
-| Voice assistant | Alexa, in Amazon's cloud | Home Assistant Assist ✅. Wake word on the device (microWakeWord: "Okay Nabu", "Hey Jarvis", "Hey Mycroft", "Alexa", and eight from the community collection — "Computer", "Jarvis", "Hey Friday", "GLaDOS", "HAL", "Terminator", "Marvin", "Home Assistant") ✅. Speech-to-text and replies come from whatever your Home Assistant pipeline uses |
+| Voice assistant | Alexa, in Amazon's cloud | Home Assistant Assist ✅. Wake word on the device (microWakeWord: "Okay Nabu", "Hey Jarvis", "Hey Mycroft", "Alexa", and seven from the community collection — "Computer", "Jarvis", "Hey Friday", "GLaDOS", "HAL", "Marvin", "Home Assistant") ✅. Speech-to-text and replies come from whatever your Home Assistant pipeline uses |
 | Where your voice goes | Amazon | Your Home Assistant, over its encrypted native API ✅ |
 | Microphones | 7-mic array, Amazon's processing | All 7 averaged, with echo cancellation on the average ✅ |
 | Talking over music | Alexa ducks on wake | Ducks on wake, and also for a few seconds after a *near miss*, so the second try is heard ✅. With echo cancellation on, the microphones stay open while the wake sound plays, so you can speak right after the wake word |

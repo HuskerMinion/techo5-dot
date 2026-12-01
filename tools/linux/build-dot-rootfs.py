@@ -154,7 +154,8 @@ def main():
             sys.exit('missing %s (docs/building.md says how to fetch or build it)' % f)
     print('btbridge: %s' % btbridge_text(a.btbridge))
     # The wake word models every unit offers: boot.sh adds any a unit is missing.
-    models = sorted(glob.glob(j(a.inputs, 'models', '*.tflite')) + glob.glob(j(a.inputs, 'models', '*.json')))
+    models = [m for m in sorted(glob.glob(j(a.inputs, 'models', '*.tflite')) + glob.glob(j(a.inputs, 'models', '*.json')))
+              if os.path.basename(m) not in ('terminator.tflite', 'terminator.json')]
     if not any(m.endswith('.tflite') for m in models):
         sys.exit('no wake word models in %s (tools/fetch-inputs.py in TECHO5)' % j(a.inputs, 'models'))
     alpine = sorted(glob.glob(j(a.inputs, 'alpine-minirootfs-*-armv7.tar.gz')))

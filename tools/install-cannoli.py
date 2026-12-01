@@ -1496,6 +1496,10 @@ def fetch_models(work, wake_words):
         else:
             for ext, out in (('json', js), ('tflite', tf)):
                 download_checked('%s/%s.%s' % (dot.MODELS_REPO, w, ext), out, dot.MODEL_SHA256['%s.%s' % (w, ext)])
+    keep_models = {'%s.%s' % (w, ext) for w in words for ext in ('tflite', 'json')}
+    for stale in os.listdir(models):
+        if stale not in keep_models and stale.endswith(('.tflite', '.json')):
+            os.remove(os.path.join(models, stale))
     note('wake word models: %s' % ', '.join(words))
     return models
 

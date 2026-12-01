@@ -163,19 +163,31 @@ class Image(unittest.TestCase):
                 self.assertIn('mdev.conf', f.read(), builder)
 
     def test_the_store_is_not_writable_by_other_users(self):
-        # techo5-dot #75: TWRP's umask leaves the store 0777/0666; boot.sh and the installers lock it to root.
+        # techo5-dot #75: TWRP's umask leaves the store 0777/0666; boot.sh and the installers lock it to root
+        # without following symlinks left by another user.
         for board in ('rootfs', 'rootfs-donut', 'rootfs-cannoli'):
             with open(os.path.join(HERE, 'linux', board, 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
                 boot = f.read()
             self.assertIn('$BB chmod 755 /', boot, board)
-            self.assertIn('$BB chmod go-w $S $S/slots', boot, board)
+            self.assertIn('[ ! -L /store ] && $BB chmod go-w /store', boot, board)
+            self.assertIn('[ ! -L $S ] && $BB chmod 700 $S', boot, board)
+            self.assertIn('[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod go-w "$p"', boot, board)
+            self.assertIn('for p in $S/slots/*.state; do\n\t\t[ -L "$p" ] && $BB rm -f "$p"', boot, board)
+            self.assertIn('for p in /data/techo5-linux/*.log*; do\n\t[ -L "$p" ] && $BB rm -f "$p"', boot, board)
+            self.assertIn('[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod 600 "$p"', boot, board)
             if board != 'rootfs':
-                self.assertIn('$BB chmod 700 $STOREDIR', boot, board)
+                self.assertIn('[ ! -L $STOREDIR ] && $BB chmod 700 $STOREDIR', boot, board)
         with open(os.path.join(HERE, 'install-dot.py'), encoding='utf-8') as f:
             installer = f.read()
         self.assertIn('umask 022', installer)
+        self.assertIn('chmod 700 $S', installer)
+        self.assertIn('chmod go-w /cache', installer)
         self.assertIn('chmod 700 /data/techo5-store', installer)
         self.assertIn('chmod 644 %s/linux.img', installer)
+        with open(os.path.join(HERE, 'install-cannoli.py'), encoding='utf-8') as f:
+            cannoli = f.read()
+        self.assertIn("unit.checked('umask 022 && mkdir -p %s/slots", cannoli)
+        self.assertIn("unit.checked('umask 022 && %s tar xzf", cannoli)
 
 
 if __name__ == '__main__':

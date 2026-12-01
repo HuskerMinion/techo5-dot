@@ -159,8 +159,8 @@ def shell(cmd):
                 out.append(os.environ.get('TECHO5_SIM_FREE_KB', '160000'))
         elif re.search(r' df -Pk /dev/\S+ ', cmd):
             out.append(os.environ.get('TECHO5_SIM_RAM_FREE_KB', '230000'))
-        elif re.match(r'\S+ tar xzf (\S+) -C \S+/slots/a 2>', cmd):
-            out += untar(re.match(r'\S+ tar xzf (\S+)', cmd).group(1))
+        elif re.search(r'\S+ tar xzf (\S+) -C \S+/slots/a 2>', cmd):
+            out += untar(re.search(r'\S+ tar xzf (\S+)', cmd).group(1))
         elif re.fullmatch(r'sh \S+/slot-done\.sh \S+ (\d+) \S+ 2>&1', cmd):
             want = int(re.search(r' (\d+) \S+ 2>&1$', cmd).group(1))
             have = slot_names()

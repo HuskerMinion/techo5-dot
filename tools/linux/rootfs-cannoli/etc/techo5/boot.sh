@@ -82,15 +82,31 @@ say "slot $SLOT release $($BB cat /etc/techo5-release 2>/dev/null)"
 mounted /data || $BB mount -t ubifs -o noatime ubi0:userdata /data 2>/dev/null
 mounted /data && $BB mkdir -p /data/techo5-linux
 say "userdata $([ -d /data/techo5-linux ] && echo mounted || echo unavailable)"
-$BB chmod 700 /data/techo5-linux 2>/dev/null
-# And the logs in it are root's alone too, whatever made them before.
-$BB chmod 600 /data/techo5-linux/*.log /data/techo5-linux/*.log.1 2>/dev/null
-$BB chmod 700 $STOREDIR 2>/dev/null
+[ ! -L /data/techo5-linux ] && $BB chmod 700 /data/techo5-linux 2>/dev/null
+# And the logs in it are root's alone too, whatever made them before; links left there go.
+for p in /data/techo5-linux/*.log*; do
+	[ -L "$p" ] && $BB rm -f "$p"
+	[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod 600 "$p" 2>/dev/null
+done
+[ ! -L $STOREDIR ] && $BB chmod 700 $STOREDIR 2>/dev/null
 mounted /store || $BB mount --bind $STOREDIR /store 2>/dev/null
-$BB chmod go-w $S $S/slots $S/firmware $S/modules $S/.techo5-store $S/active $S/tries $S/slots/*.state 2>/dev/null
+lock_store() {
+	local p
+	for p in $S/slots/*.state; do
+		[ -L "$p" ] && $BB rm -f "$p"
+	done
+	[ ! -L /store ] && $BB chmod go-w /store 2>/dev/null
+	[ ! -L $S ] && $BB chmod 700 $S 2>/dev/null
+	for p in /store $S $S/slots $S/slots/a $S/slots/b $S/firmware $S/firmware/* \
+		$S/modules $S/modules/* $S/audio-algorithms $S/audio-algorithms/* \
+		$S/.techo5-store $S/active $S/tries $S/slots/*.state; do
+		[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod go-w "$p" 2>/dev/null
+	done
+}
+lock_store
 say "store $([ -e $S/.techo5-store ] && echo mounted || echo unavailable)"
 [ -d /data/techo5-linux ] && $BB mkdir -p /data/misc/echolocal
-[ -d /data/misc/echolocal ] && $BB chmod 700 /data/misc/echolocal
+[ -d /data/misc/echolocal ] && [ ! -L /data/misc/echolocal ] && $BB chmod 700 /data/misc/echolocal
 if [ -d /data/misc/echolocal ] && { [ ! -e /data/misc/echolocal/timezone ] || [ ! -e /data/misc/echolocal/localtime ]; }; then
 	$BB ln -sfn /usr/share/zoneinfo/UTC /data/misc/echolocal/localtime
 	$BB rm -f /data/misc/echolocal/timezone /data/misc/echolocal/timezone-set-here
@@ -240,6 +256,7 @@ adopt_audio() {
 	fi
 }
 adopt_audio
+lock_store
 if [ -e $AA/AFE.cfg ]; then
 	for v in /vendor /system/vendor; do
 		[ -L $v ] && continue
@@ -260,10 +277,12 @@ KEYS=/data/misc/echolocal/ssh
 HOSTKEYS=/data/techo5-linux/dropbear
 if [ -d /data/techo5-linux ]; then
 	$BB mkdir -p $KEYS $HOSTKEYS
-	$BB chmod 700 $KEYS $HOSTKEYS
+	for p in $KEYS $HOSTKEYS; do
+		[ ! -L "$p" ] && $BB chmod 700 "$p"
+	done
 	# Keys put there by hand for the rescue ramdisk count too, until the daemon has its own.
-	[ -s $KEYS/authorized_keys ] || [ ! -s /data/techo5-linux/authorized_keys ] ||
-		$BB cp /data/techo5-linux/authorized_keys $KEYS/authorized_keys
+	[ -s $KEYS/authorized_keys ] || [ ! -s /data/techo5-linux/authorized_keys ] || [ -L /data/techo5-linux/authorized_keys ] || [ -L $KEYS/authorized_keys ] ||
+		{ $BB cp /data/techo5-linux/authorized_keys $KEYS/authorized_keys && [ ! -L $KEYS/authorized_keys ] && $BB chmod 600 $KEYS/authorized_keys; }
 	[ -L /root/.ssh ] || $BB rm -rf /root/.ssh
 	$BB ln -sfn $KEYS /root/.ssh
 	[ -L /etc/dropbear ] || $BB rm -rf /etc/dropbear

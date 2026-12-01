@@ -46,11 +46,18 @@ else
 	echo "      build it with: GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o bin/wmtup ./cmd/wmtup"
 fi
 
-# The supplicant and its libraries, unpacked into the initramfs. Alpine's own armv7 packages, so they
-# match the rootfs; without them wlan0 comes up and joins nothing.
+# The supplicant and its libraries, unpacked into the initramfs as listed in packages-rescue.txt.
+# Alpine's own armv7 packages, so they match the rootfs; without them wlan0 comes up and joins nothing.
 APKDIR=${TECHO5_APKS:-$INPUTS/apks-dot}
-for a in "$APKDIR"/*.apk; do
-	[ -f "$a" ] && EXTRA+=(--apk "$a")
+listed=$(sed 's/#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//' "$HERE/packages-rescue.txt" | grep '\.apk$')
+for a in $listed; do
+	[ -f "$APKDIR/$a" ] || { echo "$APKDIR: missing $a (packages-rescue.txt; tools/fetch-inputs.py in TECHO5)" >&2; exit 1; }
+	EXTRA+=(--apk "$APKDIR/$a")
+done
+for f in "$APKDIR"/*.apk; do
+	[ -f "$f" ] || continue
+	printf '%s\n' "$listed" | grep -qxF "$(basename "$f")" || {
+		echo "$APKDIR: $(basename "$f") is not in packages-rescue.txt (tools/fetch-inputs.py in TECHO5)" >&2; exit 1; }
 done
 
 # python3 where it is (Linux, macOS), else python (Windows).

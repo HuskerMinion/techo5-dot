@@ -96,17 +96,33 @@ say "slot $($BB cat /run/techo5/slot 2>/dev/null) release $($BB cat /etc/techo5-
 	$BB mount -t ext4 -o noatime $DATA /data 2>/dev/null; } && $BB mkdir -p /data/techo5-linux
 $BB grep -q ' /data ext4 .*commit=60' /proc/mounts || $BB mount -o remount,noatime,commit=60 /data 2>/dev/null
 say "userdata $([ -d /data/techo5-linux ] && echo mounted || echo unavailable)"
-$BB chmod 700 /data/techo5-linux 2>/dev/null
-# And the logs in it are root's alone too, whatever made them before.
-$BB chmod 600 /data/techo5-linux/*.log /data/techo5-linux/*.log.1 2>/dev/null
+[ ! -L /data/techo5-linux ] && $BB chmod 700 /data/techo5-linux 2>/dev/null
+# And the logs in it are root's alone too, whatever made them before; links left there go.
+for p in /data/techo5-linux/*.log*; do
+	[ -L "$p" ] && $BB rm -f "$p"
+	[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod 600 "$p" 2>/dev/null
+done
 # The installer makes the store from TWRP, where all of it came out writable by every user (#75):
 # on the Dot 3 and the Input it sits on userdata (/data is 0771), so only root may enter or write it.
-$BB chmod 700 $STOREDIR 2>/dev/null
+[ ! -L $STOREDIR ] && $BB chmod 700 $STOREDIR 2>/dev/null
 $BB mount --bind $STOREDIR /store 2>/dev/null
-$BB chmod go-w $S $S/slots $S/firmware $S/modules $S/linux.img $S/twrp.img $S/back-to-linux.sh $S/.techo5-store $S/active $S/slots/*.state 2>/dev/null
+lock_store() {
+	local p
+	for p in $S/slots/*.state; do
+		[ -L "$p" ] && $BB rm -f "$p"
+	done
+	[ ! -L /store ] && $BB chmod go-w /store 2>/dev/null
+	[ ! -L $S ] && $BB chmod 700 $S 2>/dev/null
+	for p in /store $S $S/slots $S/slots/a $S/slots/b $S/firmware $S/firmware/* \
+		$S/modules $S/modules/* $S/linux.img $S/linux-prev.img $S/twrp.img $S/back-to-linux.sh \
+		$S/.techo5-store $S/active $S/slots/*.state; do
+		[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod go-w "$p" 2>/dev/null
+	done
+}
+lock_store
 say "store $([ -e $S/.techo5-store ] && echo mounted || echo unavailable)"
 [ -d /data/techo5-linux ] && $BB mkdir -p /data/misc/echolocal
-[ -d /data/misc/echolocal ] && $BB chmod 700 /data/misc/echolocal
+[ -d /data/misc/echolocal ] && [ ! -L /data/misc/echolocal ] && $BB chmod 700 /data/misc/echolocal
 if [ -d /data/misc/echolocal ] && { [ ! -e /data/misc/echolocal/timezone ] || [ ! -e /data/misc/echolocal/localtime ]; }; then
 	$BB ln -sfn /usr/share/zoneinfo/UTC /data/misc/echolocal/localtime
 	$BB rm -f /data/misc/echolocal/timezone /data/misc/echolocal/timezone-set-here
@@ -209,6 +225,7 @@ if [ -d $S ] && { [ ! -e $FW/WIFI_RAM_CODE_MT7668.bin ] || [ ! -e $MODS/wlan_mt7
 		say "no system partition to adopt the Wi-Fi driver from"
 	fi
 	$BB sync
+	lock_store
 fi
 if [ -e $MODS/wlan_mt76x8_sdio.ko ]; then
 	echo /sbin/mdev > /proc/sys/kernel/hotplug
@@ -242,7 +259,9 @@ KEYS=/data/misc/echolocal/ssh
 HOSTKEYS=/data/techo5-linux/dropbear
 if [ -d /data/techo5-linux ]; then
 	$BB mkdir -p $KEYS $HOSTKEYS
-	$BB chmod 700 $KEYS $HOSTKEYS
+	for p in $KEYS $HOSTKEYS; do
+		[ ! -L "$p" ] && $BB chmod 700 "$p"
+	done
 	[ -L /root/.ssh ] || $BB rm -rf /root/.ssh
 	$BB ln -sfn $KEYS /root/.ssh
 	[ -L /etc/dropbear ] || $BB rm -rf /etc/dropbear

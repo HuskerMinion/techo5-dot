@@ -147,7 +147,8 @@ EMPTY_WIFI_CONF = dot.EMPTY_WIFI_CONF
 # After slot a is unpacked: what init-cannoli needs to boot it is there, and the store says to boot it
 # (slotctl's layout: good, since it was checked here, and active). The count of slot boots that never
 # became healthy starts again from zero, so a unit that gave up on an older slot tries this one.
-SLOT_DONE = r'''S=$1
+SLOT_DONE = r'''umask 022
+S=$1
 WANT=$2
 BB=$3
 for f in sbin/init bin/busybox.static etc/techo5/boot.sh usr/local/bin/echod; do
@@ -1179,7 +1180,8 @@ def main():
     write_boot_b(unit, image, twrp_copy)
 
     step('userdata: root filesystem, Bluetooth, identity')
-    adb.sh('umask 022; mkdir -p %s %s %s; chmod 700 /data/techo5-store %s %s' % (STORE, LINUX_DIR, STATE, LINUX_DIR, STATE))
+    adb.sh('umask 022; mkdir -p %s %s %s; chmod 700 /data/techo5-store %s %s %s'
+           % (STORE, LINUX_DIR, STATE, STORE, LINUX_DIR, STATE))
     if rootfs:
         unpack_rootfs(unit, rootfs, a.work, stage, a.drop_slot_b)
     if bt:
@@ -1338,7 +1340,7 @@ def unpack_rootfs(unit, rootfs, work, stage, drop_b=False):
     # An earlier slot a goes first: the room is short. It is marked bad before anything of it goes, so a
     # run cut short here leaves no active slot a that init-cannoli would boot half-written: slotctl falls
     # back to slot b if it is good, or the ramdisk stays in rescue. SLOT_DONE marks it good at the end.
-    unit.checked('mkdir -p %s/slots && echo bad > %s/slots/a.state && sync && rm -rf %s/slots/a %s/slots/a.old '
+    unit.checked('umask 022 && mkdir -p %s/slots && echo bad > %s/slots/a.state && sync && rm -rf %s/slots/a %s/slots/a.old '
                  '%s/incoming-*.tar.gz && mkdir %s/slots/a' % ((S,) * 6), 'the slot')
     # What the slot takes on UBIFS: its files, and a block for every path; then room for what comes after
     # it (the Bluetooth payload, the wake words).
@@ -1372,7 +1374,7 @@ def unpack_rootfs(unit, rootfs, work, stage, drop_b=False):
             unit.sh('rm -f %s' % remote)
             fail('part %d of the root filesystem arrived as %s, not %s (cut short over USB). %s'
                  % (i + 1, got, hash_file(part), dot.CABLE))
-        out = unit.checked('%s tar xzf %s -C %s/slots/a 2>%s/tar.err; echo "rc=$?"; %s head -c 2000 %s/tar.err; '
+        out = unit.checked('umask 022 && %s tar xzf %s -C %s/slots/a 2>%s/tar.err; echo "rc=$?"; %s head -c 2000 %s/tar.err; '
                            'rm -f %s %s/tar.err' % (unit.bb, remote, S, stage, unit.bb, stage, remote, stage), 'tar')
         if not out.startswith('rc=0'):
             fail('unpacking part %d of the root filesystem failed (%s). boot_b is written; run the installer again.'

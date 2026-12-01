@@ -149,11 +149,15 @@ class Fdt:
         return bytes(head) + bytes(out) + self.tail
 
 
-def load_mkimage():
-    spec = importlib.util.spec_from_file_location("mkimage", os.path.join(HERE, "mkimage.py"))
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def load_mkimage():
+    return load_module("mkimage", os.path.join(HERE, "mkimage.py"))
 
 
 def lf(path):
@@ -192,12 +196,13 @@ def initramfs(a, unit_m0):
     else:
         print("note: no %s: Alpine's wpa_supplicant goes in, and it will not join on this driver\n"
               "      build it with tools/linux/build-wpa-supplicant.sh (WSL/Linux)" % a.wpa_supplicant)
-    apks = sorted(glob.glob(os.path.join(a.inputs, "apks-dot", "*.apk")))
-    if not apks:
-        sys.exit("no %s: the rescue packages (wpa_supplicant, dropbear, iptables) come from there"
-                 % os.path.join(a.inputs, "apks-dot"))
-    for apk in apks:
-        c.add_tar(apk, skip_dotfiles=True)
+    rootfs_build = load_module("build_dot_rootfs", os.path.join(HERE, "build-dot-rootfs.py"))
+    apkdir = os.path.join(a.inputs, "apks-dot")
+    problem = rootfs_build.apkdir_problem(os.path.join(HERE, "packages-rescue.txt"), apkdir)
+    if problem:
+        sys.exit(problem)
+    for f in rootfs_build.apk_list(os.path.join(HERE, "packages-rescue.txt")):
+        c.add_tar(os.path.join(apkdir, f), skip_dotfiles=True)
     busybox = os.path.join(a.inputs, "busybox.static")
     if not os.path.exists(busybox):
         sys.exit("missing %s" % busybox)

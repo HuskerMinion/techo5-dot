@@ -19,8 +19,8 @@ What goes in:
 The unit's driver and firmware make the payload the unit's own: never redistributable.
 """
 import argparse
-import glob
 import hashlib
+import importlib.util
 import io
 import os
 import sys
@@ -124,9 +124,14 @@ def main():
     for m in order:
         if not os.path.exists(j(a.modules, m + ".ko")):
             sys.exit("load-order names %s, not in %s" % (m, a.modules))
-    apks = sorted(glob.glob(j(a.inputs, "apks-bt-dot", "*.apk")))
-    if not apks:
-        sys.exit("no %s (tools/fetch-inputs.py in TECHO5)" % j(a.inputs, "apks-bt-dot"))
+    spec = importlib.util.spec_from_file_location("build_dot_rootfs", j(HERE, "build-dot-rootfs.py"))
+    rootfs_build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rootfs_build)
+    apkdir = j(a.inputs, "apks-bt-dot")
+    problem = rootfs_build.apkdir_problem(j(HERE, "packages-bt.txt"), apkdir)
+    if problem:
+        sys.exit(problem)
+    apks = [j(apkdir, f) for f in rootfs_build.apk_list(j(HERE, "packages-bt.txt"))]
 
     out = a.output or j(a.unit, "builds", "techo5-cannoli-bt.tar.gz")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)

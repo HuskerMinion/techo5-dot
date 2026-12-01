@@ -165,7 +165,8 @@ T=$1
 B=$T/busybox
 S=$2
 mkdir -p $S/slots
-chmod 755 $S $S/slots
+chmod 700 $S
+chmod 755 $S/slots
 # A slot a from an earlier install is set aside until the new one has unpacked, then removed.
 rm -rf $S/slots/a.old $S/slots/b.old
 if [ -d $S/slots/a ]; then mv $S/slots/a $S/slots/a.old; fi
@@ -679,7 +680,8 @@ def main():
         fail('the boot image is %d bytes, more than the 32 MB swdl partition holds' % os.path.getsize(image))
     # The image goes into the store first and stays there: to-twrp and back-to-linux.sh use that copy.
     # TWRP's umask is 0 and adb push preserves world-writable modes unless tightened (#75).
-    adb.sh('umask 022; mkdir -p %s %s%s' % (stage, store, '; chmod 700 /data/techo5-store' if donut else ''))
+    adb.sh('umask 022; mkdir -p %s %s; chmod 700 %s%s'
+           % (stage, store, store, '; chmod 700 /data/techo5-store' if donut else '; chmod go-w /cache'))
     adb.push(image, store + '/linux.img')
     adb.push(rel.busybox, stage + '/busybox')
     want = md5(image)

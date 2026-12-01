@@ -111,7 +111,22 @@ say "board $BOARD"
 # updates unpack into the other slot through it, and the slot state lives there.
 $BB mount -t ext4 -o noatime $STORE /store 2>/dev/null
 # The installer makes the store from TWRP, where all of it came out writable by every user (#75).
-$BB chmod go-w $S $S/slots $S/firmware $S/linux.img $S/twrp.img $S/back-to-linux.sh $S/.techo5-store $S/active $S/slots/*.state 2>/dev/null
+# /store is Fire OS's cache partition, so it loses group and world write while $S is root's alone.
+lock_store() {
+	local p
+	for p in $S/slots/*.state; do
+		[ -L "$p" ] && $BB rm -f "$p"
+	done
+	[ ! -L /store ] && $BB chmod go-w /store 2>/dev/null
+	[ ! -L $S ] && $BB chmod 700 $S 2>/dev/null
+	for p in /store $S $S/slots $S/slots/a $S/slots/b $S/firmware $S/firmware/* \
+		$S/audio-algorithms $S/audio-algorithms/* $S/audio_device.xml* $S/VolumeCurves.xml* \
+		$S/linux.img $S/linux-prev.img $S/twrp.img $S/back-to-linux.sh \
+		$S/.techo5-store $S/active $S/slots/*.state; do
+		[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod go-w "$p" 2>/dev/null
+	done
+}
+lock_store
 say "store $([ -e $S/.techo5-store ] && echo mounted || echo unavailable)"
 
 # commit=60: ext4 commits its journal every 60 s rather than every 5 s. eMMC wears with what is written
@@ -127,12 +142,15 @@ $BB grep -q ' /data ext4 .*commit=60' /proc/mounts || $BB mount -o remount,noati
 say "userdata $([ -d /data/techo5-linux ] && echo mounted || echo unavailable)"
 # The daemon's state (the Home Assistant key and token, SSH keys) and the logs are root's alone.
 # EchoLocal's install left the state directory writable by everyone.
-$BB chmod 700 /data/techo5-linux 2>/dev/null
-# And the logs in it are root's alone too, whatever made them before.
-$BB chmod 600 /data/techo5-linux/*.log /data/techo5-linux/*.log.1 2>/dev/null
+[ ! -L /data/techo5-linux ] && $BB chmod 700 /data/techo5-linux 2>/dev/null
+# And the logs in it are root's alone too, whatever made them before; links left there go.
+for p in /data/techo5-linux/*.log*; do
+	[ -L "$p" ] && $BB rm -f "$p"
+	[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod 600 "$p" 2>/dev/null
+done
 # The installer makes it; made here too, so a unit without one still finds the zone files below.
 [ -d /data/techo5-linux ] && $BB mkdir -p /data/misc/echolocal
-[ -d /data/misc/echolocal ] && $BB chmod 700 /data/misc/echolocal
+[ -d /data/misc/echolocal ] && [ ! -L /data/misc/echolocal ] && $BB chmod 700 /data/misc/echolocal
 # The clock's zone is the unit's, not the image's: /etc/localtime and /etc/timezone link (mkrootfs.py)
 # to the files echod writes there from Home Assistant or the setup page (feature/timezone). A unit
 # that has none yet starts on UTC.
@@ -348,6 +366,7 @@ if [ -e $FW/WIFI_RAM_CODE_8163 ]; then
 		fi
 		say "audio coefficients at /vendor/etc/audio-algorithms"
 	fi
+	lock_store
 	/usr/local/bin/wmtup -patches $FW/ -power >> /data/techo5-linux/wmtup.log 2>&1 &
 	i=0
 	while [ $i -lt 45 ] && [ ! -e /sys/class/net/wlan0 ]; do $BB sleep 1; i=$((i + 1)); done
@@ -368,7 +387,9 @@ KEYS=/data/misc/echolocal/ssh
 HOSTKEYS=/data/techo5-linux/dropbear
 if [ -d /data/techo5-linux ]; then
 	$BB mkdir -p $KEYS $HOSTKEYS
-	$BB chmod 700 $KEYS $HOSTKEYS
+	for p in $KEYS $HOSTKEYS; do
+		[ ! -L "$p" ] && $BB chmod 700 "$p"
+	done
 	[ -L /root/.ssh ] || $BB rm -rf /root/.ssh
 	$BB ln -sfn $KEYS /root/.ssh
 	[ -L /etc/dropbear ] || $BB rm -rf /etc/dropbear
@@ -376,9 +397,9 @@ if [ -d /data/techo5-linux ]; then
 	# Once, from before the daemon ran SSH: the key and host key boot.sh used, and the switch left on so
 	# the unit stays reachable the way it was (a new install starts with it off).
 	OLD=/data/techo5-linux/ssh
-	if [ -s $OLD/authorized_keys ] && [ ! -e $KEYS/authorized_keys ]; then
+	if [ -s $OLD/authorized_keys ] && [ ! -L $OLD/authorized_keys ] && [ ! -e $KEYS/authorized_keys ] && [ ! -L $KEYS/authorized_keys ]; then
 		$BB cp $OLD/authorized_keys $KEYS/authorized_keys
-		$BB chmod 600 $KEYS/authorized_keys
+		[ ! -L $KEYS/authorized_keys ] && $BB chmod 600 $KEYS/authorized_keys
 		[ -s $OLD/dropbear_ed25519_host_key ] && [ ! -e $HOSTKEYS/dropbear_ed25519_host_key ] &&
 			$BB cp $OLD/dropbear_ed25519_host_key $HOSTKEYS/dropbear_ed25519_host_key
 		STATE=/data/misc/echolocal/state.json

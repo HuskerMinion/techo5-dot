@@ -162,14 +162,17 @@ MODEL_SHA256 = {
 }
 
 SLOT_SCRIPT = r'''set -e
+umask 022
 T=$1
 B=$T/busybox
 S=$2
 mkdir -p $S/slots
+chmod 755 $S $S/slots
 # A slot a from an earlier install is set aside until the new one has unpacked, then removed.
 rm -rf $S/slots/a.old $S/slots/b.old
 if [ -d $S/slots/a ]; then mv $S/slots/a $S/slots/a.old; fi
 mkdir -p $S/slots/a
+chmod 755 $S/slots/a
 cd $S/slots/a
 $B tar xzf $T/rootfs.tar.gz
 [ -x $S/slots/a/sbin/init ] || { echo "unpacked slot has no /sbin/init"; exit 1; }
@@ -673,12 +676,13 @@ def main():
     if donut and os.path.getsize(image) > 32 * 1024 * 1024:
         fail('the boot image is %d bytes, more than the 32 MB swdl partition holds' % os.path.getsize(image))
     # The image goes into the store first and stays there: to-twrp and back-to-linux.sh use that copy.
-    adb.sh('mkdir -p %s %s' % (stage, store))
+    # TWRP's umask is 0 and adb push preserves world-writable modes unless tightened (#75).
+    adb.sh('umask 022; mkdir -p %s %s%s' % (stage, store, '; chmod 700 /data/techo5-store' if donut else ''))
     adb.push(image, store + '/linux.img')
     adb.push(rel.busybox, stage + '/busybox')
     want = md5(image)
-    got = adb.sh('chmod 755 %s/busybox; dd if=%s/linux.img of=%s/%s bs=1048576 2>/dev/null; sync; %s/busybox head -c %d %s/%s | md5sum'
-                 % (stage, store, bn, target, stage, os.path.getsize(image), bn, target)).split(' ')[0]
+    got = adb.sh('chmod 755 %s/busybox; chmod 644 %s/linux.img; dd if=%s/linux.img of=%s/%s bs=1048576 2>/dev/null; sync; %s/busybox head -c %d %s/%s | md5sum'
+                 % (stage, store, store, bn, target, stage, os.path.getsize(image), bn, target)).split(' ')[0]
     if got != want:
         fail('%s partition reads back %s, wanted %s. The TWRP backup is at %s.' % (target, got, want, recovery))
     note('written and read back, md5 %s' % got)
@@ -703,6 +707,7 @@ def main():
     if adb.sh('md5sum %s/twrp.img' % store).split(' ')[0] != md5(recovery):
         fail('the TWRP copy on the unit does not match %s' % recovery)
     adb.push(os.path.join(repo_root(), 'tools', 'linux', 'back-to-linux.sh'), store + '/back-to-linux.sh')
+    adb.sh('chmod 644 %s/twrp.img; chmod 755 %s/back-to-linux.sh' % (store, store))
     note('TWRP copy kept on the unit (to-twrp puts it back; %s/back-to-linux.sh returns)' % store)
 
     # SSH keys and Wi-Fi go to userdata, where they outlast slots and updates.

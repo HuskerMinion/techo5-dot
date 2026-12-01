@@ -19,6 +19,7 @@ S=/store/techo5
 exec > /dev/kmsg 2>&1
 
 $BB mount -o remount,rw / 2>/dev/null
+$BB chmod 755 / 2>/dev/null
 $BB mount -t proc proc /proc 2>/dev/null
 $BB mount -o remount,hidepid=2 /proc 2>/dev/null
 # Users other than root run here (avahi, the receivers, and add-ons, each as a user of its own:
@@ -98,7 +99,11 @@ say "userdata $([ -d /data/techo5-linux ] && echo mounted || echo unavailable)"
 $BB chmod 700 /data/techo5-linux 2>/dev/null
 # And the logs in it are root's alone too, whatever made them before.
 $BB chmod 600 /data/techo5-linux/*.log /data/techo5-linux/*.log.1 2>/dev/null
+# The installer makes the store from TWRP, where all of it came out writable by every user (#75):
+# on the Dot 3 and the Input it sits on userdata (/data is 0771), so only root may enter or write it.
+$BB chmod 700 $STOREDIR 2>/dev/null
 $BB mount --bind $STOREDIR /store 2>/dev/null
+$BB chmod go-w $S $S/slots $S/firmware $S/modules $S/linux.img $S/twrp.img $S/back-to-linux.sh $S/.techo5-store $S/active $S/slots/*.state 2>/dev/null
 say "store $([ -e $S/.techo5-store ] && echo mounted || echo unavailable)"
 [ -d /data/techo5-linux ] && $BB mkdir -p /data/misc/echolocal
 [ -d /data/misc/echolocal ] && $BB chmod 700 /data/misc/echolocal

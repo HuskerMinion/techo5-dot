@@ -20,6 +20,7 @@ exec > /dev/kmsg 2>&1
 
 
 $BB mount -o remount,rw / 2>/dev/null
+$BB chmod 755 / 2>/dev/null
 mounted() { $BB grep -q " $1 " /proc/mounts; }
 mounted /proc || $BB mount -t proc proc /proc
 $BB mount -o remount,hidepid=2 /proc 2>/dev/null
@@ -84,7 +85,9 @@ say "userdata $([ -d /data/techo5-linux ] && echo mounted || echo unavailable)"
 $BB chmod 700 /data/techo5-linux 2>/dev/null
 # And the logs in it are root's alone too, whatever made them before.
 $BB chmod 600 /data/techo5-linux/*.log /data/techo5-linux/*.log.1 2>/dev/null
+$BB chmod 700 $STOREDIR 2>/dev/null
 mounted /store || $BB mount --bind $STOREDIR /store 2>/dev/null
+$BB chmod go-w $S $S/slots $S/firmware $S/modules $S/.techo5-store $S/active $S/tries $S/slots/*.state 2>/dev/null
 say "store $([ -e $S/.techo5-store ] && echo mounted || echo unavailable)"
 [ -d /data/techo5-linux ] && $BB mkdir -p /data/misc/echolocal
 [ -d /data/misc/echolocal ] && $BB chmod 700 /data/misc/echolocal

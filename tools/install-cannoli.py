@@ -1179,7 +1179,7 @@ def main():
     write_boot_b(unit, image, twrp_copy)
 
     step('userdata: root filesystem, Bluetooth, identity')
-    adb.sh('mkdir -p %s %s %s; chmod 700 %s' % (STORE, LINUX_DIR, STATE, STATE))
+    adb.sh('umask 022; mkdir -p %s %s %s; chmod 700 /data/techo5-store %s %s' % (STORE, LINUX_DIR, STATE, LINUX_DIR, STATE))
     if rootfs:
         unpack_rootfs(unit, rootfs, a.work, stage, a.drop_slot_b)
     if bt:

@@ -29,9 +29,11 @@ S = '/data/techo5-store/techo5'
 
 # slotctl install's steps, with the tarball read from stdin. $1 is "only" or empty.
 INSTALL = r'''set -e
+umask 022
 grep -q ' /data ' /proc/mounts || { echo "userdata is not mounted"; exit 1; }
 S=%s
 mkdir -p $S/slots
+chmod 700 /data/techo5-store 2>/dev/null || true
 : > $S/.techo5-store
 booted=$(cat /run/techo5/slot 2>/dev/null || true)
 if [ "$1" = only ]; then

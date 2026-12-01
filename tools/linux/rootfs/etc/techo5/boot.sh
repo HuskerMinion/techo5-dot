@@ -22,6 +22,7 @@ exec > /dev/kmsg 2>&1
 # read-only and no filesystem error recorded (errors_count 0); what did that is still open, so this
 # says what it must be rather than trusting it.
 $BB mount -o remount,rw / 2>/dev/null
+$BB chmod 755 / 2>/dev/null
 
 $BB mount -t proc proc /proc 2>/dev/null
 # Another user's processes, and their command lines, are root's to see: the services that drop root
@@ -109,6 +110,8 @@ say "board $BOARD"
 # slot. The slot is a directory on the same filesystem, so this is a second mount of one filesystem:
 # updates unpack into the other slot through it, and the slot state lives there.
 $BB mount -t ext4 -o noatime $STORE /store 2>/dev/null
+# The installer makes the store from TWRP, where all of it came out writable by every user (#75).
+$BB chmod go-w $S $S/slots $S/firmware $S/linux.img $S/twrp.img $S/back-to-linux.sh $S/.techo5-store $S/active $S/slots/*.state 2>/dev/null
 say "store $([ -e $S/.techo5-store ] && echo mounted || echo unavailable)"
 
 # commit=60: ext4 commits its journal every 60 s rather than every 5 s. eMMC wears with what is written

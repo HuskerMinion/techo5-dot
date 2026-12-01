@@ -150,6 +150,33 @@ class Image(unittest.TestCase):
             self.assertLess(script.index(rule), script.index('iptables-legacy -P INPUT DROP'), rule)
         self.assertNotIn('-p igmp', script)  # by number: nothing to look up
 
+    def test_mdev_conf_keeps_shared_devices_usable(self):
+        # techo5-dot #74: mdev -s without /etc/mdev.conf resets /dev/null and /dev/urandom to 0660 root:root.
+        with open(os.path.join(HERE, 'linux', 'rootfs', 'etc', 'mdev.conf'), encoding='utf-8') as f:
+            rules = {line.split()[0]: line.split()[1:] for line in f if line.strip() and not line.startswith('#')}
+        for dev in ('null', 'zero', 'full', 'random', 'urandom', 'tty', 'ptmx'):
+            self.assertEqual(rules.get(dev), ['0:0', '666'], dev)
+        for builder in (os.path.join(HERE, 'dotimage.py'),
+                        os.path.join(HERE, 'linux', 'build-image.sh'),
+                        os.path.join(HERE, 'linux', 'build-cannoli-image.py')):
+            with open(builder, encoding='utf-8') as f:
+                self.assertIn('mdev.conf', f.read(), builder)
+
+    def test_the_store_is_not_writable_by_other_users(self):
+        # techo5-dot #75: TWRP's umask leaves the store 0777/0666; boot.sh and the installers lock it to root.
+        for board in ('rootfs', 'rootfs-donut', 'rootfs-cannoli'):
+            with open(os.path.join(HERE, 'linux', board, 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+                boot = f.read()
+            self.assertIn('$BB chmod 755 /', boot, board)
+            self.assertIn('$BB chmod go-w $S $S/slots', boot, board)
+            if board != 'rootfs':
+                self.assertIn('$BB chmod 700 $STOREDIR', boot, board)
+        with open(os.path.join(HERE, 'install-dot.py'), encoding='utf-8') as f:
+            installer = f.read()
+        self.assertIn('umask 022', installer)
+        self.assertIn('chmod 700 /data/techo5-store', installer)
+        self.assertIn('chmod 644 %s/linux.img', installer)
+
 
 if __name__ == '__main__':
     unittest.main()

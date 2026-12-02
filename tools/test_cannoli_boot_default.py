@@ -3,11 +3,14 @@ uboot_a laid out like root-a, the probe's answer, and the write against a fake u
 Run: python3 -m unittest tools/test_cannoli_boot_default.py"""
 import hashlib
 import importlib.util
+import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 
@@ -282,6 +285,59 @@ class Write(unittest.TestCase):
     def test_a_detached_command_has_no_single_quote(self):
         with self.assertRaises(ValueError):
             cbd.detached(FakeUnit(b''), "echo 'x'", '/tmp/rc')
+
+
+class FindRootA(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.old_cache = os.environ.get('XDG_CACHE_HOME')
+        os.environ['XDG_CACHE_HOME'] = os.path.join(self.d, 'cache')
+        self.addCleanup(self._restore_env)
+
+    def _restore_env(self):
+        if self.old_cache is None:
+            os.environ.pop('XDG_CACHE_HOME', None)
+        else:
+            os.environ['XDG_CACHE_HOME'] = self.old_cache
+
+    def args(self, **kw):
+        d = dict(serial='G0000TEST0000001', uboot_a=None, bundle=None, backups=os.path.join(self.d, 'backups'))
+        d.update(kw)
+        return SimpleNamespace(**d)
+
+    def test_finds_firebreak_cache_without_bundle(self):
+        made_dir = os.path.join(cbd.firebreak_cache(), 'cannoli-made')
+        os.makedirs(made_dir)
+        cached = os.path.join(made_dir, 'uboot_a.img')
+        with open(cached, 'wb') as f:
+            f.write(b'x')
+        self.assertEqual(cbd.find_root_a(self.args(), os.path.join(self.d, 'unit')), cached)
+
+    def test_finds_matching_m0_backup_when_cache_is_gone(self):
+        root = fake_root()
+        saved = cbd.ROOT_A_SHA256
+        cbd.ROOT_A_SHA256 = cbd.sha256(root)
+        self.addCleanup(lambda: setattr(cbd, 'ROOT_A_SHA256', saved))
+        m0 = os.path.join(self.d, 'backups', 'G0000TEST0000001', 'm0')
+        os.makedirs(m0)
+        with open(os.path.join(m0, 'u_0.bin'), 'wb') as f:
+            f.write(root)
+        self.assertEqual(cbd.find_root_a(self.args(), os.path.join(self.d, 'unit')), os.path.join(m0, 'u_0.bin'))
+
+    def test_explicit_uboot_a_and_legacy_bundle_both_work(self):
+        explicit = os.path.join(self.d, 'my-uboot_a.img')
+        with open(explicit, 'wb') as f:
+            f.write(b'y')
+        self.assertEqual(cbd.find_root_a(self.args(uboot_a=explicit), os.path.join(self.d, 'unit')), explicit)
+
+        bundle = os.path.join(self.d, 'bundle')
+        os.makedirs(bundle)
+        with open(os.path.join(bundle, 'bundle.json'), 'w') as f:
+            json.dump({'product': 'cannoli', 'serial': 'G0000TEST0000001', 'build': 'NS6575/8349',
+                       'images': {'uboot_a': {'sha256': cbd.ROOT_A_SHA256}}}, f)
+        self.assertEqual(cbd.find_root_a(self.args(bundle=bundle), os.path.join(self.d, 'unit')),
+                         os.path.join(bundle, 'uboot_a.img'))
 
 
 if __name__ == '__main__':

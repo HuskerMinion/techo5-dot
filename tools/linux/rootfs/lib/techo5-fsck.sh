@@ -83,12 +83,13 @@ t5_fsck_dev() {
 	esac
 	printf '%s\n' "$_t5_st" > "$_t5_run/fsck-status"
 	: > "$_t5_run/fsck-ran"
+	: > "$_t5_run/fsck-capable"
 	if [ "$_t5_keep" = 1 ]; then
 		_t5_up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)
 		{
 			printf '=== boot fsck %s: %s%s (rc=%d, uptime=%ss) ===\n' \
 				"$_t5_d" "$_t5_st" "${_t5_why:+, $_t5_why}" "$_t5_rc" "$_t5_up"
-			cat "$_t5_body" 2>/dev/null
+			tail -c 32768 "$_t5_body" 2>/dev/null
 		} >> "$_t5_run/fsck.out"
 		say "fsck $_t5_d: $_t5_st${_t5_why:+ ($_t5_why)} (rc=$_t5_rc)"
 	fi

@@ -141,12 +141,12 @@ say "store $([ -e $S/.techo5-store ] && echo mounted || echo unavailable)"
 	$BB mount -t ext4 -o noatime $DATA /data 2>/dev/null; } && $BB mkdir -p /data/techo5-linux
 [ -L /data/techo5-linux/fsck-next-boot ] && $BB rm -f /data/techo5-linux/fsck-next-boot
 if [ -f /data/techo5-linux/fsck-next-boot ] && command -v e2fsck >/dev/null 2>&1; then
-	$BB rm -f /data/techo5-linux/fsck-next-boot
 	$BB sync
 	if $BB umount /data 2>/dev/null; then
 		t5_fsck_dev "$DATA" force
 		{ $BB mount -t ext4 -o noatime,commit=60 $DATA /data 2>/dev/null ||
-			$BB mount -t ext4 -o noatime $DATA /data 2>/dev/null; } && $BB mkdir -p /data/techo5-linux
+			$BB mount -t ext4 -o noatime $DATA /data 2>/dev/null; } &&
+			$BB mkdir -p /data/techo5-linux && $BB rm -f /data/techo5-linux/fsck-next-boot 2>/dev/null
 	fi
 fi
 [ -d /data/techo5-linux ] && command -v t5_fsck_flush_log >/dev/null 2>&1 && t5_fsck_flush_log /data/techo5-linux

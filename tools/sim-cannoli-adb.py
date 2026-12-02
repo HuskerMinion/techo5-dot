@@ -8,7 +8,8 @@ dry run checks, backs up and builds exactly as it would on that unit.
 
 TECHO5_SIM_STATE is the unit's state: rooted (default; Fire OS 8349 in slot A, root adb), stock (not
 rooted), unauthorized or offline (stock adb with no key accepted), recovery (TWRP), or none. TECHO5_SIM_BUILD sets ro.build.display.id (default NS6575/8349) and
-TECHO5_SIM_NUMBER ro.build.version.number. TECHO5_SIM_DIR is where pushed files land (default a folder
+TECHO5_SIM_NUMBER ro.build.version.number. TECHO5_SIM_SYSTEM_A is the build slot A's system_a names, read from
+TWRP (NS6574/8149, say; unset, it can't be read). TECHO5_SIM_DIR is where pushed files land (default a folder
 in the system's temp directory). It only reads the backup; it writes nothing but its own folder.
 
 It knows the commands install-cannoli.py sends and nothing else: anything it does not recognize prints
@@ -32,6 +33,8 @@ NAMES = {0: 'uboot_a', 1: 'uboot_b', 2: 'tee1', 3: 'tee2', 4: 'idme_nand', 5: 'p
          8: 'boot_b', 9: 'system_a', 10: 'system_b', 11: 'cache', 12: 'userdata', 13: 'mcupm_a', 14: 'mcupm_b',
          15: 'scp_a', 16: 'scp_b'}
 SIZES = {11: 5160960, 12: 204193792}
+if os.environ.get('TECHO5_SIM_SYSTEM_A'):
+    SIZES[9] = 131088384  # system_a, listed for a TWRP read of its build even when m0/ has no copy
 PROPS = {
     'ro.product.device': 'cannoli',
     'ro.build.product': 'cannoli',
@@ -174,6 +177,10 @@ def shell(cmd):
                 with open(SLOT_STATE, 'w') as f:
                     f.write('good')
                 out.append('slot a: simulated')
+        elif 'system/build.prop' in cmd:
+            build = os.environ.get('TECHO5_SIM_SYSTEM_A')
+            if build:
+                out += ['ro.build.display.id=%s' % build.split('/')[0], 'ro.build.version.name=Fire OS (%s)' % build]
         elif cmd.startswith('[ -e /data/local/hassmic ]'):
             out.append('yes' if STATE == 'rooted' else '')
     if marked:

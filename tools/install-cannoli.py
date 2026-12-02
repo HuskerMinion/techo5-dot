@@ -16,7 +16,8 @@ What it does, stopping at the first thing not right:
   1. finds the unit and what it runs: stock Fire OS in setup mode, rooted Fire OS (slot A), TWRP (slot B)
      or the RAM fastboot, and its Fire OS build
   2. gates on the build: NS6575/8349 goes on; an older one takes the one-way 8349 upgrade through firebreak,
-     asked for first; a newer one stops
+     asked for first, unless it already carries 8349's TEE, SCP and MCUPM (on a stock unit firebreak's unlock
+     checks them); a newer one stops. In TWRP the build is read from slot A's system_a (bin/ubiblock, --ubiblock)
   3. unlocks (and, on an older build, upgrades) a unit with `firebreak unlock --device cannoli` (`--firebreak`)
   4. backs up every UBI volume but cache and userdata, the four brhgptlk copies, and the Wi-Fi and
      Bluetooth drivers and firmware into backups/<serial>/m0/, each checked against a hash the unit
@@ -88,6 +89,7 @@ OLDER_BUILDS = {
     4936: '6.5.6.1',
     6562: '6.5.7.3',
     7577: '6.5.7.3',
+    8138: '6574.1',
     8149: '6574.1',
     8338: '6.5.7.5',
     8344: '6.5.7.5',
@@ -169,7 +171,7 @@ def build_of(props):
     number is ro.build.version.number (13323246980 for 8349)."""
     build = None
     for key in ('ro.build.display.id', 'ro.build.version.name', 'ro.build.version.incremental', 'ro.build.fingerprint'):
-        m = re.search(r'NS\d{4}[/_](?:user_)?(\d{4,5})\b', props.get(key, ''))
+        m = re.search(r'NS\d{4,5}[/_](?:user_)?(\d{4,5})\b', props.get(key, ''))
         if m:
             build = int(m.group(1))
             break
@@ -647,6 +649,49 @@ def check_ota(path):
         note('8349 OTA %s, MD5 ok' % os.path.basename(path))
 
 
+def ask_upgrade(a):
+    """The one-way 8349 upgrade's checks and question: in a dry run the question is only said."""
+    check_ota(a.ota)
+    print()
+    lines = ['%s needs Fire OS %s first. `firebreak unlock --device cannoli` upgrades its volumes and four'
+             % (a.serial, TARGET_NAME),
+             'brhgptlk BL2 copies to 8349 from the pinned OTA before rooting slot A.',
+             'This is ONE-WAY: the first 8349 TEE boot burns the anti-rollback eFuse, and the 2022 firmware',
+             'can never come back (an Amazon OTA to 8349 does the same).']
+    if a.dry_run:
+        for line in lines:
+            note(line)
+    else:
+        confirm(a.accept_efuse, lines, 'UPGRADE')
+
+
+# Fire OS's build props, from slot A's system_a (SquashFS on UBI) in TWRP: a ubiblock device over the
+# volume, its node made from sysfs (TWRP's /dev may not get one), mounted read-only, and everything taken
+# away again. A ubiblock device that was already there is left.
+SYSTEM_A_PROPS = (
+    'had=$([ -e /sys/class/block/ubiblock0_{n} ] && echo yes); {exe} create /dev/ubi0_{n} >/dev/null 2>&1; i=0; '
+    'while [ $i -lt 5 ] && [ ! -e /sys/class/block/ubiblock0_{n}/dev ]; do {bb} sleep 1; i=$((i + 1)); done; '
+    'd=$({bb} cat /sys/class/block/ubiblock0_{n}/dev 2>/dev/null); {bb} rm -f {node}; '
+    'if [ -n "$d" ] && {bb} mknod {node} b $(echo $d | {bb} cut -d: -f1) $(echo $d | {bb} cut -d: -f2) && '
+    '{bb} mkdir -p {mnt} && {bb} mount -t squashfs -o ro {node} {mnt}; then '
+    '{bb} grep -E "^ro\\.build\\.(display\\.id|version\\.number|version\\.name|version\\.incremental|fingerprint)=" '
+    '{mnt}/system/build.prop; {bb} umount {mnt}; fi; {bb} rm -f {node}; {bb} rmdir {mnt} 2>/dev/null; '
+    '[ -n "$had" ] || {exe} remove /dev/ubi0_{n} >/dev/null 2>&1')
+
+
+def system_a_props(unit, ubiblock):
+    """Slot A's Fire OS build props, read from TWRP; {} when they can't be read."""
+    vols = {name: n for n, name, _ in unit.volumes()}
+    if 'system_a' not in vols or not ubiblock or not os.path.exists(ubiblock):
+        return {}
+    exe = unit.stage + '/ubiblock'
+    unit.adb.push(ubiblock, exe)
+    unit.sh('chmod 755 %s' % exe)
+    return parse_props(unit.checked(SYSTEM_A_PROPS.format(
+        n=vols['system_a'], exe=exe, bb=unit.bb, node=unit.stage + '/system_a.blk', mnt=unit.stage + '/system_a'),
+        "system_a's build props"))
+
+
 # ---------------------------------------------------------------------------------------------- main
 
 def wait_state(adb, states, seconds, what):
@@ -820,6 +865,8 @@ def main():
     ap.add_argument('--ota-parts', help='the unpacked 8349 OTA, for a unit on an older build (default <unit>/stock-8349-parts)')
     ap.add_argument('--ota', help='the 8349 OTA itself (%s), to check its MD5' % OTA_NAME)
     ap.add_argument('--accept-efuse', action='store_true', help="answer the one-way 8349 upgrade's question with yes")
+    ap.add_argument('--ubiblock', default=os.path.join(repo_root(), 'bin', 'ubiblock'),
+                    help="cmd/ubiblock built for the unit, to read slot A's Fire OS build from TWRP (default bin/ubiblock)")
     ap.add_argument('--accept-bl2', action='store_true',
                     help="answer the question before a rooted 8349 unit's brhgptlk copies are written with yes")
     ap.add_argument('--drop-slot-b', action='store_true',
@@ -937,12 +984,31 @@ def main():
     elif state == 'twrp':
         unit.setup_busybox(busybox)
         pre = prerequisites_8349(unit)
-        verdict = 'ok' if all(pre.values()) else 'upgrade'
         note('8349 TEE, SCP and MCUPM: %s' % ', '.join('%s %s' % (k, 'yes' if v else 'no') for k, v in sorted(pre.items())))
+        if all(pre.values()):
+            verdict = 'ok'
+        else:
+            # A TEE that isn't 8349's may be older, which the upgrade is for, or newer (NS65751/8888), which the
+            # upgrade would take back. TWRP's getprop answers for TWRP, so the build is read from slot A's
+            # system_a, and the upgrade is offered only for a build it names as older.
+            build, number = build_of(system_a_props(unit, a.ubiblock))
+            verdict = gate(build, number)
+            note('system_a: %s' % build_text(build, number))
+            if verdict == 'ok':
+                fail('%s\'s system_a says 8349 but its protected volumes are not 8349\'s (%s); nothing was written'
+                     % (a.serial, ', '.join(k for k, v in pre.items() if not v)))
+            if verdict == 'unknown':
+                fail('%s\'s TEE is not 8349\'s, and the Fire OS build in its system_a cannot be read (is %s cmd/ubiblock '
+                     'built for the unit? building.md). The build may be older than %s, or newer, and the upgrade would '
+                     'take a newer TEE back. Nothing was written.' % (a.serial, a.ubiblock, TARGET_NAME))
     else:
         build, number = build_of(props)
         verdict = gate(build, number)
         note('%s, slot %s' % (build_text(build, number), props.get('ro.boot.slot_suffix') or '?'))
+        if state == 'stock' and verdict == 'upgrade':
+            # An older build may already carry 8349's TEE, SCP and MCUPM (6574.1/8149 and 8138 have), which
+            # stock adb can't read. firebreak's unlock checks them: it roots such a unit with no upgrade.
+            verdict = 'older'
         if state == 'rooted':
             unit.setup_busybox(busybox)
             pre = prerequisites_8349(unit)
@@ -956,24 +1022,16 @@ def main():
     if verdict == 'unknown':
         fail('the Fire OS build of %s cannot be read (%s); nothing was written' % (a.serial, props))
     if verdict == 'upgrade':
-        check_ota(a.ota)
-        print()
-        lines = ['%s needs Fire OS %s first. `firebreak unlock --device cannoli` upgrades its volumes and four'
-                 % (a.serial, TARGET_NAME),
-                 'brhgptlk BL2 copies to 8349 from the pinned OTA before rooting slot A.',
-                 'This is ONE-WAY: the first 8349 TEE boot burns the anti-rollback eFuse, and the 2022 firmware',
-                 'can never come back (an Amazon OTA to 8349 does the same).']
-        if a.dry_run:
-            for line in lines:
-                note(line)
-        else:
-            confirm(a.accept_efuse, lines, 'UPGRADE')
+        ask_upgrade(a)
 
     # ---------------------------------------------------------------------------------------- 3
     if state == 'stock' or verdict == 'upgrade':
         step('unlock with firebreak')
         unlock = ['unlock', '--device', 'cannoli']
         run_firebreak(a, unlock, a.dry_run, serial=a.serial)
+        if verdict == 'older' and a.dry_run:
+            note('if firebreak finds a TEE older than 8349\'s, the one-way upgrade to %s follows, after asking'
+                 % TARGET_NAME)
         if a.dry_run:
             print('\nDry run: checks done; the unit is not rooted yet, so its volumes cannot be read for the backup '
                   'and the build. Nothing was written.')

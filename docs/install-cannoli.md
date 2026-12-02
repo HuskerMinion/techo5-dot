@@ -77,16 +77,24 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    | nothing | no USB, or a factory unit on the 2022 launch firmware, which can show only its preloader (`0e8d:2000`) for a moment at power-on | stops, and prints `uv run firebreak unlock --device cannoli` to run first (it needs no adb); once firebreak roots Fire OS 8349 in slot A, run the installer again. With nothing on USB at all, check the solder joints and avoid USB hubs |
 
 2. **The build.** It reads `ro.build.display.id` and `ro.build.version.number`. From rooted Fire OS or
-   TWRP it also checks that the TEE, SCP and MCUPM volumes hash to 8349's, as firebreak does.
+   TWRP it also checks that the TEE, SCP and MCUPM volumes hash to 8349's, as firebreak does. TWRP's own
+   build props say nothing about Fire OS, so there it reads them from slot A's `system_a`, mounted
+   read-only through `bin/ubiblock` (`--ubiblock`, built as in [building.md](building.md)).
    - **8349** goes on.
-   - **An older build** (the 2022 launch build, 6.5.6.1/4936, 6.5.7.3/6562 and 7577, 6574.1/8149,
-     6.5.7.5/8338 and 8344) needs the upgrade to 8349 first. The installer says so, asks you to type
-     `UPGRADE`, and then runs `firebreak unlock --device cannoli`, which downloads the pinned 8349 OTA
-     (`update-kindle-cannoli-NS6575_user_8349_0013323246980.bin`), asks before upgrading the nine volumes,
-     flashes the four `brhgptlk` BL2 copies, and roots slot A. **This upgrade is one-way:** the first
-     8349 TEE boot burns the anti-rollback eFuse, and the 2022 firmware can never come back. An Amazon OTA
-     to 8349 does the same.
-   - **A newer build** stops with nothing written: TECHO5's slot B is built for 8349's kernel. firebreak's
+   - **An older build that already carries 8349's TEE, SCP and MCUPM** goes on without the upgrade.
+     6574.1/8149 and 6574.1/8138 do. On a stock unit adb can't read those volumes, so for an older build
+     the installer runs firebreak's unlock first: it checks them itself and roots the unit directly if
+     they are 8349's, and asks before upgrading if they are older.
+   - **An older build** (the 2022 launch build, 6.5.6.1/4936, 6.5.7.3/6562 and 7577, 6.5.7.5/8338 and
+     8344) needs the upgrade to 8349 first. From TWRP, where those volumes have been read, the installer
+     says so, asks you to type `UPGRADE`, and then runs `firebreak unlock --device cannoli`, which
+     downloads the pinned 8349 OTA (`update-kindle-cannoli-NS6575_user_8349_0013323246980.bin`), asks
+     before upgrading the nine volumes, flashes the four `brhgptlk` BL2 copies, and roots slot A. **This
+     upgrade is one-way:** the first 8349 TEE boot burns the anti-rollback eFuse, and the 2022 firmware
+     can never come back. An Amazon OTA to 8349 does the same.
+   - **A newer build**, such as NS65751/8888, stops with nothing written: TECHO5's slot B is built for
+     8349's kernel, and the upgrade would take its newer TEE back. In TWRP, a TEE that isn't 8349's with
+     a `system_a` whose build can't be read stops too. firebreak's
      [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md) says which builds its unlock works on.
 3. **The unlock.** A stock (or older-build) unit is unlocked with `uv run firebreak unlock --device cannoli`
    (which saves its own slot backups in `~/.local/share/firebreak-backups/cannoli-<serial>` on Linux).

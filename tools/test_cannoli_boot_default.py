@@ -225,6 +225,33 @@ class Write(unittest.TestCase):
         self.run_write(unit, imgs, 'fireos')
         self.assertEqual(unit.volume, imgs['fireos'])
 
+    def test_a_unit_still_starting_is_waited_for(self):
+        # Right after power-on Fire OS is not on adb yet: the write waits for it rather than stopping.
+        imgs = made()
+        unit = FakeUnit(imgs['fireos'])
+        states = iter(['', 'offline', 'device'])
+        unit.state = lambda: next(states, 'device')
+        consoles = cbd.list_consoles
+        cbd.list_consoles = lambda ids: []
+        try:
+            self.run_write(unit, imgs, 'techo5')
+        finally:
+            cbd.list_consoles = consoles
+        self.assertEqual(unit.volume, imgs['techo5'])
+
+    def test_a_unit_on_techo5_is_sent_to_ssh_at_once(self):
+        imgs = made()
+        unit = FakeUnit(imgs['fireos'])
+        unit.state = lambda: ''
+        consoles = cbd.list_consoles
+        cbd.list_consoles = lambda ids: [('COM9', 'G0000TEST0000001')]
+        try:
+            with self.assertRaises(techo5lib.Fail):
+                self.run_write(unit, imgs, 'techo5')
+        finally:
+            cbd.list_consoles = consoles
+        self.assertEqual(unit.volume, imgs['fireos'])
+
     def test_already_there_writes_nothing(self):
         imgs = made()
         unit = FakeUnit(imgs['techo5'])

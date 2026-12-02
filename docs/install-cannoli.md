@@ -1,7 +1,8 @@
 # Installing on the Echo Dot 5th gen (cannoli)
 
 `tools/install-cannoli.py` takes an Echo Dot 5th gen (2022, `cannoli`, MT8519, NAND with UBI) from
-stock or rooted Fire OS to TECHO5 Linux in one run. It works on one unit so far.
+stock or rooted Fire OS to TECHO5 Linux in one run. It has installed a handful of units so far, from the
+launch firmware, 6574.1 and 8349.
 Keep its backups, and please open an issue with what worked and what didn't.
 
 [hardware-cannoli.md](hardware-cannoli.md) has the board, why the unit is pinned to Fire OS 8349, and which
@@ -29,9 +30,15 @@ the slot-B image on your computer from the backup it takes of the unit it runs o
 
 - USB on the board: D+, D- and GND soldered from the 3×3 test pads under the rubber foot to a USB cable,
   with its 5 V wire left off. firebreak's [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md)
-  has the pads. **Plug the USB cable into a port on the computer rather than a USB hub** (the bootloader's
-  `0e8d:2000` preloader appears for ~1 s at power-on, and some hubs never enumerate it). The Dot's own
-  15 V adapter powers it.
+  has the pads. **Plug the USB cable into a port on the computer rather than a USB hub** (the preloader's
+  `0e8d:2000` port is usable for only about 150-220 ms at power-on; some hubs never enumerate it, and
+  behind others firebreak's handshake stops halfway with `ClearCommError failed (PermissionError(13, ...))`).
+  The Dot's own 15 V adapter powers it.
+- On Windows, the unit's fastboot (`1949:0660`) shows in Device Manager with error Code 28 for each new
+  unit: assign Google's "Android ADB Interface" driver to it by hand. Device Manager is also the surest
+  place to read the serial for `--serial`: the device's instance path is `USB\VID_1949&PID_0660\<serial>`
+  (plug in with the action button held). `fastboot devices` works too, but on some units fastboot drops
+  off after a few seconds, before `getvar` answers.
 - Fire OS **NS6575/8349** (6.5.7.5, build 8349), or an older build that firebreak upgrades to it
   (see below). TECHO5's slot B is built for 8349: the kernel modules' CRCs and the stock boot FIT are
   that build's. Which Fire OS builds firebreak's unlock works on is in firebreak's
@@ -73,8 +80,8 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    | `unauthorized` or `offline` | stock Fire OS whose secure adb has no screen to accept the key (a factory-reset unit) | unlocks it with firebreak, whose BL2 and fastboot path needs no adb, and reads the build from the rooted slot A afterwards |
    | `device`, root adb | firebreak's rooted Fire OS in slot A | goes on |
    | `recovery` | TWRP in slot B (Volume-Up held) | checks 8349's volumes, then boots Fire OS |
-   | `fastboot` | the RAM fastboot (action button held) | stops: the build can't be read there |
-   | nothing | no USB, or a factory unit on the 2022 launch firmware, which can show only its preloader (`0e8d:2000`) for a moment at power-on | stops, and prints `uv run firebreak unlock --device cannoli` to run first (it needs no adb); once firebreak roots Fire OS 8349 in slot A, run the installer again. With nothing on USB at all, check the solder joints and avoid USB hubs |
+   | `fastboot` | the RAM fastboot (action button held) | stops: the build can't be read there. The stock fastboot has no `fetch` or `getvar all`, and its `version-bootloader` is the same on 6574.1 and 8349 |
+   | nothing | no USB, or a factory unit on the 2022 launch firmware (6.5.5.5, NS6555/4302 on one unit), which can show only its preloader (`0e8d:2000`) for a moment at power-on | stops, and prints `uv run firebreak unlock --device cannoli` to run first (it needs no adb); once firebreak roots Fire OS 8349 in slot A, run the installer again. With nothing on USB at all, check the solder joints and avoid USB hubs |
 
 2. **The build.** It reads `ro.build.display.id` and `ro.build.version.number`. From rooted Fire OS or
    TWRP it also checks that the TEE, SCP and MCUPM volumes hash to 8349's, as firebreak does. TWRP's own
@@ -99,7 +106,12 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
 3. **The unlock.** A stock (or older-build) unit is unlocked with `uv run firebreak unlock --device cannoli`
    (which saves its own slot backups in `~/.local/share/firebreak-backups/cannoli-<serial>` on Linux).
    Follow its power prompts (unplug the 15 V adapter, Enter, plug it back in). The installer doesn't do
-   any of firebreak's work itself.
+   any of firebreak's work itself. Some things to expect from firebreak:
+   - It asks for `yes` before writing (and once more before upgrading a launch-firmware unit to 8349).
+   - With the unit in TWRP, it reads `system_a` for about 3 minutes without printing anything. That isn't a hang.
+   - To reach TWRP, `unlock` writes TWRP to `boot_b` and `uboot_b` before it backs up the volumes, so the
+     unit's stock `boot_b` and `uboot_b` aren't kept in the backup.
+   - If it suggests `uvx firebreak@latest`, ignore that: the firebreak on PyPI has no cannoli route.
 4. **The backups**, to `backups/<serial>/m0/`, before anything of TECHO5's is written: every UBI volume
    but `cache` and `userdata` (`u_<N>.bin`), the four `brhgptlk` copies, and the Wi-Fi and Bluetooth
    drivers and firmware from Fire OS (`modules/`, `firmware/`). Each copy is checked against the sha256
@@ -122,10 +134,10 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    memory (`/dev`) since userdata may have no room for it, and read back over the image's length. Then the root filesystem into the store's slot a (`/data/techo5-store/techo5`,
    slotctl's layout). Any earlier slot a is marked bad and removed first, so a run cut short leaves no
    half-written slot to boot, and the installer reads how much room userdata has. The
-   slot takes about 63 MiB unpacked and the tarball is about 32 MB. After a factory reset userdata has
-   about 155 MB free, so the whole tarball fits beside the slot. With less room, the tarball is split on
-   this computer into parts that each fit and are each a whole tarball. Two of today's slots fit on
-   userdata, but on a reinstall over TECHO5 an earlier slot b that leaves too little room is removed too,
+   slot takes about 81 MiB unpacked and the tarball is about 42 MB. After a factory reset userdata has
+   about 110 to 155 MB free, so the whole tarball may not fit beside the slot. Then it is split on
+   this computer into parts that each fit and are each a whole tarball. On a reinstall over TECHO5, an
+   earlier slot b that leaves too little room is removed too,
    after asking (`--drop-slot-b` answers yes), and with it the way back to that root filesystem. Every part is pushed, checked by
    sha256 on the unit, unpacked with tar's exit status and errors read back, and deleted before the next.
    The slot becomes active only once it has every path the tarball has, the four files init-cannoli boots,

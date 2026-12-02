@@ -107,6 +107,16 @@ cmd_next() {
 	return 1
 }
 
+# empty_slot <dir>: a slot on a volume of its own (the Echo Dot 5th gen's slot-volumes) is a mount point:
+# its contents go and the directory stays. Anywhere else the directory goes, as before.
+empty_slot() {
+	if grep -q " $1 " /proc/mounts; then
+		rm -rf "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null
+	else
+		rm -rf "$1"
+	fi
+}
+
 cmd_install() {
 	check
 	keep=
@@ -123,12 +133,13 @@ cmd_install() {
 	a=$(active)
 	if [ -z "$a" ]; then t=a; else t=$(other $a); fi
 	[ "$t" != "$(booted)" ] || die "slot $t is the running root; refusing to overwrite it"
-	rm -rf "$STORE/slots/$t" "$STORE/slots/$t.state"
+	empty_slot "$STORE/slots/$t"
+	rm -f "$STORE/slots/$t.state"
 	mkdir -p "$STORE/slots/$t"
 	echo "slotctl: unpacking $tar into slot $t"
-	tar $z -xf "$tar" -C "$STORE/slots/$t" || { rm -rf "$STORE/slots/$t"; sync; die "unpacking failed"; }
+	tar $z -xf "$tar" -C "$STORE/slots/$t" || { empty_slot "$STORE/slots/$t"; sync; die "unpacking failed"; }
 	for f in sbin/init usr/local/bin/echod etc/techo5/boot.sh etc/inittab; do
-		[ -e "$STORE/slots/$t/$f" ] || { rm -rf "$STORE/slots/$t"; sync; die "not a TECHO5 Dot rootfs: $f missing"; }
+		[ -e "$STORE/slots/$t/$f" ] || { empty_slot "$STORE/slots/$t"; sync; die "not a TECHO5 Dot rootfs: $f missing"; }
 	done
 	set_state $t "trial $TRIES"
 	[ -n "$keep" ] || set_active $t

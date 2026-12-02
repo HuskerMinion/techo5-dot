@@ -216,6 +216,7 @@ button held then boots TECHO5, and holding Volume-Up at power-on boots Fire OS:
 python3 tools/cannoli-boot-default.py --serial <serial> probe     # RAM test, twice: no button, then Volume-Up
 python3 tools/cannoli-boot-default.py --serial <serial> techo5    # from rooted Fire OS
 python3 tools/cannoli-boot-default.py --serial <serial> fireos    # back to Fire OS by default
+python3 tools/cannoli-boot-default.py --serial <serial> techo5-only   # no button reaches Fire OS (see TECHO5 only)
 python3 tools/cannoli-boot-default.py --serial <serial> --ssh root@<address> fireos   # the same, from TECHO5
 ```
 
@@ -269,6 +270,53 @@ What changes once TECHO5 is the default:
   that boots TECHO5 by default, its first boot (step 8) takes no button, and Fire OS takes Volume-Up. A
   uboot_a that is neither image is taken as firebreak's. A reboot from TWRP that comes back in TWRP tells it
   the same, and it asks for Volume-Up to reach Fire OS.
+
+## TECHO5 only: no Fire OS, and the slots on its volumes (optional)
+
+A unit can drop Fire OS altogether, as the Echo Dot 3rd gen does: no button reaches it, and its two system
+volumes (`system_a`, `system_b`, about 125 MB each) become TECHO5's root filesystem slots. Userdata
+(192 MiB, shared with Fire OS's files and the store) holds one slot with little to spare: on the first unit,
+slot a took 87 MB and 70 MB stayed free, so an update had no room. After the change each slot has a volume
+of its own (about 114 MB of UBIFS, 49 MB free with today's root filesystem) and userdata keeps the rest.
+
+Done on <serial>, from TECHO5 over SSH, in this order:
+
+1. **TECHO5 only.** Test it in RAM first. Both power-ons, with and without Volume-Up, should say `U`:
+   ```
+   python3 tools/cannoli-boot-default.py --serial <serial> probe-only
+   python3 tools/cannoli-boot-default.py --serial <serial> --ssh root@<address> techo5-only --reboot
+   ```
+   `techo5-only` boots `boot_b` whatever the button says, and when the CPLD read fails too. U-Boot's own
+   boot request (fastboot, recovery) still goes the stock way. The first unit read `1e-1e-U` without a
+   button and `1a-1a-U` with Volume-Up.
+2. **A boot_b whose ramdisk knows the slot volumes** (`init-cannoli`'s `slot_volumes`, this release or
+   later). It does nothing until the store has a `slot-volumes` marker, so write it first.
+3. **The volumes, then the marker.** Both volumes have to hold a working root filesystem before the
+   marker exists. With the marker, each volume is mounted over its `slots/<x>` and hides the directory
+   underneath. Wipe one with `ubiblock update /dev/ubi0_<N> /dev/null`, after `ubiblock remove` for the
+   kernel's `ubi.block` device. UBIFS formats a wiped volume as it is first mounted.
+   ```
+   S=/store/techo5
+   ubiblock remove /dev/ubi0_9;  ubiblock update /dev/ubi0_9  /dev/null    # system_a
+   ubiblock remove /dev/ubi0_10; ubiblock update /dev/ubi0_10 /dev/null    # system_b
+   mount -t ubifs ubi0:system_b $S/slots/b && slotctl install <rootfs.tar.gz>    # the spare slot
+   mkdir /run/va && mount -t ubifs ubi0:system_a /run/va && tar -xzf <rootfs.tar.gz> -C /run/va
+   umount /run/va $S/slots/b; touch $S/slot-volumes; reboot
+   ```
+   The volume numbers are the first unit's: `cat /sys/class/ubi/ubi0_<N>/name` says.
+4. **Free userdata** once both slots have booted (`slotctl install` into the other one, reboot): the
+   old slot is still in the directory under the mount. `mount --bind /data /run/raw` shows it, and
+   `rm -rf /run/raw/techo5-store/techo5/slots/a/*` removes it.
+
+The slot volumes don't change what `slotctl` and the daemon's updater do. They see the same `slots/a` and
+`slots/b`. `slotctl install` empties a mounted slot instead of removing its directory, and the ramdisk's
+store bind is recursive (`rbind`), so the running system sees the volumes too. A volume that won't mount
+(Fire OS's SquashFS still in it) is left alone and the directory underneath is the slot. A unit part of
+the way through still boots.
+
+Fire OS is gone afterwards: its system volumes hold TECHO5, and no button reaches its boot. The way back
+is firebreak over the soldered pads (`firebreak restore` with its backup, or `unlock` again), with the
+volume backups `install-cannoli.py` keeps in `backups/<serial>/m0/` (`u_9.bin`, `u_10.bin`).
 
 ## Going back
 

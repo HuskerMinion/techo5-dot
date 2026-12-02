@@ -37,9 +37,9 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from techo5lib import default_dir, fail, md5, need, note, run_main, step  # noqa: E402
+from techo5lib import default_dir, fail, head_is_android, md5, need, note, run_main, step  # noqa: E402
 from dotimage import (BOARD_NAMES, BOARD_TYPE_IDS, KERNEL_61_VERSIONS, DotRelease, build_boot_image,  # noqa: E402
-                      donut_platform, kernel_board, kernel_is_61)
+                      donut_platform, is_techo5_image, kernel_board, kernel_is_61)
 
 
 def main():
@@ -100,13 +100,20 @@ def main():
     # recovery is the unit's TWRP backup; donor the image the new one is built on (installer, step 2).
     recovery = os.path.join(unit, 'swdl.img' if donut else 'recovery.img')
     if not os.path.exists(recovery):
-        fail('no TWRP backup for %s at %s (the installer keeps one; --backups points elsewhere)' % (a.serial, recovery))
+        fail('no TWRP backup for %s at %s (the installer keeps one; --backups points elsewhere, or take a fresh '
+             'set over SSH with: python3 tools/backup-dot.py --serial %s --address %s)'
+             % (a.serial, recovery, a.serial, a.address))
+    if not head_is_android(recovery) or is_techo5_image(recovery):
+        fail("%s is not the unit's TWRP Android boot image; nothing was flashed" % recovery)
     donor = recovery
     if donut:
         s = re.search(r'^slot=(_[ab])$', out, re.M)
         donor = os.path.join(unit, 'boot%s.img' % (s.group(1) if s else '_a'))
         if not os.path.exists(donor):
-            fail('no backup of the boot slot at %s (the installer keeps one)' % donor)
+            fail('no backup of the boot slot at %s (the installer keeps one, or take it over SSH with: '
+                 'python3 tools/backup-dot.py --serial %s --address %s)' % (donor, a.serial, a.address))
+        if not head_is_android(donor):
+            fail('%s is not an Android boot image; nothing was flashed' % donor)
 
     step('boot image')
     rel = DotRelease(a.work, a.release, board)

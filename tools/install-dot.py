@@ -54,8 +54,9 @@ from techo5lib import (CONSOLE_DOT, CONSOLE_TECHO5, Adb, Console, ask, ask_name,
                        console_hint, default_dir, download_checked, fail, head_is_android, interactive, md5,
                        need, new_api_key, note, pick_unit, repo_root, run_main, step, valid_api_key,
                        write_private)
-from dotimage import (BOARD_NAMES, BOARD_TYPE_IDS, KERNEL_61_VERSIONS, DotRelease, board_from_product,  # noqa: E402
-                      build_boot_image, donut_partition_mismatches, donut_platform, kernel_board, kernel_is_61)
+from dotimage import (BOARD_NAMES, BOARD_TYPE_IDS, KERNEL_61_VERSIONS, PARTS, PARTS_DONUT, DotRelease,  # noqa: E402
+                      board_from_product, build_boot_image, donut_partition_mismatches, donut_platform,
+                      is_techo5_image, kernel_board, kernel_is_61)
 
 # CABLE is what a backup that came over USB short or wrong usually means: the device reads the same
 # every time, and the copy breaks off part way, with the Dot dropping off USB (techo5#86).
@@ -98,10 +99,6 @@ def readable_name(raw, enc=None):
     return raw.decode(enc, 'replace')
 
 
-PARTS = ['preloader', 'kb', 'dkb', 'lk_a', 'lk_b', 'tee1', 'tee2', 'expdb', 'misc', 'persist', 'boot_a', 'boot_b', 'recovery']
-# The Echo Dot 3 and the Echo Input have no recovery partition: kaeru boots swdl as recovery, and TWRP
-# is there.
-PARTS_DONUT = PARTS[:-1] + ['swdl']
 # Where the store is: the cache partition on the Dot 2 boards, userdata on the Dot 3 (boot.sh binds either
 # at /store).
 STORE = '/cache/techo5'
@@ -188,13 +185,6 @@ rm -f $S/rescue
 sync
 echo "slot a: $(cat $S/slots/a/etc/techo5-release), $(ls $S/slots/a/bin | wc -l) commands in /bin"
 '''
-
-
-def is_techo5_image(path):
-    """A boot image TECHO5 built: every one carries techo5.* words in its header's command line."""
-    with open(path, 'rb') as f:
-        head = f.read(576)
-    return head.startswith(b'ANDROID!') and b'techo5' in head[64:576]
 
 
 def in_rescue(kv):

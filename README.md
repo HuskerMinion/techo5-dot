@@ -208,7 +208,9 @@ Home Assistant then finds the Dot as an ESPHome device.
 Updates after that come from this repo's releases, through Home Assistant's update card. They carry the
 root filesystem only; a Dot installed before the Bluetooth kernel gets it with
 `python3 tools/update-boot.py --serial <serial> --address <address>` (SSH switched on in Home Assistant).
-On Windows, type `python` for `python3`.
+If `backups/<serial>/` from the install is gone or on another computer,
+`python3 tools/backup-dot.py --serial <serial> --address <address>` takes a fresh set from the running Dot
+over SSH first. On Windows, type `python` for `python3`.
 
 ### Power cuts during boot
 
@@ -461,7 +463,8 @@ pads under the rubber foot, straight into a computer port rather than a hub) and
 - [docs/microphones.md](docs/microphones.md): the array measurements, echo cancellation, and the
   LED whine that turned out to be Fire OS's.
 - `tools/`: the installers (`install-dot.py`, `install-cannoli.py`), the Echo Dot 5 boot-default tool
-  (`cannoli-boot-default.py`), the Wi-Fi tool, the boot image updater, and `tools/linux/` (initramfs,
+  (`cannoli-boot-default.py`), the Wi-Fi tool, the boot image updater (`update-boot.py`) and SSH backup
+  tool (`backup-dot.py`), and `tools/linux/` (initramfs,
   root filesystem overlays, slot tool, firewall, kernel, `cannoli_hwfixup`, `wpa_supplicant` and
   bluez-alsa build scripts and patches).
 - `cmd/wmtup` and `cmd/ubiblock`: Wi-Fi chip bring-up without Android (Dot 2 / Echo 2), and UBI block

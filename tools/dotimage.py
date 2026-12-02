@@ -52,6 +52,17 @@ ROOTFS_KEYS = {'biscuit': 'arm-dot', 'radar': 'arm-dot', 'donut': 'arm-donut', '
 # table puts any of them elsewhere must not get the image: it would write the bootloader message and the
 # try count into another partition.
 DONUT_PARTITIONS = {'misc': 8, 'swdl': 12, 'system_a': 13, 'system_b': 14, 'userdata': 16}
+PARTS = ['preloader', 'kb', 'dkb', 'lk_a', 'lk_b', 'tee1', 'tee2', 'expdb', 'misc', 'persist', 'boot_a', 'boot_b', 'recovery']
+# The Echo Dot 3 and the Echo Input have no recovery partition: kaeru boots swdl as recovery, and TWRP
+# is there.
+PARTS_DONUT = PARTS[:-1] + ['swdl']
+
+
+def is_techo5_image(path):
+    """A boot image TECHO5 built: every one carries techo5.* words in its header's command line."""
+    with open(path, 'rb') as f:
+        head = f.read(576)
+    return head.startswith(b'ANDROID!') and b'techo5' in head[64:576]
 
 
 def donut_platform(board):

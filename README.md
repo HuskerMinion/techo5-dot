@@ -3,12 +3,12 @@
 </p>
 
 <p align="center">
-  <img src="images/biscuit.png" alt="BISCUIT" width="120">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="120">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="120">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="120">
+  <img src="images/biscuit.png" alt="BISCUIT" width="110">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="110">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="110">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="110">&nbsp;&nbsp;<img src="images/cannoli.png" alt="CANNOLI" width="110">
 </p>
 
 <h1 align="center">TECHO5 Dot</h1>
 
-<h3 align="center">The 2016 Echo Dot, minus Amazon's cloud. Linux inside, Home Assistant in charge.</h3>
+<h3 align="center">Your Echo Dot, minus Amazon's cloud. Linux inside, Home Assistant in charge.</h3>
 
 <p align="center">
   <a href="https://github.com/HuskerMinion/techo5-dot/releases/latest"><img src="https://img.shields.io/github/v/release/HuskerMinion/techo5-dot?label=release&color=e9a23b" alt="Latest release"></a>
@@ -34,13 +34,13 @@
 
 ---
 
-TECHO5 Dot replaces Fire OS on the Amazon Echo Dot 2nd generation (codename `biscuit`), the Echo
-2nd generation (2017, codename `radar`) and the Echo Dot 3rd generation (2018, codename `donut`) with a
-small Alpine Linux image and one daemon. The Echo Input (2018, codename `cupcake`) runs on the
-Echo Dot 3rd gen's image. The Dot becomes a Home Assistant voice satellite: it hears the
-wake word on the device, talks to Home Assistant over its encrypted native API, and sends nothing to
-Amazon. It still uses the internet for what you'd expect: checking this repo for signed updates and
-setting its clock.
+TECHO5 Dot replaces Fire OS on the Amazon Echo Dot 2nd generation (2016, codename `biscuit`), the Echo
+2nd generation (2017, codename `radar`), the Echo Dot 3rd generation (2018, codename `donut`) and the
+Echo Dot 5th generation (2022, codename `cannoli`) with a small Alpine Linux image and one daemon. The
+Echo Input (2018, codename `cupcake`) runs on the Echo Dot 3rd gen's image. Each becomes a Home Assistant
+voice satellite: it hears the wake word on the device, talks to Home Assistant over its encrypted native
+API, and sends nothing to Amazon. It still uses the internet for what you'd expect: checking this repo for
+signed updates and setting its clock.
 
 |  |  |
 |---|---|
@@ -63,11 +63,12 @@ updates and the installer. See [NOTICE](NOTICE).
 It's a sibling of [TECHO5](https://github.com/HuskerMinion/techo5), which did the same for the
 Echo Show 5. Both run the same daemon source, built per device.
 
-> **Status: in daily use on three units.** Everything marked ✅ below was verified on a bench Dot
+> **Status: in daily use.** Everything marked ✅ below was verified on a bench Echo Dot 2nd gen
 > that came from Fire OS 6574.1, and the installer and updates on two more. Expect rough edges, and
-> keep your backups. The Echo 2nd gen, the Echo Dot 3rd gen and the Echo Input are supported too, each
-> tested on one unit so far; see [Echo 2nd gen](#echo-2nd-gen), [Echo Dot 3rd gen](#echo-dot-3rd-gen)
-> and [Echo Input](#echo-input).
+> keep your backups. The Echo 2nd gen (one unit), the Echo Dot 3rd gen (two units), the Echo Input (one
+> unit) and the Echo Dot 5th gen (several units across board revisions) are supported too; see
+> [Echo 2nd gen](#echo-2nd-gen), [Echo Dot 3rd gen](#echo-dot-3rd-gen), [Echo Input](#echo-input) and
+> [Echo Dot 5th gen](#echo-dot-5th-gen).
 
 ## What happened to the Dot
 
@@ -148,7 +149,8 @@ now Bluetooth comes up in the background and a paired speaker reconnects when it
   [Getting started](https://github.com/HuskerMinion/techo5/blob/main/docs/getting-started.md#echo-dot-2nd-gen)
   has every command. For an Echo 2nd gen, see [Echo 2nd gen](#echo-2nd-gen): it's unlocked the same
   way, over wires soldered inside. For an Echo Dot 3rd gen, unlocked with kamakiri-donut, see
-  [Echo Dot 3rd gen](#echo-dot-3rd-gen) for what differs.
+  [Echo Dot 3rd gen](#echo-dot-3rd-gen) for what differs. For an Echo Dot 5th gen, unlocked with firebreak,
+  see [Echo Dot 5th gen](#echo-dot-5th-gen) and [docs/install-cannoli.md](docs/install-cannoli.md).
 - Two files for the unlock, both linked from the amonet-biscuit XDA thread (see Getting started): the amonet-biscuit release ZIP (it holds `boot-root.zip`) and the Fire OS update file `update-kindle-biscuit_puffin-NS6574_user_7623_0013121734532.bin`. The installer downloads everything else.
 - The Dot joined to Wi-Fi once in Fire OS (optional). If it hasn't been, or you pass `--wifi "<network name>"`, the installer asks for the passphrase.
 - A Windows, Linux or macOS computer with Python 3, adb and git
@@ -407,31 +409,40 @@ stops if they aren't. The console shows up as "Echo Input Linux" (`1d6b:0104`).
 
 ### Echo Dot 5th gen
 
-The Echo Dot 5th gen (2022, `cannoli`) is a different machine: a MediaTek MT8519 with NAND under UBI and
-two boot slots. Fire OS stays in slot A, rooted by [firebreak](https://github.com/Gamer92000/firebreak)'s
-cannoli route, and starts on every ordinary power-on. TECHO5 Linux goes in slot B and starts when
-Volume-Up is held at power-on. Its image is the unit's own signed kernel with TECHO5's ramdisk, built on
-your computer from that unit's backup. The rooted slot A has Fire OS's OTA autostart off.
+<img src="images/cannoli.png" alt="CANNOLI" width="90" align="right">
+
+The Echo Dot 5th gen (2022, model C2N6L4, `cannoli`) is a different machine: a MediaTek MT8519 with NAND
+under UBI, three microphones, and two boot slots. Fire OS stays in slot A, rooted by
+[firebreak](https://github.com/Gamer92000/firebreak)'s cannoli route (`uv run firebreak unlock --device cannoli`,
+no bundle needed), and starts on every ordinary power-on. TECHO5 Linux goes in slot B and starts when
+Volume-Up is held at power-on (about 10 s). Its image is the unit's own signed kernel with TECHO5's
+ramdisk, built on your computer from that unit's backup; `cannoli_hwfixup` detects which amplifier
+(MAX98396 or TAS2764), microphone converter (TLV320ADC5140 or AK5704) and LED ring (IS31FL3246 or LP5036)
+the board carries. The rooted slot A has Fire OS's OTA autostart off.
 
 As installed, a reboot from Linux lands in Fire OS. `tools/cannoli-boot-default.py` can turn the button
-around: the Dot then boots TECHO5 by default, a reboot from Linux comes back to Linux, and Fire OS starts
-when Volume-Up is held. Run over SSH from Linux, the same tool makes Fire OS the default again, which is
-the way back on a Dot whose Volume-Up doesn't work.
+around (`techo5`) so the Dot boots TECHO5 by default, reboots stay in Linux, and Fire OS starts when
+Volume-Up is held; run over SSH from Linux (`fireos`), it makes Fire OS the default again. An optional
+`techo5-only` mode drops Fire OS altogether so no button reaches it and moves the two root filesystem
+slots onto Fire OS's old `system_a` and `system_b` UBI volumes ([docs/install-cannoli.md](docs/install-cannoli.md#techo5-only-no-fire-os-and-the-slots-on-its-volumes-optional)).
 
-> **Working on one unit.** TECHO5's slot B is built for Fire OS NS6575/8349 (its kernel modules' CRCs
-> and the stock boot FIT are 8349's). The installer upgrades an older unit to it, one-way, after asking,
-> and stops on anything newer. Which builds firebreak's unlock works on is in its
+> **In daily use on several units across board revisions.** TECHO5's slot B is built for Fire OS
+> NS6575/8349 (its kernel modules' CRCs and the stock boot FIT are 8349's). Units on 6574.1 (8149, 8138)
+> already carry 8349's protected volumes and unlock directly; older launch builds take a one-way upgrade to
+> 8349 through firebreak after asking, and newer builds (such as NS65751/8888) stop with nothing written.
+> Which builds firebreak's unlock works on is in its
 > [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md). Keep the unit off Wi-Fi until it's installed.
 
 ```
 python3 tools/install-cannoli.py --serial <serial> --dry-run
-python3 tools/install-cannoli.py --serial <serial>
+python3 tools/install-cannoli.py --serial <serial> --name Kitchen
 ```
 
 It detects whether the unit is stock, rooted or in TWRP, unlocks it with firebreak when needed, backs up
-every UBI volume and the BL2 copies, builds and writes slot B, and waits for a healthy first boot.
-[docs/install-cannoli.md](docs/install-cannoli.md) has what you need first (USB soldered to the test pads,
-firebreak's per-unit bundle) and every step.
+every UBI volume and the BL2 copies, builds and writes slot B, and waits for a healthy first boot. Once
+installed, Home Assistant updates go into the spare root filesystem slot like any other TECHO5 Dot.
+[docs/install-cannoli.md](docs/install-cannoli.md) has what you need first (USB connected to the 3×3 test
+pads under the rubber foot, straight into a computer port rather than a hub) and every step.
 
 ## Where things are
 
@@ -449,13 +460,17 @@ firebreak's per-unit bundle) and every step.
   pinned to Fire OS 8349, and the other projects and sources it depends on.
 - [docs/microphones.md](docs/microphones.md): the array measurements, echo cancellation, and the
   LED whine that turned out to be Fire OS's.
-- `tools/`: the installer, the Wi-Fi tool, the boot image updater, and `tools/linux/` (initramfs,
-  root filesystem overlay, slot tool, firewall, kernel and bluez-alsa build scripts and patches).
-- `cmd/wmtup`: Wi-Fi chip bring-up without Android.
-- [docs/building.md](docs/building.md): building the kernel, bluez-alsa, the daemon and the root
-  filesystem yourself.
+- `tools/`: the installers (`install-dot.py`, `install-cannoli.py`), the Echo Dot 5 boot-default tool
+  (`cannoli-boot-default.py`), the Wi-Fi tool, the boot image updater, and `tools/linux/` (initramfs,
+  root filesystem overlays, slot tool, firewall, kernel, `cannoli_hwfixup`, `wpa_supplicant` and
+  bluez-alsa build scripts and patches).
+- `cmd/wmtup` and `cmd/ubiblock`: Wi-Fi chip bring-up without Android (Dot 2 / Echo 2), and UBI block
+  management and volume updates (Dot 5).
+- [docs/building.md](docs/building.md): building the kernel, modules, `wpa_supplicant`, bluez-alsa, the
+  daemon and the root filesystems yourself.
 - The daemon's source: [TECHO5](https://github.com/HuskerMinion/techo5), branch `main`, built with
-  `-tags dot` (`-tags dot,donut` for the Echo Dot 3rd gen and the Echo Input).
+  `-tags dot` (`-tags dot,donut` for the Echo Dot 3rd gen and Echo Input, `-tags dot,cannoli` for the Echo
+  Dot 5th gen).
 
 ## Credits
 
@@ -471,6 +486,9 @@ See [NOTICE](NOTICE) for the full list.
   [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/). CUPCAKE is a hazelnut cupcake with nougat
   frosting, photo by F_A from Ostwestfalen, Germany,
   [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Hazel_cupcakes_with_nugat_frosting,_January_2013_(8409970387).jpg),
+  [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/). CANNOLI is Sicilian cannoli with pistachio,
+  candied orange and chocolate chips, photo by mat's eye,
+  [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Cannoli_siciliani_(7472226896).jpg),
   [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/).
 - [EchoLocal](https://github.com/ygelfand/echolocal) (MIT, Yuri Gelfand): the Echo Dot 2 daemon this
   project is built on (see above).
@@ -480,6 +498,11 @@ See [NOTICE](NOTICE) for the full list.
 - amonet and kaeru ([R0rt1z2](https://github.com/R0rt1z2)): the unlock. The Echo Dot 3rd gen's
   kamakiri-donut kit and its
   [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-dot-3rd-gen-2018-donut.4801400/).
+- [firebreak](https://github.com/Gamer92000/firebreak) and
+  [twrp_device_amazon_cannoli](https://github.com/Gamer92000/twrp_device_amazon_cannoli) (Gamer92000), and
+  [@Gurkengewuerz](https://github.com/Gurkengewuerz) and the contributors in
+  [discussion #610](https://github.com/HuskerMinion/techo5/discussions/610): the Echo Dot 5th gen unlock,
+  recovery, slot-B Linux bring-up, and board-variant hardware support.
 - [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist) (MIT, Gamer92000): the Echo
   Input's firmware worked out (its microphones, LED, buttons, line out and Wi-Fi driver), which the
   Echo Input port here is built on, and the Dot 3's speaker findings before it. The Echo Input's
@@ -504,8 +527,10 @@ See [NOTICE](NOTICE) for the full list.
   start from. For the Echo Dot 3rd gen's Bluetooth modules, the Echo Input's
   (Echo_Input_src-6.5.4.7-20210719, as imported in
   [bengris32/android_kernel_amazon_cupcake](https://github.com/bengris32/android_kernel_amazon_cupcake)).
+  For the Echo Dot 5th gen's Bluetooth and hardware-fixup modules,
+  Echo_Dot_5th_Gen_src-6.5.7.1-20251027 and Echo_Dot_5th_Gen_src-6.5.5.5-20221208.
 - [wpa_supplicant](https://w1.fi/wpa_supplicant/) (Jouni Malinen and contributors, BSD): Wi-Fi on
-  the Echo Dot 3rd gen, rebuilt with one change.
+  the Echo Dot 3rd and 5th gen, rebuilt with small patches.
 - [Alpine Linux](https://alpinelinux.org/), [BlueZ](https://www.bluez.org/) and BusyBox: the system
   underneath.
 - [microWakeWord](https://github.com/kahrendt/microWakeWord) (Kevin Ahrendt) and the
@@ -519,6 +544,7 @@ See [NOTICE](NOTICE) for the full list.
 
 MIT for this project. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The kernel patches in
 `tools/linux/kernel-patches` and the bluez-alsa patch keep their upstream licenses (GPL-2.0 and
-MIT), and so do the Echo Dot 3rd gen's wpa_supplicant patch (BSD) and Bluetooth modules (GPL-2.0).
+MIT), and so do the Echo Dot 3rd and 5th gen's wpa_supplicant patches (BSD) and kernel modules
+(`cannoli_hwfixup` and the Bluetooth modules, GPL-2.0).
 
 TECHO5 Dot isn't affiliated with Amazon. Echo and Alexa are trademarks of Amazon.com, Inc.

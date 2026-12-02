@@ -378,8 +378,14 @@ def write(a, imgs, target):
         unit, stage = Adb(a.serial, a.adb), STAGE
         state = unit.state()
         if state not in ('device', 'recovery'):
-            fail('the unit is not on adb (%r): boot Fire OS (no button, or Volume-Up held if TECHO5 is already '
-                 'the default) or TWRP, then run this again; from TECHO5, pass --ssh root@<address>' % state)
+            away = ('the unit is not on adb (%r): boot Fire OS (no button, or Volume-Up held if TECHO5 is already '
+                    'the default) or TWRP; from TECHO5, pass --ssh root@<address>' % state)
+            if any(s == a.serial for _, s in list_consoles(CONSOLE_TECHO5)):
+                fail(away.replace('(%r)' % state, '(it runs TECHO5)'))
+            # Fire OS takes about a minute from power-on to adb: a run started as the unit is plugged in waits.
+            note('waiting for the unit on adb: Fire OS takes about a minute after power-on')
+            wait_for('the unit on adb', 180, lambda: unit.state() in ('device', 'recovery'), 3, hint=lambda: away)
+            state = unit.state()
         if unit.sh('id -u') != '0':
             unit.root()
             if unit.sh('id -u') != '0':

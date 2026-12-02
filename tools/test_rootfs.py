@@ -189,6 +189,24 @@ class Image(unittest.TestCase):
         self.assertIn("unit.checked('umask 022 && mkdir -p %s/slots", cannoli)
         self.assertIn("unit.checked('umask 022 && %s tar xzf", cannoli)
 
+    def test_userdata_fsck_at_boot(self):
+        import subprocess
+        names = [mkrootfs.apk_name(f) for f in build.apk_list(os.path.join(HERE, 'linux', 'packages-rootfs.txt'))]
+        for pkg in ('e2fsprogs', 'e2fsprogs-libs', 'libcom_err'):
+            self.assertIn(pkg, names)
+        fsck_sh = os.path.join(HERE, 'linux', 'rootfs', 'lib', 'techo5-fsck.sh')
+        self.assertTrue(os.path.isfile(fsck_sh))
+        for script in (fsck_sh,
+                       os.path.join(HERE, 'linux', 'rootfs', 'etc', 'techo5', 'boot.sh'),
+                       os.path.join(HERE, 'linux', 'rootfs-donut', 'etc', 'techo5', 'boot.sh')):
+            r = subprocess.run(['sh', '-n', script], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        for board in ('rootfs', 'rootfs-donut'):
+            with open(os.path.join(HERE, 'linux', board, 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+                boot = f.read()
+            self.assertLess(boot.index('t5_fsck_dev "$DATA"'), boot.index('$DATA /data'))
+            self.assertIn('fsck-next-boot', boot)
+
 
 if __name__ == '__main__':
     unittest.main()

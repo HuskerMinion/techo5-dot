@@ -28,3 +28,9 @@ libsodium-1.0.22-r0.apk
 libgcrypt-1.12.2-r0.apk
 libgpg-error-1.61-r0.apk
 libuuid-2.42.3-r1.apk
+#
+# e2fsck for the userdata filesystem check at boot (lib/techo5-fsck.sh; libblkid is in packages-bt.txt
+# and libuuid is above):
+e2fsprogs-1.47.4-r0.apk
+e2fsprogs-libs-1.47.4-r0.apk
+libcom_err-1.47.4-r0.apk

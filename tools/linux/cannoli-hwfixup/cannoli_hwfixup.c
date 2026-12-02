@@ -15,15 +15,15 @@
  * them once they bind. The node's status is not looked at again after the bus has been populated.
  *
  * nodes= names the parts, by path; the default is the DVT/PVT aluminum board's amplifier and converter
- * (Maxim MAX98396 at 3-0038, either converter below). A node already populated, or whose address is
+ * (either amplifier, either converter below). A node already populated, or whose address is
  * taken, is left alone.
  *
  * Boards differ in their microphone converter: a TI TLV320ADC5140 at 4-004c or an AKM AK5704 at
  * 4-0010. An entry may list alternatives ('|'); the first that answers a one-byte read is made. If it
  * is not the first, the sound card's links to the first are pointed at it before it is made.
  *
- * They differ in their amplifier too: the Maxim MAX98396 at 3-0038, or a TI TAS2764 at 3-003e on the
- * AK5704 boards (Fire OS binds tas2764 there and leaves max98396 disabled). Both share
+ * They differ in their amplifier too: the Maxim MAX98396 at 3-0038, or a TI TAS2764 at 3-003e (the
+ * tree's tas2764_1_dac; Fire OS binds tas2764 there and leaves max98396 disabled). Both share
  * one reset line, which U-Boot leaves asserted on a recovery boot, so an amplifier would not answer: the
  * alternatives' reset lines (reset-gpio, maxim,reset-gpio) are driven high (out of reset, as Fire OS
  * leaves them) while they are asked, and left high for the chosen driver, which resets the chip itself.
@@ -67,7 +67,7 @@ MODULE_PARM_DESC(ring, "the ring's node: auto (read the chip), a device tree pat
 
 static struct i2c_client *made[MAX_NODES + 1];
 
-/* The DAI and codec name each converter's driver registers. */
+/* The DAI and codec name each alternative's driver registers (the card names its codec by phandle). */
 static const struct {
 	const char *compatible;
 	const char *dai;
@@ -216,9 +216,12 @@ static void set_string(struct device_node *np, const char *name, const char *val
  */
 static void relink_thermal(struct device_node *was, struct device_node *now)
 {
-	struct device_node *zones = of_find_node_by_path("/thermal-zones"), *zone;
+	struct device_node *zones, *zone;
 	struct property *prop;
 
+	if (!was->phandle || !now->phandle)
+		return;
+	zones = of_find_node_by_path("/thermal-zones");
 	if (!zones)
 		return;
 	for_each_child_of_node(zones, zone) {

@@ -48,6 +48,9 @@ class Build(unittest.TestCase):
         self.assertEqual(ic.gate(None, 13323246981), 'newer')
         self.assertEqual(ic.gate(None, None), 'unknown')
         self.assertEqual(ic.build_of({'ro.build.display.id': 'NS6575'}), (None, None))
+        # A build name may have five digits: NS65751/8888.
+        self.assertEqual(ic.gate(*ic.build_of({'ro.build.version.name': 'Fire OS (NS65751/8888)'})), 'newer')
+        self.assertEqual(ic.build_text(8138, None), 'Fire OS 6574.1 (8138)')
 
     def test_the_id_wins_over_the_number(self):
         self.assertEqual(ic.gate(8344, 13323246980), 'upgrade')
@@ -380,12 +383,48 @@ class Simulated(unittest.TestCase):
         self.assertNotIn('--bundle', out)
         self.assertIn('Nothing was written', out)
 
-    def test_older_build_names_the_efuse(self):
+    def test_older_stock_build_is_unlocked_before_any_upgrade(self):
+        # 6574.1/8149 and 8138 already carry 8349's TEE: firebreak's unlock decides, not the build number.
         code, out = self.run_installer('stock', build='NS6575/8344')
         self.assertEqual(code, 0, out)
-        self.assertIn('ONE-WAY', out)
         self.assertIn('Fire OS 6.5.7.5 (8344)', out)
         self.assertRegex(out, r'firebreak unlock --device cannoli\b')
+        self.assertIn('if firebreak finds a TEE older than 8349', out)
+        self.assertNotIn('ONE-WAY', out)
+
+    def twrp(self, system_a):
+        ubiblock = os.path.join(self.d, 'ubiblock')
+        with open(ubiblock, 'wb') as f:
+            f.write(b' ELF')
+        env = dict(self.env)
+        if system_a:
+            self.env['TECHO5_SIM_SYSTEM_A'] = system_a
+        try:
+            return self.run_installer('recovery', '--ubiblock', ubiblock)
+        finally:
+            self.env = env
+
+    def test_twrp_older_build_in_system_a_names_the_efuse(self):
+        code, out = self.twrp('NS6574/8149')
+        self.assertEqual(code, 0, out)
+        self.assertIn('system_a: Fire OS 6574.1 (8149)', out)
+        self.assertIn('ONE-WAY', out)
+        self.assertRegex(out, r'firebreak unlock --device cannoli\b')
+
+    def test_twrp_newer_build_in_system_a_stops(self):
+        # NS65751/8888 has a TEE newer than 8349's: the upgrade would take it back.
+        code, out = self.twrp('NS65751/8888')
+        self.assertEqual(code, 1, out)
+        self.assertIn('newer than NS6575/8349', out)
+        self.assertNotIn('UPGRADE', out)
+        self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
+
+    def test_twrp_unreadable_system_a_stops(self):
+        code, out = self.twrp(None)
+        self.assertEqual(code, 1, out)
+        self.assertIn('cannot be read', out)
+        self.assertIn('take a newer TEE back', out)
+        self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
 
     def test_rooted_unit_without_8349_volumes_is_refused(self):
         # The made-up unit's tee1 is not 8349's, whatever its props say.

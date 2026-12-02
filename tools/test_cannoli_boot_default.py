@@ -22,7 +22,7 @@ import techo5lib  # noqa: E402
 def fake_root():
     """IMAGE_SIZE bytes with every patched word's stock value in place and a matching hash-1."""
     data = bytearray(os.urandom(cbd.IMAGE_SIZE))
-    for offset, old, _ in cbd.PROBE_PATCH:
+    for offset, old, _ in cbd.PROBE_PATCH + cbd.ONLY_PATCH:
         at = cbd.PAYLOAD_AT + offset
         data[at:at + 4] = bytes.fromhex(old)
     payload = data[cbd.PAYLOAD_AT:cbd.PAYLOAD_AT + cbd.PAYLOAD_LEN]
@@ -33,7 +33,9 @@ def fake_root():
 def made():
     root = fake_root()
     return {'fireos': root, 'techo5': cbd.make(root, cbd.TECHO5_PATCH, pinned=False),
-            'probe': cbd.make(root, cbd.PROBE_PATCH, pinned=False)}
+            'probe': cbd.make(root, cbd.PROBE_PATCH, pinned=False),
+            'techo5-only': cbd.make(root, cbd.ONLY_PATCH, pinned=False),
+            'probe-only': cbd.make(root, cbd.PROBE_ONLY_PATCH, pinned=False)}
 
 
 class Patch(unittest.TestCase):
@@ -56,6 +58,29 @@ class Patch(unittest.TestCase):
         word = int.from_bytes(bytes.fromhex(cbd.PROBE_PATCH[-1][2]), 'little')
         self.assertEqual(word >> 26, 0x05)
         self.assertEqual(0x3F2E4 + ((word & 0x3FFFFFF) << 2), 0xD56C0)
+
+    def test_techo5_only_changes_its_words_and_the_hash(self):
+        imgs = made()
+        root, new = imgs['fireos'], imgs['techo5-only']
+        changed = {i for i in range(len(root)) if root[i] != new[i]}
+        allowed = {cbd.PAYLOAD_AT + o + k for o, _, _ in cbd.ONLY_PATCH for k in range(4)}
+        allowed |= set(range(cbd.HASH_AT, cbd.HASH_AT + 32))
+        self.assertTrue(changed <= allowed)
+        payload = new[cbd.PAYLOAD_AT:cbd.PAYLOAD_AT + cbd.PAYLOAD_LEN]
+        self.assertEqual(new[cbd.HASH_AT:cbd.HASH_AT + 32], hashlib.sha256(payload).digest())
+
+    def test_techo5_only_branches_all_reach_set_boot_b(self):
+        # Every changed branch lands on set_boot_b (0xd5648); the second read's branch is a NOP, which falls
+        # through to it. CBZ/CBNZ: imm19 at bits 5-23; B.cond: the same field.
+        for src, _, new in cbd.ONLY_PATCH:
+            if new == cbd.NOP:
+                self.assertEqual(src + 4, 0xD5648)
+                continue
+            word = int.from_bytes(bytes.fromhex(new), 'little')
+            self.assertIn(word >> 24 & 0x7F, (0x34, 0x35, 0x54))  # cbz, cbnz, b.cond
+            imm = (word >> 5) & 0x7FFFF
+            self.assertEqual(src + (imm << 2), 0xD5648)
+        self.assertEqual(cbd.PROBE_ONLY_PATCH[:len(cbd.ONLY_PATCH)], cbd.ONLY_PATCH)
 
     def test_a_different_payload_is_refused(self):
         root = bytearray(fake_root())

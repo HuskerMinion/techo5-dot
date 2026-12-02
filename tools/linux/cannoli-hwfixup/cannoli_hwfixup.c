@@ -23,7 +23,7 @@
  * is not the first, the sound card's links to the first are pointed at it before it is made.
  *
  * They differ in their amplifier too: the Maxim MAX98396 at 3-0038, or a TI TAS2764 at 3-003e on the
- * AK5704 boards (<serial>; Fire OS binds tas2764 there and leaves max98396 disabled). Both share
+ * AK5704 boards (Fire OS binds tas2764 there and leaves max98396 disabled). Both share
  * one reset line, which U-Boot leaves asserted on a recovery boot, so an amplifier would not answer: the
  * alternatives' reset lines (reset-gpio, maxim,reset-gpio) are driven high (out of reset, as Fire OS
  * leaves them) while they are asked, and left high for the chosen driver, which resets the chip itself.

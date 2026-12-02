@@ -10,13 +10,13 @@ other projects and sources the install depends on. The device's exploration is i
 
 The Dot 5 has two boot slots and keeps both:
 
-- **Slot A** is Fire OS, rooted by [firebreak](https://github.com/Gamer92000/firebreak)'s cannoli route.
-  Every ordinary power-on starts it, so the way back is always there. The rooted slot A
-  ([cannoli-os-builder](https://github.com/Gamer92000/cannoli-os-builder)'s) has Fire OS's OTA service
-  autostart turned off, so it doesn't update itself past 8349 while it runs.
-- **Slot B** is TECHO5 Linux. It starts when **Volume-Up is held at power-on**. Its boot image is the
-  unit's own signed kernel and device tree with TECHO5's ramdisk. The ramdisk boots the root filesystem
-  from a store on userdata, or stays up as a rescue environment when there is none.
+- **Slot A** is Fire OS, rooted by [firebreak](https://github.com/Gamer92000/firebreak)'s cannoli route
+  (`uv run firebreak unlock --device cannoli`). Every ordinary power-on starts it, so the way back is
+  always there. The rooted slot A starts no OTA updater service and blocks Amazon's update hosts, so it
+  doesn't update itself past 8349 while it runs.
+- **Slot B** is TECHO5 Linux. It starts when **Volume-Up is held at power-on** (about 10 s). Its boot image
+  is the unit's own signed kernel and device tree with TECHO5's ramdisk. The ramdisk boots the root
+  filesystem from a store on userdata, or stays up as a rescue environment when there is none.
 - **A reboot from Linux lands in Fire OS** as firebreak installs the unit. Slot B is only chosen by
   Volume-Up at power-on, so `reboot`, a restart from Home Assistant, or an update's restart starts slot A.
   To come back to Linux, unplug the power and plug it back in holding Volume-Up. To have reboots stay in
@@ -29,59 +29,26 @@ the slot-B image on your computer from the backup it takes of the unit it runs o
 
 - USB on the board: D+, D- and GND soldered from the 3×3 test pads under the rubber foot to a USB cable,
   with its 5 V wire left off. firebreak's [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md)
-  has the pads. The Dot's own 15 V adapter powers it.
-- Fire OS **NS6575/8349** (6.5.7.5, build 8349), or an older build that the installer upgrades to it
+  has the pads. **Plug the USB cable into a port on the computer rather than a USB hub** (the bootloader's
+  `0e8d:2000` preloader appears for ~1 s at power-on, and some hubs never enumerate it). The Dot's own
+  15 V adapter powers it.
+- Fire OS **NS6575/8349** (6.5.7.5, build 8349), or an older build that firebreak upgrades to it
   (see below). TECHO5's slot B is built for 8349: the kernel modules' CRCs and the stock boot FIT are
   that build's. Which Fire OS builds firebreak's unlock works on is in firebreak's
   [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md). **Keep the unit off Wi-Fi** until it is installed, so it takes no
   update past 8349.
-- firebreak's per-unit bundle, for a unit that isn't rooted yet. It is built for this unit's serial on an
-  x86-64 Linux host (WSL is fine) with
-  [cannoli-os-builder](https://github.com/Gamer92000/cannoli-os-builder) and the
-  [TWRP builder](https://github.com/Gamer92000/twrp_device_amazon_cannoli). Their READMEs have the
-  commands. The installer looks for it in `<unit>/bundle` (`--bundle` points elsewhere). Its
-  `bundle.json` has to say `"adb": "keyless"`: a bundle from a cannoli-os-builder before `74903ad` baked
-  the build host's adb key into slot A, and firebreak refuses it. The installer checks this before it asks
-  anything or starts firebreak. If it stops there, rebuild the bundle with cannoli-os-builder, without
-  `--adb-key` and into a fresh `--output`.
-
-  **Build it without `--port`.** cannoli-os-builder's `--port` bakes the Echo Dot Assist port (hassmic)
-  into slot A's `system_a`, and firebreak's unlock writes the bundle's slot A as it is. TECHO5 only needs
-  rooted stock Fire OS there. With the port in, hassmic runs on every ordinary power-on and holds the
-  speaker and microphones. Restoring a clean firebreak backup doesn't help: the next unlock with that
-  bundle puts hassmic back. `ls /system/hassmic` from adb shows which one a unit has. If it's there,
-  rebuild the bundle without `--port`, run `firebreak unlock` with it again, and remove the port's data
-  with `rm -rf /data/local/hassmic`.
-- A firebreak checkout with the cannoli route next to this one (`../firebreak`, or `--firebreak`), with
-  [uv](https://docs.astral.sh/uv/). Run the installer from **Windows' own Python** when it has to unlock:
-  firebreak catches the unit's preloader from native Windows, not from WSL, where the USB window is shorter
-  than usbipd forwards it.
+- A [firebreak](https://github.com/Gamer92000/firebreak) checkout next to this one (`../firebreak`, or
+  `--firebreak`), with [uv](https://docs.astral.sh/uv/) and `adb`/`fastboot` installed (plus
+  `contrib/73-cannoli.rules` in `/etc/udev/rules.d/` on Linux). **No bundle is needed:** firebreak
+  downloads the pinned recovery and tools itself and builds the rooted slot-A image on your computer, with
+  no overlay (`--overlay` is not passed, so plain rooted stock Fire OS goes into slot A without `hassmic`
+  holding the speaker and microphones). Linux works directly; on Windows, run from **Windows' own Python**
+  rather than WSL, where `usbipd` does not attach the short BL2 USB window in time.
 - The pieces of the slot-B build, from [building.md](building.md): the inputs (`tools/fetch-inputs.py` in
   TECHO5), `cannoli_hwfixup.ko`, the patched `wpa_supplicant`, and the root filesystem
   (`build-dot-rootfs.py --board cannoli`, to `build/techo5-cannoli-rootfs.tar.gz`). The Bluetooth payload
-  for the rescue environment is built too, when its modules and `btbridge` are there.
-
-### On a newer Linux host
-
-On Ubuntu 26.04 (Python 3 only, Rust coreutils) the bundle builds too, with two things to know from
-[#610](https://github.com/HuskerMinion/techo5/discussions/610), both in other projects' trees:
-
-- **The TWRP build**: some prebuilt toolchain wrappers in the synced Android tree are Python 2 scripts
-  that name `/usr/bin/python` by absolute path, so the TWRP builder's own Python 2.7 on `PATH` doesn't
-  reach them. The build stops with `bad interpreter` at about 24 %, or, for
-  `prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9/arm-linux-androideabi/bin/as`, with
-  `clang.real: error: unable to execute command: posix_spawn failed` at about 83 % (boringssl's
-  `libcrypto_no_clang`). The `arm-linux-androideabi`, `aarch64-linux-android` and `x86_64-linux-android`
-  4.9 `gcc`/`g++` wrappers and that `as` built once their first line was `#!/usr/bin/env python2.7`.
-  That's for the [TWRP builder](https://github.com/Gamer92000/twrp_device_amazon_cannoli) to settle.
-- **`magiskpolicy32` under qemu** blocks on a futex when it's run by hand on a host whose process IDs
-  pass 65535: 32-bit bionic keeps a mutex owner's ID in 16 bits. cannoli-os-builder runs it under
-  `unshare --pid`, so its build isn't affected.
-
-For TECHO5's own builds, install `pkgconf` too ([building.md](building.md)).
-
-The unit's folder (`--unit`, default `../cannoli-<serial>`) is the one you build the bundle in:
-`bundle/`, `stock-8349-parts/` (the unpacked 8349 OTA, for an upgrade) and `builds/`.
+  for the rescue environment is built too, when its modules and `btbridge` are there. For TECHO5's own
+  builds on Linux, install `pkgconf` too ([building.md](building.md)).
 
 ## Run it
 
@@ -107,27 +74,24 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    | `device`, root adb | firebreak's rooted Fire OS in slot A | goes on |
    | `recovery` | TWRP in slot B (Volume-Up held) | checks 8349's volumes, then boots Fire OS |
    | `fastboot` | the RAM fastboot (action button held) | stops: the build can't be read there |
-   | nothing | no USB, or a factory unit on the 2022 launch firmware, which can show only its preloader (`0e8d:2000`) for a moment at power-on | stops, and prints the `firebreak unlock` command to run by hand (it needs no adb); then run the installer again from TWRP. With nothing on USB at all, check the solder joints |
+   | nothing | no USB, or a factory unit on the 2022 launch firmware, which can show only its preloader (`0e8d:2000`) for a moment at power-on | stops, and prints `uv run firebreak unlock --device cannoli` to run first (it needs no adb); once firebreak roots Fire OS 8349 in slot A, run the installer again. With nothing on USB at all, check the solder joints and avoid USB hubs |
 
 2. **The build.** It reads `ro.build.display.id` and `ro.build.version.number`. From rooted Fire OS or
    TWRP it also checks that the TEE, SCP and MCUPM volumes hash to 8349's, as firebreak does.
    - **8349** goes on.
    - **An older build** (the 2022 launch build, 6.5.6.1/4936, 6.5.7.3/6562 and 7577, 6574.1/8149,
      6.5.7.5/8338 and 8344) needs the upgrade to 8349 first. The installer says so, asks you to type
-     `UPGRADE`, and then runs `firebreak cannoli-upgrade` with the unpacked 8349 OTA
-     (`update-kindle-cannoli-NS6575_user_8349_0013323246980.bin`, MD5
-     `0bf96b3cd8fca30fdd12f61208e44d76`, from
-     [FTVDB](https://ftvdb.com/echo/firmware/com.amazon.cannoli.android.os/0bf96b3cd8fca30fdd12f61208e44d76-13323246980-fire-os-6-5-7-5-ns6575-8349-2026-10-27/),
-     unpacked with `payload_dump.py`). Then it runs firebreak's unlock again and writes the four
-     `brhgptlk` BL2 copies from TWRP, each read back over the image's 249856 bytes. **This upgrade is
-     one-way:** the first 8349 TEE boot burns the anti-rollback eFuse, and the 2022 firmware can never
-     come back. An Amazon OTA to 8349 does the same. Before the upgrade it backs up the launch volumes and
-     BL2 copies from TWRP.
+     `UPGRADE`, and then runs `firebreak unlock --device cannoli`, which downloads the pinned 8349 OTA
+     (`update-kindle-cannoli-NS6575_user_8349_0013323246980.bin`), asks before upgrading the nine volumes,
+     flashes the four `brhgptlk` BL2 copies, and roots slot A. **This upgrade is one-way:** the first
+     8349 TEE boot burns the anti-rollback eFuse, and the 2022 firmware can never come back. An Amazon OTA
+     to 8349 does the same.
    - **A newer build** stops with nothing written: TECHO5's slot B is built for 8349's kernel. firebreak's
      [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md) says which builds its unlock works on.
-3. **The unlock.** A stock unit is unlocked with `firebreak unlock --device cannoli`, with a fresh
-   `--backup` folder in `backups/<serial>/`. Follow its power prompts (unplug the 15 V adapter, Enter,
-   plug it back in). The installer doesn't do any of firebreak's work itself.
+3. **The unlock.** A stock (or older-build) unit is unlocked with `uv run firebreak unlock --device cannoli`
+   (which saves its own slot backups in `~/.local/share/firebreak-backups/cannoli-<serial>` on Linux).
+   Follow its power prompts (unplug the 15 V adapter, Enter, plug it back in). The installer doesn't do
+   any of firebreak's work itself.
 4. **The backups**, to `backups/<serial>/m0/`, before anything of TECHO5's is written: every UBI volume
    but `cache` and `userdata` (`u_<N>.bin`), the four `brhgptlk` copies, and the Wi-Fi and Bluetooth
    drivers and firmware from Fire OS (`modules/`, `firmware/`). Each copy is checked against the sha256
@@ -163,9 +127,10 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    An earlier version streamed the tarball through `adb exec-in`. On the first unit that stream lost its
    tail without a word, and busybox's tar, which makes symlinks last, left most of them out. A copy cut
    short is now caught by its sha256 before tar sees it.
-8. **The first boot.** Unplug the power, hold Volume-Up, plug it back in and keep holding about 5 s. The
-   installer waits on the unit's USB console (`1d6b:0104`, "Echo Dot 5 Linux") until a slot has booted
-   and its `boot.sh` has counted it healthy. Home Assistant then discovers it as an ESPHome device.
+8. **The first boot.** Unplug the power, hold Volume-Up, plug it back in and keep holding about 10 s. The
+   installer waits up to 15 minutes on the unit's USB console (`1d6b:0104`, "Echo Dot 5 Linux") until a
+   slot has booted and its `boot.sh` has counted it healthy. Home Assistant then discovers it as an
+   ESPHome device.
 
 ## Setting it up over Bluetooth (`--for-someone-else`)
 
@@ -222,8 +187,7 @@ python3 tools/cannoli-boot-default.py --serial <serial> --ssh root@<address> fir
 
 Why it works this way, and not by selecting slot B:
 
-- **The Volume-Up hook is in slot A's U-Boot only.** It is firebreak's root-a, and its source is
-  cannoli-os-builder's `cannoli_os/uboot_buttons.S`. It reads the CPLD (i2c 4-0008, register 0xf0) twice, 20 ms apart.
+- **The Volume-Up hook is in slot A's U-Boot only.** It is firebreak's root-a (`firebreak/assets/cannoli/uboot_buttons.S`). It reads the CPLD (i2c 4-0008, register 0xf0) twice, 20 ms apart.
   When Volume-Up is held on both reads, it sets `mtk_boot` to load `boot_b` and boots that. It never
   changes the slot.
 - **Slot B's U-Boot has no hook.** firebreak's recovery-b always boots `boot_b`, with TWRP's fixed load length
@@ -235,7 +199,8 @@ Why it works this way, and not by selecting slot B:
 So the tool leaves `misc` on slot A and changes two branch instructions in slot A's U-Boot. After the change, only Volume-Up held
 on both reads takes the stock (Fire OS) path, and everything else loads `boot_b`. A failed CPLD read and
 U-Boot's own boot request (fastboot or recovery) still go the stock way. The image is made on your
-computer from the unit's `bundle/uboot_a.img`. It changes the two instructions and the payload's
+computer from firebreak's 8349 root-a `uboot_a.img` (found in `~/.cache/firebreak/cannoli-made/uboot_a.img`,
+`backups/<serial>/m0/`, or passed with `--uboot-a`). It changes the two instructions and the payload's
 `hash-1` value, which the FIT signature does not cover (the same CVE-2026-46728 route firebreak uses).
 The input and every output are pinned by sha256.
 
@@ -279,7 +244,7 @@ volumes (`system_a`, `system_b`, about 125 MB each) become TECHO5's root filesys
 slot a took 87 MB and 70 MB stayed free, so an update had no room. After the change each slot has a volume
 of its own (about 114 MB of UBIFS, 49 MB free with today's root filesystem) and userdata keeps the rest.
 
-Done on <serial>, from TECHO5 over SSH, in this order:
+Done on the first unit, from TECHO5 over SSH, in this order:
 
 1. **TECHO5 only.** Test it in RAM first. Both power-ons, with and without Volume-Up, should say `U`:
    ```

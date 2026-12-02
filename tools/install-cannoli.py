@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """Take an Echo Dot 5th gen (cannoli), fresh from the box or already rooted, to TECHO5 Linux in one run.
 
-    python3 tools/install-cannoli.py --serial <serial> --unit ../cannoli-<serial> --dry-run
-    python3 tools/install-cannoli.py --serial <serial> --unit ../cannoli-<serial> --name Kitchen
+    python3 tools/install-cannoli.py --serial <serial> --dry-run
+    python3 tools/install-cannoli.py --serial <serial> --name Kitchen
 
 The Dot 5 keeps Fire OS in slot A and boots slot B when Volume-Up is held at power-on, or the other way around
 once tools/cannoli-boot-default.py has made TECHO5 the default (the installer reads which). firebreak's cannoli
-route (`firebreak unlock --device cannoli`) roots Fire OS in slot A and puts TWRP in slot B; this installer
-then puts TECHO5's own boot image in slot B, built here from the unit's own kernel, drivers and firmware
-(Amazon's, so never redistributed: every image is built on the host from the unit it runs on).
+route (`firebreak unlock --device cannoli`) downloads what it needs, upgrades an older unit to 8349 after
+asking, roots Fire OS in slot A and puts TWRP in slot B; this installer then puts TECHO5's own boot image in
+slot B, built here from the unit's own kernel, drivers and firmware (Amazon's, so never redistributed: every
+image is built on the host from the unit it runs on).
 
 What it does, stopping at the first thing not right:
 
   1. finds the unit and what it runs: stock Fire OS in setup mode, rooted Fire OS (slot A), TWRP (slot B)
      or the RAM fastboot, and its Fire OS build
-  2. gates on the build: NS6575/8349 goes on; an older one takes the one-way 8349 upgrade (firebreak
-     cannoli-upgrade, then the four brhgptlk BL2 copies), asked for first; a newer one stops
-  3. unlocks a stock unit with firebreak (`--firebreak`, `--bundle`)
+  2. gates on the build: NS6575/8349 goes on; an older one takes the one-way 8349 upgrade through firebreak,
+     asked for first; a newer one stops
+  3. unlocks (and, on an older build, upgrades) a unit with `firebreak unlock --device cannoli` (`--firebreak`)
   4. backs up every UBI volume but cache and userdata, the four brhgptlk copies, and the Wi-Fi and
      Bluetooth drivers and firmware into backups/<serial>/m0/, each checked against a hash the unit
      computes itself; a rooted 8349 unit whose brhgptlk copies still hold the launch BL2 is asked before
@@ -26,18 +27,13 @@ What it does, stopping at the first thing not right:
   6. asks for the name, Wi-Fi and Home Assistant key as install-dot.py does
   7. writes any brhgptlk copies from TWRP, then boot_b from Fire OS, each read back, and unpacks the root
      filesystem and the Bluetooth payload onto userdata
-  8. has the unit powered on into slot B (Volume-Up held, or no button where TECHO5 is the default) and waits
-     on its USB console for a healthy boot
+  8. has the unit powered on into slot B (Volume-Up held about 10 s, or no button where TECHO5 is the default)
+     and waits on its USB console for a healthy boot
 
---dry-run does 1, 2, 4, 5 and 6 and writes nothing to the unit (firebreak's commands are printed, not
-run). The unit's folder (--unit) is the one the cannoli-os-builder and TWRP-builder work in: bundle/
-(firebreak's bundle), stock-8349-parts/ (the unpacked 8349 OTA) and builds/ (cannoli_hwfixup.ko); each is
-looked for there unless given.
-
-Windows, Linux and macOS; Python 3 and adb (fastboot to see the RAM fastboot). firebreak's cannoli unlock
-catches the preloader from native Windows, not from WSL: run this from a Windows Python for step 3.
-The bundle itself (cannoli-os-builder, the TWRP builder) is built on an x86-64 Linux host (WSL is fine);
-docs/install-cannoli.md has those commands.
+--dry-run does 1, 2, 4, 5 and 6 and writes nothing to the unit (firebreak's command is printed, not run).
+Linux, Windows and macOS; Python 3 and adb (fastboot to see the RAM fastboot). On Windows, run from native
+Windows Python rather than WSL for step 3 (usbipd is too slow for the BL2 USB window); plug the USB cable
+straight into a port on the computer rather than a hub.
 """
 import argparse
 import codecs
@@ -421,8 +417,17 @@ def back_up(unit, m0, with_files):
 # ---------------------------------------------------------------------------------------------- firebreak
 
 # The firebreak the installer was tested with, when there is no checkout: no release on PyPI has the
-# cannoli route yet, so it is the commit on Gamer92000/firebreak that added cannoli-upgrade and keyless adb.
-FIREBREAK_PIN = 'git+https://github.com/Gamer92000/firebreak@c0ad855b412cc76a562033a5a1a32a0955dd36fe'
+# cannoli route yet, so it is the commit on Gamer92000/firebreak that roots an Echo Dot 5 with nothing to build.
+FIREBREAK_PIN = 'git+https://github.com/Gamer92000/firebreak@ad77ecc2422252d28aae5b1b69c29e2545e1c325'
+
+
+def firebreak_cache():
+    """Where firebreak caches cannoli-made/ and cannoli-parts/ (firebreak/cache.py cache_dir)."""
+    if os.name == 'nt':
+        base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
+    else:
+        base = os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
+    return os.path.join(base, 'firebreak')
 
 
 def firebreak_cmd(checkout, *args):
@@ -440,7 +445,7 @@ def on_wsl():
         return False
 
 
-def run_firebreak(a, args, dry_run, expect_fail=None):
+def run_firebreak(a, args, dry_run, expect_fail=None, serial=None):
     """Runs firebreak on this terminal, its output shown as it goes. Returns (exit code, output), the output
     None where it cannot be kept. In a dry run the command is printed, not run.
 
@@ -451,7 +456,9 @@ def run_firebreak(a, args, dry_run, expect_fail=None):
     without a newline included, and kept to read its stop. Where there is no pseudo-terminal (Windows) or
     no terminal at all, firebreak gets this installer's own output, and nothing of it is kept."""
     cmd = firebreak_cmd(a.firebreak, *args)
-    note('firebreak: ' + ' '.join('"%s"' % c if ' ' in c else c for c in cmd))
+    env = dict(os.environ, ANDROID_SERIAL=serial) if serial else None
+    note('firebreak: ' + ('ANDROID_SERIAL=%s ' % serial if serial else '')
+         + ' '.join('"%s"' % c if ' ' in c else c for c in cmd))
     if dry_run:
         return 0, ''
     if on_wsl() and args[0] == 'unlock':
@@ -464,13 +471,13 @@ def run_firebreak(a, args, dry_run, expect_fail=None):
     except ImportError:
         usable = False
     if not usable:
-        p, sigint = _start(cmd, a.firebreak or None)
+        p, sigint = _start(cmd, a.firebreak or None, env=env)
         try:
             code, out = p.wait(), None
         finally:
             signal.signal(signal.SIGINT, sigint)
     else:
-        code, out = _firebreak_on_pty(cmd, a.firebreak or None, pty)
+        code, out = _firebreak_on_pty(cmd, a.firebreak or None, pty, env=env)
     if code != 0:
         if expect_fail and out is not None and expect_fail in out:
             return code, out
@@ -532,7 +539,7 @@ class Prefixed:
         return ''.join(out)
 
 
-def _firebreak_on_pty(cmd, cwd, pty):
+def _firebreak_on_pty(cmd, cwd, pty, env=None):
     import select
     master, slave = pty.openpty()
     try:
@@ -542,7 +549,7 @@ def _firebreak_on_pty(cmd, cwd, pty):
     except (ImportError, OSError):
         pass
     try:
-        p, sigint = _start(cmd, cwd, stdout=slave, stderr=slave)
+        p, sigint = _start(cmd, cwd, stdout=slave, stderr=slave, env=env)
     except BaseException:
         os.close(master)
         raise
@@ -698,7 +705,7 @@ def slot_b_power_on():
     """How to power the unit on into slot B (TECHO5, or TWRP while slot B holds it)."""
     if BOOT['default'] == 'techo5':
         return "Unplug the Dot's power and plug it back in with no button held"
-    return "Unplug the Dot's power, hold Volume-Up, plug it back in and keep holding about 5 s"
+    return "Unplug the Dot's power, hold Volume-Up, plug it back in and keep holding about 10 s"
 
 
 def slot_b_button():
@@ -709,7 +716,7 @@ def slot_b_button():
 def fireos_power_on():
     """How a power-on reaches Fire OS in slot A."""
     if BOOT['default'] == 'techo5':
-        return 'a power-on with Volume-Up held (about 5 s) starts Fire OS from slot A'
+        return 'a power-on with Volume-Up held (about 10 s) starts Fire OS from slot A'
     return 'a power-on without Volume-Up starts Fire OS from slot A, as before'
 
 
@@ -733,7 +740,7 @@ def to_fireos(adb):
         # A unit whose U-Boot boots slot B without a button comes back to TWRP from a plain reboot.
         BOOT['default'] = 'techo5'
         prompt("It came back in TWRP: this unit boots slot B without a button. Unplug the Dot's power, hold "
-               'Volume-Up, plug it back in and keep holding about 5 s (Fire OS)')
+               'Volume-Up, plug it back in and keep holding about 10 s (Fire OS)')
         wait_state(adb, ('device',), 240, 'Fire OS on adb')
     adb.root()
 
@@ -865,12 +872,14 @@ def main():
         units = [u for u in adb_devices(a.adb) if u[1] in ('device', 'recovery', 'unauthorized', 'offline')]
         if len(units) != 1:
             fail('pass --serial: %s' % ('no unit is on adb. A factory unit on the 2022 launch firmware may not show on '
-                                        'adb at all: run this with --serial <serial> (the one its bundle was built '
-                                        'for), and it prints the firebreak unlock to run by hand. Nothing was written.'
+                                        'adb at all: run `uv run firebreak unlock --device cannoli` in a firebreak '
+                                        'checkout first (it needs no adb), or pass --serial <serial>. Nothing was written.'
                                         if not units else 'several are: ' + ', '.join(u[0] for u in units)))
         a.serial = units[0][0]
     a.unit = os.path.abspath(a.unit or os.path.join(os.path.dirname(repo_root()), 'cannoli-' + a.serial))
     bundle = a.bundle or os.path.join(a.unit, 'bundle')
+    if a.bundle:
+        check_bundle(a.bundle, a.serial)
     ota_parts = a.ota_parts or os.path.join(a.unit, 'stock-8349-parts')
     adb = Adb(a.serial, a.adb)
     step('device %s' % a.serial)
@@ -892,22 +901,15 @@ def main():
                      'ring; rooted: blue), and run this again.' % a.serial)
         # A factory unit on the 2022 launch firmware may not list at all, not even unauthorized: only its
         # preloader (0e8d:2000) shows for a moment at power-on (D#610). firebreak's unlock needs no adb.
-        # The unlock is printed only with a bundle firebreak takes; otherwise what is wrong with it.
-        try:
-            check_bundle(bundle, a.serial)
-            backup = os.path.join(a.backups, a.serial, 'firebreak-%s' % time.strftime('%Y%m%d-%H%M%S'))
-            unlock = firebreak_cmd(a.firebreak, 'unlock', '--device', 'cannoli', '--bundle', bundle, '--serial',
-                                   a.serial, '--backup', backup)
-            run = 'run firebreak\'s unlock yourself, which needs no adb:\n   %s\n' % ' '.join(
-                '"%s"' % c if ' ' in c else c for c in unlock)
-        except Fail as e:
-            run = ("run firebreak's unlock yourself, which needs no adb, once it has a bundle it takes (%s)\n" % e)
-        fail('adb does not see %s (state %r). With D+, D- and GND soldered to USB and the 15 V adapter in, a rooted '
-             'unit shows on adb, and most stock ones do. A factory unit on the 2022 launch firmware may not show at '
-             'all, only its preloader (0e8d:2000) for a moment at power-on. For one of those, %sOn launch firmware it '
-             'puts TWRP in slot B and stops at "Unsupported firmware prerequisite"; then run this again with the unit '
-             'in TWRP (power on holding Volume-Up). Otherwise, nothing on USB at all means the solder joints, or the '
-             'preloader fallback (Volume-Up and action held for about 30 s). Nothing was written.'
+        unlock = firebreak_cmd(a.firebreak, 'unlock', '--device', 'cannoli')
+        run = ("run firebreak's unlock yourself, which needs no adb:\n   ANDROID_SERIAL=%s %s\n"
+               % (a.serial, ' '.join('"%s"' % c if ' ' in c else c for c in unlock)))
+        fail('adb does not see %s (state %r). With D+, D- and GND soldered to USB (plugged into a port on the '
+             'computer rather than a hub) and the 15 V adapter in, a rooted unit shows on adb, and most stock ones '
+             'do. A factory unit on the 2022 launch firmware may not show at all, only its preloader (0e8d:2000) for '
+             'a moment at power-on. For one of those, %sOnce firebreak finishes rooting Fire OS 8349 in slot A, run '
+             'this installer again. Otherwise, nothing on USB at all means the solder joints, a USB hub in between, '
+             'or the preloader fallback (Volume-Up and action held for about 30 s). Nothing was written.'
              % (a.serial, adb_state, run))
     twrp = adb_state == 'recovery'
     stage = '/tmp/techo5' if twrp else '/data/local/tmp/techo5'
@@ -923,8 +925,8 @@ def main():
         port = adb.sh('[ -e /data/local/hassmic ] && echo yes') == 'yes'
         state = classify(adb_state, props, uid, port)
     if state == 'rooted-keyed':
-        fail('%s runs the rooted port, but adb is not root: its bundle is from before keyless adb. Rebuild the bundle '
-             '(cannoli-os-builder, no --adb-key) and run `firebreak unlock --device cannoli` again.' % a.serial)
+        fail('%s runs an older rooted port whose adb is not keyless: run `uv run firebreak unlock --device cannoli` '
+             'to put keyless root adb in slot A, then run this again.' % a.serial)
     note({'stock': 'stock Fire OS, not rooted (setup mode)', 'rooted': 'rooted Fire OS in slot A (firebreak)',
           'twrp': 'TWRP in slot B'}[state])
 
@@ -953,16 +955,12 @@ def main():
              'on, see its cannoli guide (%s). Keep the unit off Wi-Fi so it takes no further update.' % (a.serial, TARGET_NAME, TARGET_NAME, FIREBREAK_GUIDE))
     if verdict == 'unknown':
         fail('the Fire OS build of %s cannot be read (%s); nothing was written' % (a.serial, props))
-    if state == 'stock' or verdict == 'upgrade':
-        # firebreak needs the bundle for the unlock: a wrong or old one is said now, before any question.
-        check_bundle(bundle, a.serial)
     if verdict == 'upgrade':
         check_ota(a.ota)
-        check_ota_parts(ota_parts)
         print()
-        lines = ['%s needs Fire OS %s first. firebreak cannoli-upgrade writes 8349\'s TEE, SCP, MCUPM, boot, U-Boot'
+        lines = ['%s needs Fire OS %s first. `firebreak unlock --device cannoli` upgrades its volumes and four'
                  % (a.serial, TARGET_NAME),
-                 'and system, then the four brhgptlk BL2 copies follow from TWRP.',
+                 'brhgptlk BL2 copies to 8349 from the pinned OTA before rooting slot A.',
                  'This is ONE-WAY: the first 8349 TEE boot burns the anti-rollback eFuse, and the 2022 firmware',
                  'can never come back (an Amazon OTA to 8349 does the same).']
         if a.dry_run:
@@ -974,45 +972,12 @@ def main():
     # ---------------------------------------------------------------------------------------- 3
     if state == 'stock' or verdict == 'upgrade':
         step('unlock with firebreak')
-        check_bundle(bundle, a.serial)
-        backup = os.path.join(a.backups, a.serial, 'firebreak-%s' % time.strftime('%Y%m%d-%H%M%S'))
-        unlock = ['unlock', '--device', 'cannoli', '--bundle', bundle, '--serial', a.serial, '--backup', backup]
-        upgrade = ['cannoli-upgrade', '--device', 'cannoli', '--bundle', bundle, '--serial', a.serial, '--ota-parts', ota_parts]
-        if verdict == 'upgrade' and state == 'stock':
-            # The unlock puts TWRP in slot B, then refuses the launch firmware's volumes: expected here.
-            run_firebreak(a, unlock, a.dry_run, expect_fail='Unsupported firmware prerequisite')
-        elif verdict == 'unread':
-            # A launch-firmware unit shows itself only here: the unlock puts TWRP in slot B and then refuses
-            # its volumes. From TWRP the installer reads them and takes the 8349 upgrade, after asking.
-            code, out = run_firebreak(a, unlock, a.dry_run, expect_fail='Unsupported firmware prerequisite')
-            if code != 0:
-                fail('%s still runs launch firmware older than %s: firebreak put TWRP in slot B and stopped. Run the '
-                     'installer again with the unit in TWRP (power on holding Volume-Up); it reads the volumes there and '
-                     'takes the one-way 8349 upgrade, after asking.' % (a.serial, TARGET_NAME))
-        elif state == 'stock':
-            run_firebreak(a, unlock, a.dry_run)
+        unlock = ['unlock', '--device', 'cannoli']
+        run_firebreak(a, unlock, a.dry_run, serial=a.serial)
         if a.dry_run:
-            if verdict == 'upgrade':
-                run_firebreak(a, upgrade, True)
-                run_firebreak(a, unlock, True)
-                note('then the four brhgptlk copies from TWRP')
             print('\nDry run: checks done; the unit is not rooted yet, so its volumes cannot be read for the backup '
                   'and the build. Nothing was written.')
             return
-        if verdict == 'upgrade':
-            to_twrp(adb)
-            unit = Unit(adb, '/tmp/techo5')
-            unit.setup_busybox(busybox)
-            m0 = os.path.join(a.backups, a.serial, 'm0')
-            step('backups before the upgrade, to %s' % m0)
-            back_up(unit, m0, False)
-            run_firebreak(a, upgrade, False)
-            run_firebreak(a, unlock, False)
-            to_twrp(adb)
-            unit = Unit(adb, '/tmp/techo5')
-            unit.setup_busybox(busybox)
-            step('brhgptlk, the 8349 BL2')
-            flash_brhgptlk(unit, os.path.join(ota_parts, 'brhgptlk_0.img'), False)
     if state != 'rooted' or verdict == 'upgrade':
         if a.dry_run:
             print('\nDry run from TWRP: checks done. Boot Fire OS (slot A, no button) and run it again for the '
@@ -1059,24 +1024,30 @@ def main():
         fail('boot_b holds no FIT; nothing was written')
     if is_techo5_fit(boot_b):
         note('boot_b already holds a TECHO5 image')
-        if not os.path.exists(twrp_copy) and os.path.exists(os.path.join(bundle, 'boot_b.img')):
-            with open(os.path.join(bundle, 'boot_b.img'), 'rb') as f:
+        twrp_src = first_file(os.path.join(bundle, 'boot_b.img'),
+                              os.path.join(firebreak_cache(), 'cannoli-made', 'boot_b.img'))
+        if not os.path.exists(twrp_copy) and twrp_src:
+            with open(twrp_src, 'rb') as f:
                 write_bytes(twrp_copy, f.read())
     elif not os.path.exists(twrp_copy):
         write_bytes(twrp_copy, boot_b)
     if os.path.exists(twrp_copy):
         note('TWRP, the way back to slot B recovery: %s' % twrp_copy)
     else:
-        note('no copy of TWRP to go back with: keep the bundle (%s)' % os.path.join(bundle, 'boot_b.img'))
+        note('no copy of TWRP to go back with (%s)' % os.path.join(firebreak_cache(), 'cannoli-made', 'boot_b.img'))
     techo5_in_b = is_techo5_fit(boot_b)
+    bl2_image = (first_file(os.path.join(ota_parts, 'brhgptlk_0.img'),
+                            os.path.join(firebreak_cache(), 'cannoli-parts', 'brhgptlk.img'),
+                            os.path.join(firebreak_cache(), 'cannoli-parts', 'brhgptlk_0.img'))
+                 or os.path.join(ota_parts, 'brhgptlk_0.img'))
     if not all(bl2.values()):
         flash_brhgptlk_needed = [n for n, ok in bl2.items() if not ok]
         # Everything the BL2 step needs is checked before the question: 8349's image, and TWRP to write it
         # from (a reinstall over TECHO5 puts the TWRP copy back in boot_b first).
-        check_bl2_image(os.path.join(ota_parts, 'brhgptlk_0.img'))
+        check_bl2_image(bl2_image)
         if techo5_in_b and not os.path.exists(twrp_copy):
-            fail('brhgptlk is written from TWRP, but boot_b holds TECHO5 and there is no copy of TWRP (%s, or the '
-                 "bundle's boot_b.img) to put back first. Nothing was written." % twrp_copy)
+            fail('brhgptlk is written from TWRP, but boot_b holds TECHO5 and there is no copy of TWRP (%s) to put '
+                 'back first. Nothing was written.' % twrp_copy)
         lines = ['brhgptlk still holds the launch BL2 (%s): under Fire OS 8349 the ring stays dark.'
                  % ', '.join(flash_brhgptlk_needed),
                  "The install writes 8349's BL2 to them from TWRP before slot B is written, each read back.",
@@ -1164,7 +1135,7 @@ def main():
         unit = Unit(adb, '/tmp/techo5')
         unit.setup_busybox(busybox)
         step('brhgptlk, the 8349 BL2')
-        flash_brhgptlk(unit, os.path.join(ota_parts, 'brhgptlk_0.img'), False)
+        flash_brhgptlk(unit, bl2_image, False)
         to_fireos(adb)
         unit = Unit(adb, '/data/local/tmp/techo5')
         if not root_shell(adb):
@@ -1528,7 +1499,7 @@ def wait_healthy(a, shown, key_file, with_rootfs):
              'echo echod=$(pidof echod); echo tries=$(cat /store/techo5/tries /data/techo5-store/techo5/tries 2>/dev/null | head -1); '
              "echo ip=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \\([0-9.]*\\).*/\\1/p' | head -1)")
     start, said, kv, verdict = time.time(), '', {}, ''
-    while time.time() < start + 10 * 60:
+    while time.time() < start + 15 * 60:
         out = console.run(query, 8)
         if out:
             kv = dict(re.findall(r'^(\w+)=(.*)$', out, re.M))

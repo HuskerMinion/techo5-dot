@@ -372,20 +372,20 @@ class Simulated(unittest.TestCase):
         self.assertIn('off Wi-Fi', out)
         self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
 
-    def test_stock_unit_is_unlocked_by_firebreak(self):
-        self.bundle()
+    def test_stock_unit_is_unlocked_by_firebreak_without_bundle(self):
         code, out = self.run_installer('stock')
         self.assertEqual(code, 0, out)
         self.assertIn('stock Fire OS', out)
-        self.assertRegex(out, r'firebreak: uv run --project \S+ firebreak unlock --device cannoli --bundle')
+        self.assertRegex(out, r'firebreak: ANDROID_SERIAL=' + SERIAL + r' uv run --project \S+ firebreak unlock --device cannoli\b')
+        self.assertNotIn('--bundle', out)
         self.assertIn('Nothing was written', out)
 
     def test_older_build_names_the_efuse(self):
-        self.bundle()
         code, out = self.run_installer('stock', build='NS6575/8344')
-        self.assertEqual(code, 1, out)  # no unpacked 8349 OTA in the made-up unit
-        self.assertIn('stock-8349-parts', out)
+        self.assertEqual(code, 0, out)
+        self.assertIn('ONE-WAY', out)
         self.assertIn('Fire OS 6.5.7.5 (8344)', out)
+        self.assertRegex(out, r'firebreak unlock --device cannoli\b')
 
     def test_rooted_unit_without_8349_volumes_is_refused(self):
         # The made-up unit's tee1 is not 8349's, whatever its props say.
@@ -394,16 +394,15 @@ class Simulated(unittest.TestCase):
         self.assertIn("protected volumes are not 8349", out)
         self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
 
-    def test_bundle_from_before_keyless_adb_is_refused_up_front(self):
+    def test_explicit_bundle_from_before_keyless_adb_is_refused_up_front(self):
         self.bundle(adb=None)
-        code, out = self.run_installer('stock')
+        code, out = self.run_installer('stock', '--bundle', os.path.join(self.d, 'unit', 'bundle'))
         self.assertEqual(code, 1, out)
         self.assertIn('Rebuild the bundle with cannoli-os-builder (no --adb-key', out)
         self.assertNotIn('firebreak: ', out)  # said before firebreak is ever started
 
     def test_gift_on_a_stock_unit_with_no_saved_network(self):
         # A factory-reset unit: stock Fire OS in setup mode, no network saved, nothing named.
-        self.bundle()
         code, out = self.run_installer('stock', '--for-someone-else', name=None)
         self.assertEqual(code, 0, out)
         self.assertIn('firebreak unlock --device cannoli', out)
@@ -419,33 +418,23 @@ class Simulated(unittest.TestCase):
 
     def test_unauthorized_stock_unit_goes_to_the_unlock(self):
         # A factory-reset unit: stock adb is secure and nothing can accept this computer's key.
-        self.bundle()
         for state in ('unauthorized', 'offline'):
             code, out = self.run_installer(state)
             self.assertEqual(code, 0, (state, out))
             self.assertIn('adb lists it as %s' % state, out)
             self.assertIn('cannot be read over adb', out)
-            self.assertRegex(out, r'firebreak: uv run --project \S+ firebreak unlock --device cannoli')
+            self.assertRegex(out, r'firebreak: ANDROID_SERIAL=' + SERIAL + r' uv run --project \S+ firebreak unlock --device cannoli\b')
             self.assertNotIn('adb does not see', out)
             self.assertIn('Nothing was written', out)
 
     def test_unit_not_on_adb_gets_the_unlock_to_run_by_hand(self):
         # D#610: a factory unit on the launch firmware need not show on adb at all.
-        self.bundle()
         code, out = self.run_installer('none')
         self.assertEqual(code, 1, out)
         self.assertIn('adb does not see', out)
-        self.assertRegex(out, r'uv run --project \S+ firebreak unlock --device cannoli --bundle \S+ --serial ' + SERIAL)
+        self.assertRegex(out, r'ANDROID_SERIAL=' + SERIAL + r' uv run --project \S+ firebreak unlock --device cannoli\b')
         self.assertIn('Nothing was written', out)
         self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
-
-    def test_unit_not_on_adb_without_a_bundle_says_what_the_unlock_needs(self):
-        code, out = self.run_installer('none')
-        self.assertEqual(code, 1, out)
-        self.assertIn('adb does not see', out)
-        self.assertIn('no firebreak bundle', out)
-        self.assertIn('solder joints', out)
-        self.assertNotIn('firebreak unlock --device', out)
 
     def test_no_serial_and_nothing_on_adb_names_the_factory_unit(self):
         env = dict(self.env, TECHO5_SIM_STATE='none')
@@ -455,13 +444,7 @@ class Simulated(unittest.TestCase):
         out = r.stdout.decode('utf-8', 'replace')
         self.assertEqual(r.returncode, 1, out)
         self.assertIn('no unit is on adb', out)
-        self.assertIn('--serial <serial>', out)
-
-    def test_unauthorized_unit_needs_its_bundle_first(self):
-        code, out = self.run_installer('unauthorized')
-        self.assertEqual(code, 1, out)
-        self.assertIn('no firebreak bundle', out)
-        self.assertNotIn('firebreak: ', out)
+        self.assertIn('firebreak unlock --device cannoli', out)
 
     def test_gift_needs_the_root_filesystem(self):
         code, out = self.run_installer('stock', '--for-someone-else', '--rescue-only', name=None)

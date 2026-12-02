@@ -8,16 +8,17 @@
     python3 tools/cannoli-boot-default.py --serial <serial> fireos           # back to Fire OS by default
     python3 tools/cannoli-boot-default.py --serial <serial> --ssh root@<address> fireos   # the same, from TECHO5
 
-The unit keeps one boot selection, slot A, and slot A's U-Boot (firebreak's root-a, from the unit's
-bundle) reads the CPLD's Volume-Up twice at power-on. As built by cannoli-os-builder it loads boot_b
-(TECHO5) when Volume-Up is held on both reads and goes the stock way (Fire OS) otherwise. `techo5`
-writes the same U-Boot with that decision turned around: boot_b unless Volume-Up is held on both reads.
-A failed CPLD read and U-Boot's own boot request still go the stock way. Nothing else changes: misc's
-slot record stays on A, and the code that boots boot_b is the code Volume-Up runs today.
+The unit keeps one boot selection, slot A, and slot A's U-Boot (firebreak's root-a) reads the CPLD's
+Volume-Up twice at power-on. As installed by firebreak it loads boot_b (TECHO5) when Volume-Up is held
+on both reads and goes the stock way (Fire OS) otherwise. `techo5` writes the same U-Boot with that
+decision turned around: boot_b unless Volume-Up is held on both reads. A failed CPLD read and U-Boot's
+own boot request still go the stock way. Nothing else changes: misc's slot record stays on A, and the
+code that boots boot_b is the code Volume-Up runs today.
 
-The image is made here from the unit's own bundle/uboot_a.img: two branch instructions in the U-Boot
-payload and the payload's hash in the FIT, which the signature does not cover (firebreak's
-CVE-2026-46728 route). Input and output are pinned by sha256, so only firebreak's 8349 root-a goes in.
+The image is made here from firebreak's 8349 root-a uboot_a.img (from firebreak's cache, the unit's
+m0/ backup, or --uboot-a): two branch instructions in the U-Boot payload and the payload's hash in the
+FIT, which the signature does not cover (firebreak's CVE-2026-46728 route). Input and output are pinned
+by sha256, so only firebreak's 8349 root-a goes in.
 
   probe   loads a test U-Boot into RAM through BL2 (firebreak's listener; the USB pads soldered) that
           only reports the decision: fastboot's product reads cannoli-keys-<read1>-<read2>-<U|N>, U for
@@ -47,8 +48,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from techo5lib import (CONSOLE_TECHO5, Adb, confirm, fail, interactive, list_consoles, note, run_main, step,  # noqa: E402
-                       tool, wait_for)
+from techo5lib import (CONSOLE_TECHO5, Adb, confirm, default_dir, fail, interactive, list_consoles, note,  # noqa: E402
+                       run_main, step, tool, wait_for)
 
 # firebreak's root-a uboot_a, as cannoli-os-builder builds it for 8349 (bundle.json's uboot_a; the same
 # for every unit), and the U-Boot payload inside it.
@@ -143,11 +144,48 @@ def make(root, patch, pinned=True):
     return bytes(data)
 
 
-def images(bundle):
+def firebreak_cache():
+    """Where firebreak caches cannoli-made/uboot_a.img (firebreak/cache.py cache_dir)."""
+    if os.name == 'nt':
+        base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
+    else:
+        base = os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
+    return os.path.join(base, 'firebreak')
+
+
+def find_root_a(a, unit):
+    """Path to firebreak's 8349 root-a uboot_a.img: --uboot-a, an explicit or existing bundle/,
+    firebreak's own cannoli-made/ cache, or a matching uboot_a backup in backups/<serial>/m0/."""
+    if a.uboot_a:
+        if not os.path.exists(a.uboot_a):
+            fail('no uboot_a image at %s' % a.uboot_a)
+        return a.uboot_a
+    bundle = a.bundle or os.path.join(unit, 'bundle')
+    if a.bundle or os.path.exists(os.path.join(bundle, 'bundle.json')):
+        check_bundle(bundle, a.serial)
+        return os.path.join(bundle, 'uboot_a.img')
+    for candidate in (os.path.join(bundle, 'uboot_a.img'),
+                      os.path.join(firebreak_cache(), 'cannoli-made', 'uboot_a.img')):
+        if os.path.exists(candidate):
+            return candidate
+    m0 = os.path.join(a.backups, a.serial, 'm0')
+    if os.path.isdir(m0):
+        for name in sorted(os.listdir(m0)):
+            if re.fullmatch(r'u_\d+\.bin', name):
+                p = os.path.join(m0, name)
+                if os.path.getsize(p) == IMAGE_SIZE:
+                    with open(p, 'rb') as f:
+                        if sha256(f.read()) == ROOT_A_SHA256:
+                            return p
+    fail("no firebreak 8349 root-a uboot_a.img found (looked in %s and %s). Run `uv run firebreak unlock "
+         "--device cannoli` or `install-cannoli.py` on this computer first, or pass --uboot-a <path>."
+         % (os.path.join(firebreak_cache(), 'cannoli-made', 'uboot_a.img'), m0))
+
+
+def images_from(path):
     """{name: bytes} for root-a (Fire OS by default), techo5 and probe, each checked against its pin."""
-    path = os.path.join(bundle, 'uboot_a.img')
     if not os.path.exists(path):
-        fail('no %s: the unit\'s firebreak bundle has it (--bundle)' % path)
+        fail('no %s' % path)
     with open(path, 'rb') as f:
         root = f.read()
     out = {'fireos': root, 'techo5': make(root, TECHO5_PATCH), 'probe': make(root, PROBE_PATCH),
@@ -157,6 +195,10 @@ def images(bundle):
         if sha256(out[name]) != pin:
             fail('the %s image came out as %s, not %s' % (name, sha256(out[name]), pin))
     return out
+
+
+def images(bundle):
+    return images_from(os.path.join(bundle, 'uboot_a.img'))
 
 
 def check_bundle(bundle, serial):
@@ -425,14 +467,14 @@ def put(unit, node, image, what, stage, writer, previous=None):
     rc = detached(unit, '%s %s %s' % (writer, node, stage), done)
     if rc is None:
         fail('no word from the unit for 3 minutes while it wrote %s. Do not power it off or reboot it: once it '
-             "answers again, run this again. If uboot_a then reads as neither image, write the bundle's "
+             "answers again, run this again. If uboot_a then reads as neither image, write firebreak's root-a "
              'uboot_a.img back by hand first (%s %s <it>).' % (what, writer, node))
     log = checked(unit, 'cat %s.log 2>/dev/null; rm -f %s %s %s.log' % (done, stage, done, done), "the write's output")
     back = volume_sha1(unit, node)
     if rc == 0 and back == sha1(image):
         return
     if previous is None:
-        fail('uboot_a differs from %s after writing it (sha1 %s). Do not reboot: write the bundle\'s '
+        fail('uboot_a differs from %s after writing it (sha1 %s). Do not reboot: write firebreak\'s root-a '
              'uboot_a.img back by hand now (%s %s <it>).' % (what, back, writer, node))
     note('the readback differs (rc=%d, sha1 %s, %s): putting the previous uboot_a back'
          % (rc, back, log or 'no output'))
@@ -474,7 +516,9 @@ def main():
     p.add_argument('action', choices=('probe', 'probe-only', 'techo5', 'techo5-only', 'fireos'))
     p.add_argument('--serial', required=True)
     p.add_argument('--unit', help='the unit\'s folder (default ../cannoli-<serial>)')
-    p.add_argument('--bundle', help='firebreak\'s bundle (default <unit>/bundle)')
+    p.add_argument('--uboot-a', help="firebreak's 8349 root-a uboot_a.img (default: firebreak's cache or backups/<serial>/m0/)")
+    p.add_argument('--bundle', help='legacy cannoli-os-builder bundle folder, if used')
+    p.add_argument('--backups', default=default_dir('TECHO5_BACKUPS', 'backups'))
     p.add_argument('--firebreak', default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                                        '..', 'firebreak'), help='firebreak checkout, for probe')
     p.add_argument('--adb', default='adb')
@@ -492,9 +536,7 @@ def main():
     a = p.parse_args()
     unit = a.unit or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '..',
                                   'cannoli-' + a.serial)
-    bundle = a.bundle or os.path.join(unit, 'bundle')
-    check_bundle(bundle, a.serial)
-    imgs = images(bundle)
+    imgs = images_from(find_root_a(a, unit))
     if a.out:
         with open(a.out, 'wb') as f:
             f.write(imgs[a.action])

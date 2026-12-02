@@ -56,8 +56,8 @@ which init-cannoli puts on its insmod line:
 
 ## Boot selection
 
-- Slot A is Fire OS, rooted by firebreak's cannoli route with OTA service autostart off
-  (cannoli-os-builder). Slot B is TECHO5 Linux.
+- Slot A is Fire OS, rooted by firebreak's cannoli route (`uv run firebreak unlock --device cannoli`),
+  with OTA updates turned off. Slot B is TECHO5 Linux.
 - As firebreak installs it, slot B is chosen only by Volume-Up held at power-on, so every reboot from
   Linux lands in Fire OS: `reboot`, a restart from Home Assistant and an update's restart all start
   slot A. Power on holding Volume-Up to come back to Linux.
@@ -92,12 +92,11 @@ and every image that holds Amazon's kernel or drivers is built on your computer 
 
 | Piece | Where it comes from | What it's used for |
 |---|---|---|
-| [firebreak](https://github.com/Gamer92000/firebreak) | Gamer92000 | The unlock, the 8349 upgrade (`cannoli-upgrade`) and `restore` of slot A |
-| [cannoli-os-builder](https://github.com/Gamer92000/cannoli-os-builder) | Gamer92000 | firebreak's per-unit bundle: rooted Fire OS for slot A, the loaders, the patched U-Boot with the Volume-Up hook. Needs a bundle with `"adb": "keyless"` |
-| [twrp_device_amazon_cannoli](https://github.com/Gamer92000/twrp_device_amazon_cannoli) | Gamer92000 | The headless TWRP that firebreak puts in slot B, packed for your serial |
+| [firebreak](https://github.com/Gamer92000/firebreak) | Gamer92000 | `unlock --device cannoli` (roots slot A with keyless adb, puts headless TWRP in slot B, and upgrades older launch firmware + `brhgptlk` to 8349 after asking) and `stock --device cannoli` |
+| [twrp_device_amazon_cannoli](https://github.com/Gamer92000/twrp_device_amazon_cannoli) | Gamer92000 | Publishes the pinned TWRP ramdisk, `adbd`, `ubivol` and SELinux policy tool that firebreak downloads |
 | [TECHO5](https://github.com/HuskerMinion/techo5) | HuskerMinion | `echod` (`-tags dot,cannoli`) and `btbridge` |
 | Amazon's GPL kernel source | [amazon.com/echonotices](https://amazon.com/echonotices) | The kernel tree the modules build against: `Echo_Dot_5th_Gen_src-6.5.7.1-20251027` (every CRC matches), with the full `6.5.5.5-20221208` drop for the files the newer one lacks |
-| The 8349 OTA | [FTVDB's record](https://ftvdb.com/echo/firmware/com.amazon.cannoli.android.os/0bf96b3cd8fca30fdd12f61208e44d76-13323246980-fire-os-6-5-7-5-ns6575-8349-2026-10-27/) (`update-kindle-cannoli-NS6575_user_8349_0013323246980.bin`, MD5 `0bf96b3cd8fca30fdd12f61208e44d76`) | The parts for `cannoli-upgrade` and the `brhgptlk` copies, unpacked with `payload_dump.py` |
+| The 8349 OTA | [FTVDB's record](https://ftvdb.com/echo/firmware/com.amazon.cannoli.android.os/0bf96b3cd8fca30fdd12f61208e44d76-13323246980-fire-os-6-5-7-5-ns6575-8349-2026-10-27/) (`update-kindle-cannoli-NS6575_user_8349_0013323246980.bin`, MD5 `0bf96b3cd8fca30fdd12f61208e44d76`) | Downloaded and verified by firebreak during `unlock --device cannoli` (and kept in `~/.cache/firebreak/cannoli-parts/`) |
 | Alpine Linux armv7 | Alpine's mirrors, pinned in `tools/linux/packages-*.txt` | The rescue ramdisk and the root filesystem, BlueZ and bluez-alsa |
 
 `tools/linux/kcrc.py`, which reads the stock kernel's CRCs out of `boot.img`, comes from

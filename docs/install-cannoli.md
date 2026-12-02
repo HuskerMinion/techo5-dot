@@ -219,7 +219,8 @@ The input and every output are pinned by sha256.
   `cannoli-keys-1a-1a-N`. Run it before the first write. Unplug the power afterwards to leave the RAM
   fastboot.
 - **`techo5` / `fireos`** run from rooted Fire OS or TWRP over adb, or from TECHO5 over SSH
-  (`--ssh root@<address>`, `--ssh-key` for the key TECHO5 takes). The tool reads uboot_a's sha1 and
+  (`--ssh root@<address>`, `--ssh-key` for the key TECHO5 takes). Started as the unit is plugged in, it
+  waits up to 3 minutes for Fire OS to come up on adb, which takes about a minute. The tool reads uboot_a's sha1 and
   refuses anything that is neither image. It pushes the new image, checks it on the unit, writes it with
   `ubiupdatevol` (on TECHO5, `ubiblock update`) and reads it back. If the readback differs, it puts the
   previous image back and checks that too, before anything reboots. `--reboot` waits for the new default

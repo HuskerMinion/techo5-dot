@@ -183,7 +183,8 @@ Shairport Sync, nqptp and librespot
 
 Alpine Linux, https://alpinelinux.org
   The release root filesystem is assembled from Alpine 3.24 armv7 packages, unmodified except
-  bluealsa; each package keeps its own license, and its source is published by Alpine.
+  bluealsa; each package keeps its own license (several GPL, among them e2fsprogs and iptables), and
+  its source is published by Alpine.
 
 docs/dumps/*.config are kernel configurations generated from Amazon's GPL 3.18.19 kernel for
 biscuit and radar, as embedded in the published boot images.

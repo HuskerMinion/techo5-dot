@@ -285,6 +285,8 @@ locally administered one once and keep it in `/data/techo5-linux/wlan-mac`, whic
 
 The package lists name exact Alpine versions. Alpine keeps only the newest build of each package, so an
 old version eventually disappears from its mirror; `fetch-inputs.py` then takes the newest and says so.
+`build-dot-rootfs.py` then stops with `does not match packages-rescue.txt`: bring the list's pin up to the
+version that was fetched, as the pin updates on main do, and build again.
 Releases don't depend on this: the rescue packages are published with each release, and the lists are
 brought up to date (and tested) before a release.
 

@@ -22,6 +22,12 @@
  * 4-0010. An entry may list alternatives ('|'); the first that answers a one-byte read is made. If it
  * is not the first, the sound card's links to the first are pointed at it before it is made.
  *
+ * They differ in their amplifier too: the Maxim MAX98396 at 3-0038, or a TI TAS2764 at 3-003e on the
+ * AK5704 boards (G6G22J06247213HQ; Fire OS binds tas2764 there and leaves max98396 disabled). Both share
+ * one reset line, which U-Boot leaves asserted on a recovery boot, so an amplifier would not answer: the
+ * alternatives' reset lines (reset-gpio, maxim,reset-gpio) are driven high (out of reset, as Fire OS
+ * leaves them) while they are asked, and left high for the chosen driver, which resets the chip itself.
+ *
  * The ring's chip differs between boards at the same address: an ISSI IS31FL3246 on the first unit, a
  * TI LP5036 on others (#780), and the tree has an AW21036 too. Either driver binds to either chip,
  * neither reads an ID, and the wrong one leaves the ring dark, so ring= picks it: "auto" (the default)
@@ -29,9 +35,11 @@
  * Nothing is written to a chip before its driver has it.
  */
 #include <linux/delay.h>
+#include <linux/gpio.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_gpio.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
@@ -44,7 +52,7 @@
 #define MAX_ALTS 4
 
 static char *nodes[MAX_NODES] = {
-	"/soc/i2c@11007000/max98396@38",
+	"/soc/i2c@11007000/max98396@38|/soc/i2c@11007000/tas2764@3e",
 	"/soc/i2c@11008000/tlv320adc5140@4c|/soc/i2c@11008000/ak5704@10",
 };
 static int nnodes = 2;
@@ -67,7 +75,50 @@ static const struct {
 } codec_dais[] = {
 	{ "ti,tlv320adc5140", "tlv320adc5140-codec-a", "tlv320adc5140_1" },
 	{ "akm,ak5704", "ak5704-aif-a", "ak5704-codec-a" },
+	{ "maxim,max98396", "max98396-aif1-a", "max98396_1-dac" },
+	{ "ti,tas2764", "tas2764 ASI1", "tas2764_1-dac" },
 };
+
+/* The reset lines a part's driver takes; driven high (out of reset) while it is asked. */
+static const char *const reset_props[] = { "reset-gpio", "maxim,reset-gpio" };
+
+#define MAX_RESETS (MAX_ALTS * ARRAY_SIZE(reset_props))
+
+/* Takes alts' reset lines out of reset; *n gets how many were requested here, to free after. */
+static void resets_release(struct device_node **alts, int nalts, int *gpios, int *n)
+{
+	int i, j, k;
+
+	*n = 0;
+	for (i = 0; i < nalts; i++) {
+		for (j = 0; j < ARRAY_SIZE(reset_props); j++) {
+			int g = of_get_named_gpio(alts[i], reset_props[j], 0);
+			bool dup = false;
+
+			if (!gpio_is_valid(g))
+				continue;
+			for (k = 0; k < *n; k++)
+				dup |= gpios[k] == g;
+			if (dup || *n >= MAX_RESETS)
+				continue;
+			if (gpio_request_one(g, GPIOF_OUT_INIT_HIGH, "cannoli-hwfixup")) {
+				pr_info("cannoli_hwfixup: %pOF: reset gpio %d busy, left as it is\n", alts[i], g);
+				continue;
+			}
+			pr_info("cannoli_hwfixup: %pOF: reset gpio %d high\n", alts[i], g);
+			gpios[(*n)++] = g;
+		}
+	}
+	if (*n)
+		usleep_range(5000, 6000);
+}
+
+/* Frees the lines; their value stays (high), for the driver that takes them next. */
+static void resets_free(int *gpios, int n)
+{
+	while (n--)
+		gpio_free(gpios[n]);
+}
 
 static struct i2c_adapter *bus_of(struct device_node *np)
 {
@@ -157,6 +208,29 @@ static void set_string(struct device_node *np, const char *name, const char *val
 	prop->length = strlen(v) + 1;
 }
 
+/*
+ * Points the thermal zones whose one sensor is was at now (amp_temp names max98396; U-Boot points it at
+ * tas2764 on the boards that have one). tas2764's probe fails without a zone that names it ("failed to
+ * register the thermal sensor -19"), and the lookup reads the tree when the sensor registers, so the
+ * zone, registered at boot with no sensor bound, takes the amplifier then.
+ */
+static void relink_thermal(struct device_node *was, struct device_node *now)
+{
+	struct device_node *zones = of_find_node_by_path("/thermal-zones"), *zone;
+	struct property *prop;
+
+	if (!zones)
+		return;
+	for_each_child_of_node(zones, zone) {
+		prop = of_find_property(zone, "thermal-sensors", NULL);
+		if (!prop || prop->length != sizeof(__be32) || be32_to_cpup(prop->value) != was->phandle)
+			continue;
+		*(__be32 *)prop->value = cpu_to_be32(now->phandle);
+		pr_info("cannoli_hwfixup: thermal zone %pOFn now senses %pOF\n", zone, now);
+	}
+	of_node_put(zones);
+}
+
 /* Points the card's links from was to now, in place, under the card's lock. */
 static void relink(struct device_node *was, struct device_node *now)
 {
@@ -176,6 +250,7 @@ static void relink(struct device_node *was, struct device_node *now)
 		pr_warn("cannoli_hwfixup: %pOF: no DAI or phandle known; the card is left as it is\n", now);
 		return;
 	}
+	relink_thermal(was, now);
 	card = of_find_node_by_path("/sound");
 	if (!card)
 		return;
@@ -219,6 +294,7 @@ static struct device_node *choose(char *entry, struct device_node **first)
 	struct platform_device *holder;
 	struct regulator *reg;
 	char *s = entry, *path;
+	int gpios[MAX_RESETS], ngpios;
 	int n = 0, i;
 
 	*first = NULL;
@@ -239,10 +315,12 @@ static struct device_node *choose(char *entry, struct device_node **first)
 	if (n == 0)
 		return NULL;
 	reg = supply_on(alts[0], &holder);
+	resets_release(alts, n, gpios, &ngpios);
 	for (i = 0; i < n && !pick; i++) {
 		if (answers(alts[i]))
 			pick = alts[i];
 	}
+	resets_free(gpios, ngpios);
 	supply_off(reg, holder);
 	if (pick) {
 		pr_info("cannoli_hwfixup: %pOF answers\n", pick);

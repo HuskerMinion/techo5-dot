@@ -98,7 +98,7 @@ lock_store() {
 	[ ! -L /store ] && $BB chmod go-w /store 2>/dev/null
 	[ ! -L $S ] && $BB chmod 700 $S 2>/dev/null
 	for p in /store $S $S/slots $S/slots/a $S/slots/b $S/firmware $S/firmware/* \
-		$S/modules $S/modules/* $S/audio-algorithms $S/audio-algorithms/* \
+		$S/modules $S/modules/* $S/audio-algorithms $S/audio-algorithms/* $S/VolumeCurves.xml* \
 		$S/.techo5-store $S/active $S/tries $S/slots/*.state; do
 		[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod go-w "$p" 2>/dev/null
 	done
@@ -229,30 +229,49 @@ ubivol() {
 	return 1
 }
 adopt_audio() {
-	[ -e $AA/AFE.cfg ] && return 0
+	need_aa=
+	need_vc=
+	[ -e $AA/AFE.cfg ] || need_aa=1
+	[ -e $S/VolumeCurves.xml ] || [ -e $S/VolumeCurves.xml.missing ] || need_vc=1
+	[ -n "$need_aa" ] || [ -n "$need_vc" ] || return 0
 	[ -e $S/.techo5-store ] || return 0
-	vol=$(ubivol system_a) || { say "no system_a volume: the speaker plays untuned"; return 0; }
+	[ -e $S/slot-volumes ] && return 0
+	vol=$(ubivol system_a) || { [ -n "$need_aa" ] && say "no system_a volume: the speaker plays untuned"; return 0; }
 	[ -e /dev/$vol ] || $BB mdev -s
-	/usr/local/bin/ubiblock create /dev/$vol || { say "no block device for system_a: the speaker plays untuned"; return 0; }
+	/usr/local/bin/ubiblock create /dev/$vol || { [ -n "$need_aa" ] && say "no block device for system_a: the speaker plays untuned"; return 0; }
 	blk=/dev/ubiblock${vol#ubi}
 	i=0
 	while [ $i -lt 5 ] && [ ! -b $blk ]; do $BB mdev -s; $BB sleep 1; i=$((i + 1)); done
-	$BB mkdir -p /run/techo5/system_a $AA.new
+	$BB mkdir -p /run/techo5/system_a
+	[ -n "$need_aa" ] && $BB mkdir -p $AA.new
 	if $BB mount -t squashfs -o ro $blk /run/techo5/system_a 2>/run/techo5/system_a.err; then
-		$BB cp /run/techo5/system_a/system/vendor/etc/audio-algorithms/* $AA.new/ 2>/dev/null
+		[ -n "$need_aa" ] && $BB cp /run/techo5/system_a/system/vendor/etc/audio-algorithms/* $AA.new/ 2>/dev/null
+		if [ -n "$need_vc" ]; then
+			if $BB cp /run/techo5/system_a/system/etc/VolumeCurves.xml $S/VolumeCurves.xml.new 2>/dev/null; then
+				$BB mv -f $S/VolumeCurves.xml.new $S/VolumeCurves.xml
+				$BB sync
+				say "volume curves adopted from system_a"
+			else
+				$BB rm -f $S/VolumeCurves.xml.new
+				: > $S/VolumeCurves.xml.missing
+				$BB sync
+			fi
+		fi
 		$BB umount /run/techo5/system_a
 	else
 		say "system_a will not mount: $($BB cat /run/techo5/system_a.err)"
 	fi
 	/usr/local/bin/ubiblock remove /dev/$vol
-	if [ -e $AA.new/AFE.cfg ]; then
-		$BB rm -rf $AA
-		$BB mv $AA.new $AA
-		$BB sync
-		say "audio coefficients adopted from system_a: $($BB ls $AA | $BB wc -l) files"
-	else
-		$BB rm -rf $AA.new
-		say "no audio coefficients on system_a: the speaker plays untuned"
+	if [ -n "$need_aa" ]; then
+		if [ -e $AA.new/AFE.cfg ]; then
+			$BB rm -rf $AA
+			$BB mv $AA.new $AA
+			$BB sync
+			say "audio coefficients adopted from system_a: $($BB ls $AA | $BB wc -l) files"
+		else
+			$BB rm -rf $AA.new
+			say "no audio coefficients on system_a: the speaker plays untuned"
+		fi
 	fi
 }
 adopt_audio

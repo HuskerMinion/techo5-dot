@@ -38,6 +38,10 @@ _t5_is_mounted() {
 		if [ "$_t5_src" = "$1" ] || [ "$_t5_src" = "$_t5_real" ]; then
 			return 0
 		fi
+		# A source mounted through a link (by-name/userdata) is the same device under another name.
+		case "$_t5_src" in /dev/*)
+			[ "$(readlink -f "$_t5_src" 2>/dev/null)" = "$_t5_real" ] && return 0 ;;
+		esac
 	done < "$_t5_mf"
 	return 1
 }

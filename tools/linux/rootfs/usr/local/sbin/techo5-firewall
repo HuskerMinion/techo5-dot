@@ -12,6 +12,8 @@
 #      reached 7000 in the last ten minutes) while its receiver runs. DLNA's SSDP
 #      searches (1900/udp, IPv4), so a music app looking for a player finds the Dot when it asks,
 #      rather than only after the Dot's next announcement.
+#      A plain (unencrypted) SIP line's calls come in through a rule the daemon puts first in INPUT for
+#      its server, to the line's port, while the line is open (TECHO5's feature/phone door.go).
 # Out: everything, as before.
 #
 # The kernel has iptables but not nftables, so the legacy tools are the ones that work.

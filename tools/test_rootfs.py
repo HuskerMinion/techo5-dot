@@ -207,6 +207,46 @@ class Image(unittest.TestCase):
             self.assertLess(boot.index('t5_fsck_dev "$DATA"'), boot.index('$DATA /data'))
             self.assertIn('fsck-next-boot', boot)
 
+    def test_userdata_fsck_skips_mounted_device(self):
+        import subprocess
+        import tempfile
+        fsck_sh = os.path.join(HERE, 'linux', 'rootfs', 'lib', 'techo5-fsck.sh')
+        with tempfile.TemporaryDirectory() as d:
+            dev = os.path.join(d, 'mmcblk0p16')
+            other = os.path.join(d, 'mmcblk0p1')
+            for p in (dev, other):
+                with open(p, 'wb') as f:
+                    f.write(b'\0' * 4096)
+            mounts = os.path.join(d, 'mounts')
+            # Prefix neighbor (mmcblk0p1) must not match mmcblk0p16; exact match must skip before writing.
+            with open(mounts, 'w', encoding='utf-8') as f:
+                f.write(f'{other} /boot ext4 ro,relatime 0 0\n')
+                f.write(f'{dev} / ext4 rw,noatime 0 0\n')
+            bin_dir = os.path.join(d, 'bin')
+            os.makedirs(bin_dir)
+            fake_e2fsck = os.path.join(bin_dir, 'e2fsck')
+            with open(fake_e2fsck, 'w', encoding='utf-8') as f:
+                f.write('#!/bin/sh\necho ran >> "$CALLS"\nexit 8\n')
+            os.chmod(fake_e2fsck, 0o755)
+            run_dir = os.path.join(d, 'run')
+            calls = os.path.join(d, 'calls')
+            env = dict(os.environ, PATH=bin_dir + ':' + os.environ.get('PATH', ''),
+                       T5_RUN=run_dir, T5_MOUNTS=mounts, T5_FSCK_ALLOW_FILE='1', CALLS=calls)
+            r = subprocess.run(['sh', '-c', f'. "{fsck_sh}" && t5_fsck_dev "{dev}"'],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertFalse(os.path.exists(calls), 'e2fsck must not run on an already-mounted device')
+            self.assertFalse(os.path.exists(os.path.join(run_dir, 'fsck-capable')))
+            self.assertFalse(os.path.exists(os.path.join(run_dir, 'fsck-status')))
+
+            # Unmounted device (not in mounts; only prefix neighbor mmcblk0p1 is mounted) still runs e2fsck.
+            with open(mounts, 'w', encoding='utf-8') as f:
+                f.write(f'{other} /boot ext4 ro,relatime 0 0\n')
+            r2 = subprocess.run(['sh', '-c', f'. "{fsck_sh}" && t5_fsck_dev "{dev}" || true'],
+                                env=env, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0)
+            self.assertTrue(os.path.exists(calls), 'prefix neighbor in /proc/mounts must not block fsck')
+
 
 if __name__ == '__main__':
     unittest.main()

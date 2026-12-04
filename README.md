@@ -38,8 +38,8 @@
 TECHO5 Dot replaces Fire OS on the Amazon Echo Dot 2nd generation (2016, codename `biscuit`), the Echo
 2nd generation (2017, codename `radar`), the Echo Dot 3rd generation (2018, codename `donut`) and the
 Echo Dot 5th generation (2022, codename `cannoli`) with a small Alpine Linux image and one daemon. The
-Echo Input (2018, codename `cupcake`) runs on the Echo Dot 3rd gen's image, and a port to the Echo Dot
-4th generation (2020, codename `brownie`) is under way. Each becomes a Home Assistant
+Echo Input (2018, codename `cupcake`) runs on the Echo Dot 3rd gen's image, and the Echo Dot 4th generation
+(2020, codename `brownie`) is the newest port, working on its first unit. Each becomes a Home Assistant
 voice satellite: it hears the wake word on the device, talks to Home Assistant over its encrypted native
 API, and sends nothing to Amazon. It still uses the internet for what you'd expect: checking this repo for
 signed updates and setting its clock.
@@ -68,9 +68,9 @@ Echo Show 5. Both run the same daemon source, built per device.
 > **Status: in daily use.** Everything marked ✅ below was verified on a bench Echo Dot 2nd gen
 > that came from Fire OS 6574.1, and the installer and updates on two more. Expect rough edges, and
 > keep your backups. The Echo 2nd gen (one unit), the Echo Dot 3rd gen (two units), the Echo Input (one
-> unit) and the Echo Dot 5th gen (several units across board revisions) are supported too; see
-> [Echo 2nd gen](#echo-2nd-gen), [Echo Dot 3rd gen](#echo-dot-3rd-gen), [Echo Input](#echo-input) and
-> [Echo Dot 5th gen](#echo-dot-5th-gen).
+> unit), the Echo Dot 5th gen (several units across board revisions) and the Echo Dot 4th gen (one unit)
+> are supported too; see [Echo 2nd gen](#echo-2nd-gen), [Echo Dot 3rd gen](#echo-dot-3rd-gen),
+> [Echo Input](#echo-input), [Echo Dot 4th gen](#echo-dot-4th-gen) and [Echo Dot 5th gen](#echo-dot-5th-gen).
 
 ## What happened to the Dot
 
@@ -418,14 +418,29 @@ stops if they aren't. The console shows up as "Echo Input Linux" (`1d6b:0104`).
 The Echo Dot 4th gen (2020, model B7W64E, `brownie`), the round one, is the newest port. It has the Echo 4th
 gen's SoC, a MediaTek MT8512, but SPI NAND under UBI instead of eMMC, with two boot slots, a 32-bit userspace, an
 MT7663 for Wi-Fi and Bluetooth, a TAS5805M amplifier, a TLV320ADC5140 microphone converter and an LP5036
-LED ring. The first unit is rooted in slot B through an adaptation of firebreak's Laser (Echo 4th gen)
-route, with stock Fire OS kept in slot A; how, and what differs from Laser, is in
-[the rooting write-up](https://github.com/Gamer92000/echo-dot-assist/discussions/305). TECHO5 now runs
-on that unit, with Wi-Fi and sound working. There is no image or installer for it yet, so nothing here
-installs on one.
+LED ring. Fire OS stays in slot A, untouched, as the way back; TECHO5 Linux goes in slot B and starts on
+every power-on. The installer unlocks the unit itself through firebreak's Laser (Echo 4th gen) route,
+adapted for brownie, so it needs no rooting first; how the board was opened up and mapped, and what
+differs from Laser, is in
+[the rooting write-up](https://github.com/Gamer92000/echo-dot-assist/discussions/305).
 
-> **In progress.** Not ready to install yet. If you open one up to follow the write-up, tape over the
-> 12 V pad (TM91) next to the USB pads before soldering: 12 V on the USB lines killed the first board.
+```
+python3 tools/install-brownie.py --rootfs build/techo5-brownie-rootfs.tar.gz --dry-run
+python3 tools/install-brownie.py --rootfs build/techo5-brownie-rootfs.tar.gz
+```
+
+[docs/install-brownie.md](docs/install-brownie.md) has what you need first (USB wires on the board's
+pads, once per unit), every step, and `--select-a`, which sends the unit back to Fire OS.
+
+- **Works:** the wake word and Assist, the speaker (TAS5805M), the four microphones, the LED ring, the
+  buttons, the light sensor and Wi-Fi.
+- **Not yet:** Bluetooth, speaker tuning, the microphone array's direction, the 3.5 mm output, signed
+  releases and updates from Home Assistant (a new root filesystem goes in over the network by hand for
+  now), and TECHO5 in slot A as well (a later installer update, as "TECHO5 only" is on the Dot 5th gen).
+
+> **Working on one unit**, on Fire OS NS6575/8349. Before soldering, tape over the 12 V pad (TM91) next
+> to the USB pads: 12 V on the USB lines killed the first board. Please open an issue with what worked
+> and what didn't.
 
 ### Echo Dot 5th gen
 

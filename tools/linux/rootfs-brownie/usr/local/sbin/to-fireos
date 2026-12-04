@@ -1,0 +1,7 @@
+#!/bin/busybox.static sh
+# Back to Fire OS on the Echo Dot 4th gen: its U-Boot boots whichever slot misc selects, and misc selects
+# slot B (this one) until something else writes it. Fire OS (slot A) comes back by writing misc_a.img
+# through the preloader's USB window from a computer (tools/install-brownie.py --select-a). So
+# this only reboots, into slot B again.
+echo "rebooting into slot B; for Fire OS, power off and run tools/install-brownie.py --select-a on the computer"
+exec /bin/busybox.static reboot

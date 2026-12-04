@@ -98,9 +98,9 @@ def main():
     j = os.path.join
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--daemon', required=True, help='echod built with -tags dot (-tags dot,donut for the Dot 3)')
-    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli'), default='dot',
+    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie'), default='dot',
                     help='dot: the Echo Dot 2nd gen (biscuit, radar); donut: the Echo Dot 3rd gen and the Echo Input; '
-                         'cannoli: the Echo Dot 5th gen')
+                         'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen')
     ap.add_argument('--wpa-supplicant', default=j(REPO, 'build', 'wpa_supplicant', 'wpa_supplicant'),
                     help="with --board donut or cannoli: build-wpa-supplicant.sh's")
     ap.add_argument('--bt-modules', default=j(REPO, 'build', 'bt-modules'),
@@ -126,7 +126,12 @@ def main():
     a = ap.parse_args()
 
     donut = a.board == 'donut'
-    cannoli = a.board == 'cannoli'
+    # The Echo Dot 4th gen (brownie) is built as the Echo Dot 5th gen is, with its own overlay
+    # (rootfs-brownie), echod built with -tags dot,cannoli,brownie, no system_a adoption (so no
+    # ubiblock), and Bluetooth only once a stack built for its 4.9 kernel is given (--bt-modules
+    # with a load-order); without one the image has no Bluetooth.
+    brownie = a.board == 'brownie'
+    cannoli = a.board == 'cannoli' or brownie
     if a.btbridge is None:
         a.btbridge = j(REPO, 'bin', 'btbridge')
         if not os.path.exists(a.btbridge) and os.path.exists(j(REPO, 'build', 'btbridge', 'btbridge')):
@@ -134,20 +139,24 @@ def main():
     busybox = j(a.inputs, 'busybox.static')
     if cannoli:
         if a.bt_modules == j(REPO, 'build', 'bt-modules'):
-            a.bt_modules = j(REPO, 'build', 'cannoli-bt-modules')
+            a.bt_modules = j(REPO, 'build', 'brownie-bt-modules' if brownie else 'cannoli-bt-modules')
         order_file = j(a.bt_modules, 'load-order')
-        if not os.path.exists(order_file):
+        if brownie and not os.path.exists(order_file):
+            print('no %s: the image has no Bluetooth stack (none is built for the 4.9 kernel yet)' % order_file)
+            order, modules = [], []
+        elif not os.path.exists(order_file):
             sys.exit('missing %s (tools/linux/build-cannoli-bt-modules.sh)' % order_file)
-        with open(order_file) as f:
-            order = [l.strip() for l in f if l.strip()]
-        modules = [j(a.bt_modules, m + '.ko') for m in order] + [order_file]
+        else:
+            with open(order_file) as f:
+                order = [l.strip() for l in f if l.strip()]
+            modules = [j(a.bt_modules, m + '.ko') for m in order] + [order_file]
     else:
         modules = [j(a.bt_modules, m + '.ko') for m in ('cmac', 'bluetooth', 'hci_vhci')]
     bluealsa = [] if cannoli and not os.path.exists(a.bluealsa) else [a.bluealsa]
     if not bluealsa:
         print("no %s: Alpine's bluez-alsa 4.3.1 goes in (build-bluealsa.sh has the AAC fix)" % a.bluealsa)
     needs = [a.daemon, a.btbridge, busybox] + bluealsa + ([a.wpa_supplicant] + modules if donut or cannoli else [a.wmtup])
-    if cannoli:
+    if cannoli and not brownie:
         needs.append(a.ubiblock)
     for f in needs:
         if not os.path.exists(f):
@@ -194,7 +203,8 @@ def main():
             '--overlay', overlay,
             # avahi announces only what the AirPlay and Spotify Connect receivers register, not SSH.
             '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
-            '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'cannoli': 'techo5-cannoli'}.get(a.board, 'techo5-dot'),
+            '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'cannoli': 'techo5-cannoli',
+                                          'brownie': 'techo5-brownie'}.get(a.board, 'techo5-dot'),
                                          a.release, commit), '-o', a.out]
     for b in bluealsa:
         cmd += ['--add', b + '=/usr/bin/bluealsa']
@@ -204,7 +214,7 @@ def main():
             cmd += ['--data', '%s=/usr/lib/techo5/modules/%s' % (m, os.path.basename(m))]
     else:
         cmd += ['--add', a.wmtup + '=/usr/local/bin/wmtup']
-    if cannoli:
+    if cannoli and not brownie:
         cmd += ['--add', a.ubiblock + '=/usr/local/bin/ubiblock']
     # Each program built from others' sources carries its licenses (tools/linux/licenses) in /usr/share/licenses.
     def licenses(name):

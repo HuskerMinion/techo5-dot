@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="images/biscuit.png" alt="BISCUIT" width="110">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="110">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="110">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="110">&nbsp;&nbsp;<img src="images/cannoli.png" alt="CANNOLI" width="110">
+  <img src="images/biscuit.png" alt="BISCUIT" width="110">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="110">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="110">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="110">&nbsp;&nbsp;<img src="images/brownie.png" alt="BROWNIE" width="110">&nbsp;&nbsp;<img src="images/cannoli.png" alt="CANNOLI" width="110">
 </p>
 
 <h1 align="center">TECHO5 Dot</h1>
@@ -27,6 +27,7 @@
   <a href="#echo-2nd-gen">Echo 2nd gen</a> ·
   <a href="#echo-dot-3rd-gen">Echo Dot 3rd gen</a> ·
   <a href="#echo-input">Echo Input</a> ·
+  <a href="#echo-dot-4th-gen">Echo Dot 4th gen</a> ·
   <a href="#echo-dot-5th-gen">Echo Dot 5th gen</a> ·
   <a href="#credits">Credits</a> ·
   <a href="https://github.com/HuskerMinion/techo5">TECHO5 for the Echo Show 5</a>
@@ -37,7 +38,8 @@
 TECHO5 Dot replaces Fire OS on the Amazon Echo Dot 2nd generation (2016, codename `biscuit`), the Echo
 2nd generation (2017, codename `radar`), the Echo Dot 3rd generation (2018, codename `donut`) and the
 Echo Dot 5th generation (2022, codename `cannoli`) with a small Alpine Linux image and one daemon. The
-Echo Input (2018, codename `cupcake`) runs on the Echo Dot 3rd gen's image. Each becomes a Home Assistant
+Echo Input (2018, codename `cupcake`) runs on the Echo Dot 3rd gen's image, and a port to the Echo Dot
+4th generation (2020, codename `brownie`) is under way. Each becomes a Home Assistant
 voice satellite: it hears the wake word on the device, talks to Home Assistant over its encrypted native
 API, and sends nothing to Amazon. It still uses the internet for what you'd expect: checking this repo for
 signed updates and setting its clock.
@@ -409,6 +411,22 @@ unit's own kernel and puts the root filesystem on userdata. Before it writes any
 `misc`, `swdl`, the system slots and userdata are where the Dot 3's boot scripts look for them, and
 stops if they aren't. The console shows up as "Echo Input Linux" (`1d6b:0104`).
 
+### Echo Dot 4th gen
+
+<img src="images/brownie.png" alt="BROWNIE" width="90" align="right">
+
+The Echo Dot 4th gen (2020, model B7W64E, `brownie`), the round one, is the newest port. It has the Echo 4th
+gen's SoC, a MediaTek MT8512, but SPI NAND under UBI instead of eMMC, with two boot slots, a 32-bit userspace, an
+MT7663 for Wi-Fi and Bluetooth, a TAS5805M amplifier, a TLV320ADC5140 microphone converter and an LP5036
+LED ring. The first unit is rooted in slot B through an adaptation of firebreak's Laser (Echo 4th gen)
+route, with stock Fire OS kept in slot A; how, and what differs from Laser, is in
+[the rooting write-up](https://github.com/Gamer92000/echo-dot-assist/discussions/305). TECHO5 now runs
+on that unit, with Wi-Fi and sound working. There is no image or installer for it yet, so nothing here
+installs on one.
+
+> **In progress.** Not ready to install yet. If you open one up to follow the write-up, tape over the
+> 12 V pad (TM91) next to the USB pads before soldering: 12 V on the USB lines killed the first board.
+
 ### Echo Dot 5th gen
 
 <img src="images/cannoli.png" alt="CANNOLI" width="90" align="right">
@@ -489,7 +507,10 @@ See [NOTICE](NOTICE) for the full list.
   [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/). CUPCAKE is a hazelnut cupcake with nougat
   frosting, photo by F_A from Ostwestfalen, Germany,
   [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Hazel_cupcakes_with_nugat_frosting,_January_2013_(8409970387).jpg),
-  [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/). CANNOLI is Sicilian cannoli with pistachio,
+  [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/). BROWNIE is a chocolate brownie, photo by Ɱ,
+  [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Chocolatebrownie.JPG),
+  [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) (the cropped badge is CC BY-SA 3.0
+  too). CANNOLI is Sicilian cannoli with pistachio,
   candied orange and chocolate chips, photo by mat's eye,
   [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Cannoli_siciliani_(7472226896).jpg),
   [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/).

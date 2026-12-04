@@ -364,11 +364,20 @@ def read_pubkey(path):
     return pub
 
 
-def run_ok(console, command, wait, what):
-    """A console command whose effect matters: it must reach its end."""
+def hide(text, *secrets):
+    """text with each secret in it replaced, for anything printed from the console."""
+    for s in secrets:
+        if s:
+            text = text.replace(s, '<hidden>')
+    return text
+
+
+def run_ok(console, command, wait, what, secrets=()):
+    """A console command whose effect matters: it must reach its end. Any secret in it is left out of
+    what a failure prints, should the console have echoed the command back."""
     out = console.run(command + ' && echo TECHO5-OK', wait)
     if not out or 'TECHO5-OK' not in out:
-        fail('%s failed on the Dot (%s)' % (what, (out or 'no answer').strip()[-200:]))
+        fail('%s failed on the Dot (%s)' % (what, hide((out or 'no answer').strip(), *secrets)[-200:]))
     return out
 
 
@@ -424,16 +433,21 @@ def rescue_setup(a, serial, console, pub, name):
     else:
         key = new_api_key()
     write_private(keep, key + '\n')
-    run_ok(console, 'umask 077; mkdir -p %s && printf %%s %s > %s/psk && printf %%s %s > %s/name && sync'
-           % (STATE, shlex.quote(key), STATE, shlex.quote(name), STATE), 15, 'writing the key and name')
+    # umask covers new files only: a key or folder left by an earlier install is made private too.
+    run_ok(console, 'umask 077; mkdir -p %s && chmod 700 %s && printf %%s %s > %s/psk && printf %%s %s > %s/name '
+           '&& chmod 600 %s/psk %s/name && sync'
+           % (STATE, STATE, shlex.quote(key), STATE, shlex.quote(name), STATE, STATE, STATE), 15,
+           'writing the key and name', secrets=(key,))
     note('Home Assistant key kept in %s' % keep)
     q = shlex.quote(pub)
     run_ok(console, 'umask 077; mkdir -p %s/ssh /data/techo5-linux && for f in %s/ssh/authorized_keys '
            '/data/techo5-linux/authorized_keys; do grep -qxF -- %s $f 2>/dev/null || echo %s >> $f || exit 1; done; sync'
            % (STATE, STATE, q, q), 15, 'writing the SSH key')
 
+    wifi_key = None
     if a.wifi:
         conf = dict(l.split('=', 1) for l in ask_wifi(a.wifi).strip().splitlines())
+        wifi_key = conf['psk']
         first = console.run('wifi-set --hex %s %s' % (shlex.quote(conf['ssid']), shlex.quote(conf['psk'])), 90) or ''
         ip = address(first)
     else:
@@ -453,7 +467,8 @@ def rescue_setup(a, serial, console, pub, name):
         ip = address(console.run('killall udhcpc 2>/dev/null; sleep 1; [ -x /run/techo5/udhcpc.sh ] && '
                                  'udhcpc -i wlan0 -s /run/techo5/udhcpc.sh -n -q -t 8 -T 3 >/dev/null 2>&1; ' + ADDRESS, 45))
     if not ip:
-        fail('the Dot did not get an address on Wi-Fi (%s); give --wifi with the network\'s name' % first.strip()[-200:])
+        fail('the Dot did not get an address on Wi-Fi (%s); give --wifi with the network\'s name'
+             % hide(first.strip(), wifi_key)[-200:])
 
     # SSH: the keys just written go in place whether or not dropbear already runs, then its host key
     # comes back over USB, so the push checks it is talking to this Dot.

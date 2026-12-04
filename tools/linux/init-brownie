@@ -67,6 +67,7 @@ DATA_UP=
 if vol=$(ubivol userdata) && $BB mount -t ubifs -o noatime ubi0:userdata /data 2>/tmp/data.err; then
 	DATA_UP=1
 	$BB mkdir -p /data/techo5-linux
+	$BB chmod 700 /data/techo5-linux # its logs hold the boot's details, on Fire OS's userdata as well
 	$BB cat /tmp/first-boot.log >> /data/techo5-linux/first-boot.log 2>/dev/null
 	LOGDIR=/data/techo5-linux
 	say "userdata ($vol) mounted"

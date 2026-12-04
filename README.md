@@ -283,6 +283,26 @@ at power-on gives amonet's fastboot (a rainbow ring). It doesn't support `fastbo
 Afterward TECHO5 sits in the recovery partition where TWRP was: `to-twrp` puts TWRP back (Getting
 started, "Going back to TWRP or Fire OS").
 
+**Coming from Fire OS 5.** A unit that sat unplugged for years can still be on Fire OS 5 (5.4.2.5 was
+seen), and the installer stops and says so: TECHO5 needs Fire OS 6 in both system slots first. From
+amonet's TWRP, with an Echo 2nd gen Fire OS 6 update file (`update-kindle-radar_puffin-…`; one owner
+used 6575.1, NS65751 build 8888, from [FTVDB](https://ftvdb.com/echo/firmware/com.amazon.radar.android.os/)):
+
+```
+adb shell twrp wipe cache
+adb shell twrp wipe data
+adb push update-kindle-radar_puffin-<build>.bin /sdcard/update.zip
+adb shell twrp install /sdcard/update.zip
+adb shell 's=$(bcbtool get_active); case $s in a) bcbtool set_active b;; b) bcbtool set_active a;; esac'
+adb reboot recovery
+adb shell twrp install /sdcard/update.zip
+```
+
+The second install, after switching the active slot, puts it in the other slot as well. This is how two
+units were brought from 5.4.2.5 to Fire OS 6 and then installed
+([techo5-dot#92](https://github.com/HuskerMinion/techo5-dot/issues/92), thanks @PhagoZ). Check the
+amonet-radar XDA thread first if you are unsure about a build.
+
 **Back up.** The installer backs up every boot partition itself and checks each copy by md5. A full
 copy of the eMMC from TWRP is worth having too: the whole disk is about 3.9 GB and took about 30
 minutes over the soldered wires.

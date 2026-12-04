@@ -447,13 +447,22 @@ def main():
         if 'data' not in mounts or 'cache' not in mounts:
             fail('TWRP could not mount userdata and cache on %s (%s)' % (a.serial, mounts))
         fireos = adb.sh("mkdir -p /tmp/t5sys; mount -t ext4 -o ro %s/system%s /tmp/t5sys 2>/dev/null; "
-                        "sed -n 's/^ro.build.version.name=//p' /tmp/t5sys/system/build.prop 2>/dev/null; umount /tmp/t5sys 2>/dev/null" % (bn, slot))
+                        "sed -n 's/^ro.build.version.name=//p' /tmp/t5sys/system/build.prop /tmp/t5sys/build.prop 2>/dev/null | head -n 1; "
+                        "umount /tmp/t5sys 2>/dev/null" % (bn, slot))
         if not fireos:
             # This TWRP (amonet's radar build) already has the slot's system mounted, at /system_root.
             fireos = adb.sh("sed -n 's/^ro.build.version.name=//p' /system_root/system/build.prop 2>/dev/null")
     else:
         stage = '/data/local/tmp/techo5'
         fireos = adb.sh('getprop ro.build.version.name')
+    # Fire OS 6 keeps build.prop under system/ (system-as-root); Fire OS 5 at the top, read above too.
+    if 'Fire OS 5' in fireos:
+        fail("%s has %s in slot %s, and TECHO5 needs Fire OS 6 there first: install a Fire OS 6 update "
+             "from TWRP into both slots, then run this again (README, \"Coming from Fire OS 5\")"
+             % (a.serial, fireos, slot))
+    if not fireos:
+        fail("could not read the Fire OS version in slot %s of %s; nothing was written. Please open an "
+             "issue with this line" % (slot, a.serial))
     if 'Fire OS 6' not in fireos:
         fail("%s has '%s' in slot %s; this installer is for Fire OS 6" % (a.serial, fireos, slot))
     note('%s, %s, slot %s, %s' % (board, fireos, slot, 'in TWRP' if twrp else 'root adb in Fire OS'))

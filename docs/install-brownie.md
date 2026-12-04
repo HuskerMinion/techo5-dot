@@ -13,9 +13,10 @@ How the unit was opened up, rooted and mapped is in the write-up
 board's USB pads and serial console, the patch offsets, and what differs from the Echo 4th gen (`laser`)
 route in [firebreak](https://github.com/Gamer92000/firebreak) that this rides.
 
-The Dot 4 has two boot slots and keeps both:
+The Dot 4 has two boot slots and, by default, keeps both:
 
-- **Slot A** stays Amazon's stock Fire OS. Nothing writes it.
+- **Slot A** stays Amazon's stock Fire OS. Nothing writes it, unless you choose TECHO5 only
+  ([below](#techo5-only-optional)).
 - **Slot B** is TECHO5 Linux, and the unit boots it on every power-on (misc selects slot B). Its boot image
   is Amazon's own signed kernel and device trees with TECHO5's ramdisk; slot B's U-Boot is the stock one
   with two branches changed so it boots that ramdisk. The ramdisk boots the root filesystem from a store
@@ -113,7 +114,40 @@ the unit's DSP firmware), the LED ring (LP5036), the four buttons, the light sen
 Not yet: **Bluetooth** (the stack needs building for the 4.9 kernel), **speaker tuning** (it plays flat;
 Fire OS's EQ and limiters for this board are not read yet), **the microphone array's geometry** (so no wake
 direction and no beam; the four microphones are averaged), the **3.5 mm output**, signed releases and
-updates for this device, and TECHO5 in slot A.
+updates for this device.
+
+## TECHO5 only (optional)
+
+Fire OS in slot A is a fallback some want and some don't. **TECHO5 only** puts TECHO5 in both boot slots
+and gives Fire OS's system volume to TECHO5:
+
+- **Boot slot A gets TECHO5's boot image and loader** (copied on the unit from slot B, read back). The
+  Dot's LK keeps a priority, a try count and a "booted well" mark for each slot in misc, and starts the
+  slot of higher priority. A slot not yet marked good loses a try each time it starts and, with none left,
+  is given up for the other: both seen on the first unit. `techo5-bootslot install` writes a new boot
+  image into the slot not running and puts it first, unmarked, with 3 tries; the slot's `boot.sh` marks it
+  good once the boot is healthy. One that never comes up falls back to the old one by itself.
+- **`system_a` (Fire OS's system, 119 MB) becomes the store's slot b**, beside slot a on userdata. Two
+  root filesystems fit, so an update goes into the one not running and a bad one falls back to the other.
+  Fire OS's speaker coefficients are kept in the store first, for speaker tuning later.
+
+Fire OS cannot start after it. Coming back to it means writing its volumes back from a backup through the
+preloader route, by hand: no tool here does that yet (install-brownie.py writes slot B and misc only), and
+the slot running must be marked good first (`techo5-bootslot status`). **Back up first**, over SSH with
+TECHO5 running (about 300 MB):
+
+```
+mkdir backup && cd backup
+for v in $(ssh root@<address> 'ls /sys/class/ubi | grep _'); do
+    n=$(ssh root@<address> cat /sys/class/ubi/$v/name)
+    [ $n = userdata ] || ssh root@<address> cat /dev/$v > $n.img
+done
+```
+
+Then either install with `--techo5-only` (it runs the step at the end), or on a Dot already running
+TECHO5 run `techo5-only` over SSH or its USB console, then reboot: it asks first, slot b is mounted on
+`system_a` from the next boot, and run again it does only what is left. `techo5-bootslot status` shows the boot slots; `slotctl status` the root filesystem slots. Fire
+OS's own files on userdata are left as they were.
 
 ## Going back
 
@@ -125,4 +159,4 @@ With the power out, start it, then plug the power in: it builds only the access 
 (no system image, `mksquashfs` or `cpio` needed), and writes only misc's block selecting slot A, and
 the next power-on boots stock Fire OS. The store on userdata stays; running the installer again selects
 slot B and TECHO5 comes back. The preloader's window opens before anything on the NAND is read, so this
-works whatever state slot B is in.
+works whatever state slot B is in. After TECHO5 only, `--select-a` starts TECHO5's slot A, not Fire OS.

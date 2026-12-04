@@ -1,7 +1,12 @@
 #!/bin/busybox.static sh
-# Back to Fire OS on the Echo Dot 4th gen: its U-Boot boots whichever slot misc selects, and misc selects
-# slot B (this one) until something else writes it. Fire OS (slot A) comes back by writing misc_a.img
-# through the preloader's USB window from a computer (tools/install-brownie.py --select-a). So
-# this only reboots, into slot B again.
-echo "rebooting into slot B; for Fire OS, power off and run tools/install-brownie.py --select-a on the computer"
+# Back to Fire OS on the Echo Dot 4th gen: its LK boots whichever slot misc puts first, and with TECHO5
+# installed that is slot B (this one) until something else writes it. Fire OS (slot A) comes back by
+# writing misc_a.img through the preloader's USB window from a computer (tools/install-brownie.py
+# --select-a). After techo5-only there is no Fire OS left on the unit: both slots start TECHO5, and Fire
+# OS comes back only by restoring its volumes from a backup. So this only reboots, into TECHO5 again.
+if [ -e /store/techo5/slot-volumes ]; then
+	echo "this Dot is TECHO5 only (techo5-only): Fire OS comes back only from a backup of its volumes; rebooting into TECHO5"
+else
+	echo "rebooting into slot B; for Fire OS, power off and run tools/install-brownie.py --select-a on the computer"
+fi
 exec /bin/busybox.static reboot

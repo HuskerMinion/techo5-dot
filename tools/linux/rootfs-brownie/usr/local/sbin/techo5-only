@@ -1,0 +1,145 @@
+#!/bin/sh
+# techo5-only: TECHO5 in both of this Echo Dot 4th gen's slots, and no Fire OS. Run on the unit, as root, in
+# a TECHO5 slot (not the rescue):
+#
+#   techo5-only            asks first
+#   techo5-only --yes      for tools/install-brownie.py --techo5-only
+#
+# What it does, each step checked before the next:
+#   1. Fire OS's speaker coefficients (system_a's vendor/etc/audio-algorithms) are kept in the store, for
+#      speaker tuning later; they are also in Amazon's 8349 update.
+#   2. The boot image and loader this unit runs (its booted slot's boot and uboot volumes) are copied
+#      into the other slot and read back, so either slot starts TECHO5.
+#   3. misc: the booted slot first, the other behind it. When a new boot image is installed later
+#      (techo5-bootslot install) and does not come up, the LK goes back to the old one by itself.
+#   4. system_a (Fire OS's system, 119 MB) is wiped and becomes the store's slot b, beside slot a on
+#      userdata: room for two root filesystems, so an update goes into the one not running and a bad one
+#      falls back to the other. init-brownie mounts it on every boot from now on (the slot-volumes marker).
+#
+# After it, Fire OS cannot start: back to Fire OS means restoring boot, uboot and system from a backup (or
+# Amazon's update) through the preloader route. Fire OS's files on userdata are left where they are.
+# Run it again and it does only what is not done yet.
+set -e
+
+S=/store/techo5
+WORK=/run/techo5/techo5-only
+die() { echo "techo5-only: $*" >&2; exit 1; }
+say() { echo "techo5-only: $*"; }
+
+vol() {
+	local v
+	for v in /sys/class/ubi/ubi0_*; do
+		[ "$(cat "$v/name" 2>/dev/null)" = "$1" ] && { echo "/dev/${v##*/}"; return 0; }
+	done
+	return 1
+}
+
+[ "$(id -u)" = 0 ] || die "run as root"
+command -v ubiupdatevol > /dev/null || die "no ubiupdatevol (mtd-utils-ubi) in this image"
+[ -x /usr/local/sbin/techo5-bootslot ] || die "no techo5-bootslot in this image"
+[ -e $S/.techo5-store ] || die "no store at $S: run this in a TECHO5 slot, not the rescue"
+[ "$(cat /run/techo5/slot 2>/dev/null)" = a ] ||
+	die "the running root filesystem is not the store's slot a; slot b is about to move onto system_a"
+booted=$(/usr/local/sbin/techo5-bootslot status | sed -n 's/^booted: //p')
+case "$booted" in a) other=b ;; b) other=a ;; *) die "cannot tell which boot slot is running ($booted)" ;; esac
+# The running slot is copied over the other one, its fallback: only once it has booted well, as
+# techo5-bootslot install asks too, or a kernel still on trial could take both slots.
+/usr/local/sbin/techo5-bootslot status | grep -q "^slot $booted: .*, good$" ||
+	die "the running slot $booted is not marked good yet: wait for a healthy boot, then run this again"
+mounted_b() { grep -qF -e " /data/techo5-store/techo5/slots/b " -e " $S/slots/b " /proc/mounts; }
+if ! mounted_b && [ -n "$(ls -A $S/slots/b 2>/dev/null)" ]; then
+	die "the store's slot b on userdata holds a root filesystem; remove it (rm -rf $S/slots/b $S/slots/b.state), then run this again"
+fi
+
+if [ "$1" != --yes ]; then
+	echo "This makes the Dot TECHO5 only: boot slot $other gets TECHO5's boot image, and Fire OS's system"
+	echo "(system_a) is wiped to hold a second TECHO5 root filesystem. Fire OS will not start again unless"
+	echo "put back by hand from a backup; no tool here does that yet. Back up first (docs/install-brownie.md)."
+	printf 'Type yes to go on: '
+	read -r answer
+	[ "$answer" = yes ] || die "nothing changed"
+fi
+mkdir -p -m 0700 $WORK
+
+# 1. Fire OS's speaker coefficients, while system_a still holds Fire OS.
+SA=$(vol system_a) || die "no system_a volume"
+if mounted_b; then
+	say "1. system_a is already the store's slot b"
+elif [ -e $S/fireos-audio-algorithms/AFE.cfg ]; then
+	say "1. Fire OS's speaker coefficients are already in the store"
+elif ! head4=$(od -An -c -N 4 $SA) || [ -z "$head4" ]; then
+	die "system_a could not be read; nothing changed"
+elif [ "$(echo "$head4" | tr -d ' ')" != hsqs ]; then
+	say "1. system_a does not hold Fire OS's system (no SquashFS there); going on"
+else
+	# Fire OS's system is there: its coefficients are kept, or nothing goes on. Its block device may be
+	# there already (made earlier this boot); otherwise it is made here and taken away again.
+	blk=/dev/ubiblock${SA#/dev/ubi}
+	made=
+	if [ ! -b $blk ]; then
+		ubiblock --create $SA || die "no block device for system_a; nothing changed"
+		made=1
+		i=0
+		while [ $i -lt 5 ] && [ ! -b $blk ]; do mdev -s 2>/dev/null; sleep 1; i=$((i + 1)); done
+	fi
+	rm -rf $S/fireos-audio-algorithms.new
+	mkdir -p $WORK/system_a $S/fireos-audio-algorithms.new
+	if ! mount -t squashfs -o ro $blk $WORK/system_a; then
+		[ -z "$made" ] || ubiblock --remove $SA
+		rm -rf $S/fireos-audio-algorithms.new
+		die "Fire OS's system would not mount; nothing changed"
+	fi
+	cp $WORK/system_a/system/vendor/etc/audio-algorithms/* $S/fireos-audio-algorithms.new/ 2>/dev/null || true
+	umount $WORK/system_a
+	[ -z "$made" ] || ubiblock --remove $SA
+	[ -e $S/fireos-audio-algorithms.new/AFE.cfg ] || {
+		rm -rf $S/fireos-audio-algorithms.new
+		die "no speaker coefficients in Fire OS's system (vendor/etc/audio-algorithms); nothing changed"
+	}
+	rm -rf $S/fireos-audio-algorithms
+	mv $S/fireos-audio-algorithms.new $S/fireos-audio-algorithms
+	sync
+	say "1. Fire OS's speaker coefficients kept in $S/fireos-audio-algorithms ($(ls $S/fireos-audio-algorithms | wc -l) files)"
+fi
+
+# 2. The booted slot's boot image and loader into the other slot.
+for v in boot uboot; do
+	from=$(vol ${v}_$booted) || die "no ${v}_$booted volume"
+	to=$(vol ${v}_$other) || die "no ${v}_$other volume"
+	cat $from > $WORK/$v.img
+	if cmp -s $WORK/$v.img $to; then
+		say "2. ${v}_$other already matches ${v}_$booted"
+	else
+		ubiupdatevol $to $WORK/$v.img
+		sync
+		cmp -s $WORK/$v.img $to || die "${v}_$other did not read back as written; slot $booted is unchanged and still boots"
+		say "2. ${v}_$booted copied to ${v}_$other"
+	fi
+	rm -f $WORK/$v.img
+done
+
+# 3. misc: the booted slot first, the other its fallback.
+# Captured first: inside say's argument a failure would not stop the script before step 4.
+msg=$(/usr/local/sbin/techo5-bootslot select $booted)
+say "3. $msg"
+
+# 4. system_a becomes the store's slot b.
+if ! mounted_b; then
+	ubiblock --remove $SA 2>/dev/null || true
+	ubiupdatevol -t $SA
+	# Formatted by UBIFS as it is first mounted: done here to see that it takes, then left to
+	# init-brownie, which mounts it at the store's own path from the next boot on (a mount made here
+	# would be seen only under /store, not by the store's path on /data).
+	mkdir -p $WORK/slot_b
+	mount -t ubifs -o noatime ubi0:system_a $WORK/slot_b || die "system_a would not mount as UBIFS after the wipe"
+	free=$(df -k $WORK/slot_b | awk 'NR==2 {print int($4 / 1024)}')
+	umount $WORK/slot_b
+	touch $S/slot-volumes
+	sync
+	say "4. system_a wiped and formatted for the store's slot b ($free MB free); it is slot b from the next boot"
+else
+	touch $S/slot-volumes
+	sync
+	say "4. the store's slot b is already on system_a"
+fi
+say "done: TECHO5 in both boot slots, two root filesystem slots from the next boot; Fire OS is gone. Reboot."

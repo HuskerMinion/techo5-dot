@@ -436,7 +436,10 @@ pads, once per unit), every step, and `--select-a`, which sends the unit back to
   buttons, the light sensor and Wi-Fi.
 - **Not yet:** Bluetooth, speaker tuning, the microphone array's direction, the 3.5 mm output, signed
   releases and updates from Home Assistant (a new root filesystem goes in over the network by hand for
-  now), and TECHO5 in slot A as well (a later installer update, as "TECHO5 only" is on the Dot 5th gen).
+  now).
+- **Optional, TECHO5 only:** `--techo5-only` puts TECHO5 in both boot slots instead of keeping Fire OS
+  in slot A, so a bad update falls back to TECHO5. Fire OS does not start again after it
+  ([docs/install-brownie.md](docs/install-brownie.md)).
 
 > **Working on one unit**, on Fire OS NS6575/8349. Before soldering, tape over the 12 V pad (TM91) next
 > to the USB pads: 12 V on the USB lines killed the first board. Please open an issue with what worked

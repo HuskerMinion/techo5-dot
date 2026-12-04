@@ -102,7 +102,7 @@ payload
 # needs misc_a.img written through the preloader window from the computer.
 cat > /sbin/to-fireos <<'EOF'
 #!/bin/busybox.static sh
-echo "rebooting into slot B again; for Fire OS, power off and run tools/install-brownie.py --select-a on the computer (it writes misc_a.img)"
+echo "rebooting into TECHO5 again; for Fire OS (unless the Dot is TECHO5 only), power off and run tools/install-brownie.py --select-a on the computer (it writes misc_a.img)"
 /bin/busybox.static sync
 /bin/busybox.static reboot -f
 EOF
@@ -174,7 +174,7 @@ cat > /sbin/techo5-retry <<EOF
 #!/bin/busybox.static sh
 echo "0 retry" > $S/tries
 /bin/busybox.static sync
-echo "try count cleared; the next boot of slot B tries the slots again (reboot here)"
+echo "try count cleared; the next boot tries the slots again (reboot here)"
 EOF
 $BB chmod 755 /sbin/techo5-retry
 
@@ -193,30 +193,24 @@ adopt() {
 	return 0
 }
 
-# slot_volumes (the Echo Dot 5th gen's; switched off here, see below): the slots on volumes of their own,
-# once the store says so (its slot-volumes marker). A unit
-# whose Fire OS is gone (cannoli-boot-default.py techo5-only) gives TECHO5 Fire OS's system_a and system_b,
-# about 120 MB of UBIFS each, where userdata (192 MiB, Fire OS's files and the store) holds barely one
-# slot, so an update had no room. Each is mounted over slots/<x>: slotctl and the daemon's updater see the
-# same directories. A wiped volume is formatted by UBIFS as it is first mounted. One that will not mount
-# (Fire OS's SquashFS is still there) is left alone and the directory underneath is the slot, so a unit
-# part of the way through the change (docs/install-cannoli.md) still boots.
+# slot_volumes: slot b on a volume of its own, once the store says so (its slot-volumes marker, which
+# techo5-only writes). On the Dot 4 that is system_a, Fire OS's system (about 119 MB of UBIFS once wiped):
+# system_b holds the rescue payload (payload(), above), and slot a stays a directory in the store on
+# userdata (about 180 MB, Fire OS's files beside the store), which holds only one root filesystem. With
+# both, an update goes into the slot not running and a bad one falls back to the other (slotctl). The
+# volume is mounted over slots/b, so slotctl and the daemon's updater see the same directories. A wiped
+# volume is formatted by UBIFS as it is first mounted. One that will not mount (Fire OS's SquashFS still
+# there) is left alone and the directory underneath stands, so a unit part way through still boots.
 slot_volumes() {
-	local x vol
-	# Not on brownie: system_b holds the rescue payload (payload(), above), so it cannot be a UBIFS
-	# slot. The slots stay as directories in the store on userdata.
-	return 0
 	[ -e $S/slot-volumes ] || return 0
-	for x in a b; do
-		vol=$(ubivol system_$x) || { say "slot-volumes: no system_$x volume"; continue; }
-		$BB mkdir -p $S/slots/$x
-		$BB grep -q " $S/slots/$x " /proc/mounts && continue
-		if $BB mount -t ubifs -o noatime ubi0:system_$x $S/slots/$x 2>/tmp/slotvol.err; then
-			say "slot $x on system_$x ($vol)"
-		else
-			say "slot $x: system_$x would not mount ($($BB cat /tmp/slotvol.err 2>/dev/null)); the directory on userdata stands"
-		fi
-	done
+	ubivol system_a > /dev/null || { say "slot-volumes: no system_a volume"; return 0; }
+	$BB mkdir -p $S/slots/b
+	$BB grep -q " $S/slots/b " /proc/mounts && return 0
+	if $BB mount -t ubifs -o noatime ubi0:system_a $S/slots/b 2>/tmp/slotvol.err; then
+		say "slot b on system_a"
+	else
+		say "slot b: system_a would not mount ($($BB cat /tmp/slotvol.err 2>/dev/null)); the directory on userdata stands"
+	fi
 }
 
 boot_slot() {

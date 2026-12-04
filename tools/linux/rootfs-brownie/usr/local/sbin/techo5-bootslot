@@ -1,0 +1,166 @@
+#!/bin/sh
+# techo5-bootslot: the Echo Dot 4th gen's (brownie) two boot slots, from Linux.
+#
+#   techo5-bootslot status                  which slot booted, and each slot's priority, tries and success
+#   techo5-bootslot mark-good               the booted slot is good (boot.sh, once the boot is healthy)
+#   techo5-bootslot install <boot> [<uboot>] a boot image (and loader) into the slot not booted, to be tried
+#   techo5-bootslot select a|b              that slot first from the next boot, the other its fallback
+#
+# misc holds the boot control block at 0x360: magic 00 41 42 42, then one byte a slot, A at 0x365 and B at
+# 0x366: bits 0-3 its priority, 4-6 its tries left, 7 set once it has booted well. The Dot's LK reads it
+# every boot (its "Boot Ctrl" lines on the UART) and starts the slot of higher priority. A slot not yet
+# marked good loses a try each time it is started; with none left its priority goes to 0 and the other
+# slot boots: both seen on the first unit, 2026-12-04. A slot marked good is never counted.
+#
+# So `install` writes the slot not booted and puts it first, not good, with 3 tries; the booted slot stays
+# behind it as the fallback. When the new one comes up healthy, boot.sh's `mark-good` keeps it. If it
+# never does, the LK goes back to the old one by itself on the fourth start.
+#
+# misc and the boot volumes are UBI volumes, written whole with ubiupdatevol (mtd-utils-ubi). Each write is
+# read back before anything relies on it. A power cut inside a write to misc can leave the Dot needing
+# the preloader route (tools/install-brownie.py) to start again, so misc is written only when it changes.
+set -e
+
+MAGIC_AT=864        # 0x360
+A_AT=869            # 0x365
+B_AT=870            # 0x366
+TRIES=3
+
+die() { echo "techo5-bootslot: $*" >&2; exit 1; }
+
+vol() {
+	local v
+	for v in /sys/class/ubi/ubi0_*; do
+		[ "$(cat "$v/name" 2>/dev/null)" = "$1" ] && { echo "/dev/${v##*/}"; return 0; }
+	done
+	return 1
+}
+
+command -v ubiupdatevol > /dev/null || die "no ubiupdatevol (mtd-utils-ubi) in this image"
+MISC=$(vol misc) || die "no misc volume"
+WORK=/run/techo5/bootslot
+mkdir -p -m 0700 $WORK
+# One at a time (boot.sh's mark-good, an install, techo5-only): each reads misc, changes two bytes and
+# writes it back whole. Each run's copies are its own.
+exec 9> $WORK/lock
+flock 9
+COPY=$WORK/misc.$$
+trap 'rm -f $COPY $COPY.new' EXIT
+
+byte() { od -An -tu1 -j "$1" -N 1 "$2" | tr -d ' '; }
+
+SIZE=$(cat /sys/class/ubi/${MISC#/dev/}/data_bytes)
+magic_ok() { [ "$(od -An -tx1 -j $MAGIC_AT -N 4 "$1" | tr -d ' ')" = 00414242 ]; }
+
+read_misc() {
+	cat $MISC > $COPY
+	[ "$(stat -c %s $COPY)" = "$SIZE" ] || die "misc read short"
+	magic_ok $COPY || die "misc has no boot control block (magic at 0x360)"
+	A=$(byte $A_AT $COPY)
+	B=$(byte $B_AT $COPY)
+}
+
+# booted: the slot the LK started. At boot that is the one of higher priority (the LK has already counted
+# this boot, and zeroed a slot it gave up on); it is kept in /run for the rest of the boot, because an
+# install puts the other slot first long before it runs. boot.sh calls `status` early, before anything
+# can write misc. Equal priorities are never written here.
+booted() {
+	local pa=$((A & 15)) pb=$((B & 15)) s
+	[ -s $WORK/booted ] && { cat $WORK/booted; return; }
+	if [ $pa -gt $pb ]; then s=a; elif [ $pb -gt $pa ]; then s=b; else s=tie; fi
+	[ $s = tie ] || echo $s > $WORK/booted
+	echo $s
+}
+
+describe() { echo "priority $(($1 & 15)), $((($1 >> 4) & 7)) tries left, $([ $(($1 & 128)) -ne 0 ] && echo good || echo 'not marked good')"; }
+
+# write_misc <A byte> <B byte>: into a copy, checked (size, magic, the two bytes) before misc is touched,
+# into misc, and read back. Nothing is written when nothing changes.
+write_misc() {
+	[ "$1" = "$A" ] && [ "$2" = "$B" ] && return 0
+	cp $COPY $COPY.new
+	printf "$(printf '\\%03o\\%03o' "$1" "$2")" | dd of=$COPY.new bs=1 seek=$A_AT conv=notrunc 2>/dev/null
+	[ "$(stat -c %s $COPY.new)" = "$SIZE" ] && magic_ok $COPY.new &&
+		[ "$(byte $A_AT $COPY.new)" = "$1" ] && [ "$(byte $B_AT $COPY.new)" = "$2" ] ||
+		die "the new misc did not come out right; misc is unchanged"
+	ubiupdatevol $MISC $COPY.new
+	sync
+	cmp -s $COPY.new $MISC || die "misc did not read back as written"
+	A=$1
+	B=$2
+}
+
+# runnable <slot byte>: a slot not marked good with no tries left would be given up at once; it gets
+# its tries back.
+runnable() { if [ $(($1 & 128)) -eq 0 ] && [ $((($1 >> 4) & 7)) -eq 0 ]; then echo $(($1 | (TRIES << 4))); else echo $1; fi; }
+
+# fit <file>: a FIT (a flattened device tree), as both the boot image and the loader are.
+fit() { [ "$(od -An -tx1 -N 4 "$1" | tr -d ' ')" = d00dfeed ]; }
+
+# put <file> <volume>: written whole, then read back.
+put() {
+	local f="$1" v n d
+	v=$(vol "$2") || die "no $2 volume"
+	n=$(stat -c %s "$f")
+	d=/sys/class/ubi/${v#/dev/}
+	[ "$n" -le $(($(cat $d/reserved_ebs) * $(cat $d/usable_eb_size))) ] || die "$f is larger than $2"
+	ubiupdatevol "$v" "$f"
+	sync
+	[ "$(head -c "$n" "$v" | sha256sum | cut -d' ' -f1)" = "$(sha256sum < "$f" | cut -d' ' -f1)" ] ||
+		die "$2 did not read back as written"
+	echo "$2 written ($n bytes)"
+}
+
+read_misc
+case "$1" in
+status)
+	echo "booted: $(booted)"
+	n=$(booted)
+	if [ "$n" != tie ]; then
+		if [ $(((A & 15) > (B & 15))) = 1 ]; then f=a; else f=b; fi
+		[ $f = "$n" ] || echo "next boot: slot $f (installed, to be tried)"
+	fi
+	echo "slot a: $(describe $A)"
+	echo "slot b: $(describe $B)"
+	;;
+mark-good)
+	s=$(booted)
+	[ "$s" != tie ] || die "both slots have the same priority: not marking either"
+	if [ $s = a ]; then cur=$A; else cur=$B; fi
+	[ $((cur & 128)) -ne 0 ] && { echo "slot $s already marked good"; exit 0; }
+	cur=$(((cur & 15) | (TRIES << 4) | 128))
+	if [ $s = a ]; then write_misc $cur $B; else write_misc $A $cur; fi
+	echo "slot $s marked good"
+	;;
+install)
+	[ -s "$2" ] || die "usage: techo5-bootslot install <boot image> [<uboot image>]"
+	[ -z "$3" ] || [ -s "$3" ] || die "no uboot image at $3"
+	fit "$2" || die "$2 is not a boot image (no FIT header)"
+	[ -z "$3" ] || fit "$3" || die "$3 is not a loader (no FIT header)"
+	s=$(booted)
+	[ "$s" != tie ] || die "both slots have the same priority: cannot tell which one is running"
+	if [ $s = a ]; then t=b cur=$A; else t=a cur=$B; fi
+	[ $((cur & 128)) -ne 0 ] || die "the running slot $s is not marked good yet, so it is no fallback: wait for a healthy boot"
+	[ $(((A & 15) > (B & 15))) = 1 ] && f=a || f=b
+	[ $f = $s ] || die "slot $t already holds an install waiting to be tried: reboot into it first"
+	put "$2" boot_$t
+	[ -z "$3" ] || put "$3" uboot_$t
+	new=$((15 | (TRIES << 4)))
+	cur=$(((cur & ~15 & 255) | 14))
+	if [ $t = a ]; then write_misc $new $cur; else write_misc $cur $new; fi
+	echo "slot $t holds the new boot image and is tried first from the next boot ($TRIES tries); slot $s is its fallback"
+	;;
+select)
+	case "$2" in a | b) ;; *) die "usage: techo5-bootslot select a|b" ;; esac
+	booted > /dev/null
+	a=$(runnable $A)
+	b=$(runnable $B)
+	if [ "$2" = a ]; then write_misc $(((a & ~15 & 255) | 15)) $(((b & ~15 & 255) | 14))
+	else write_misc $(((a & ~15 & 255) | 14)) $(((b & ~15 & 255) | 15)); fi
+	echo "slot $2 first from the next boot"
+	;;
+*)
+	sed -n '2,8s/^# \{0,1\}//p' "$0"
+	exit 2
+	;;
+esac

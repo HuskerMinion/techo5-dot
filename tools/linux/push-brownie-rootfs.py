@@ -8,7 +8,7 @@ The unit runs either the rescue ramdisk (init-brownie) or a slot already; both h
 on userdata. The store is /data/techo5-store/techo5 on userdata, the Dot 3's layout (slotctl): the
 tarball goes into the slot that is not running, on trial, and becomes the next to boot. The try count
 init-brownie keeps there goes back to zero, so a unit that gave up on an older slot tries the new one.
-Then reboot (misc keeps selecting slot B); the ramdisk switches into the slot, or stays in rescue if it is
+Then reboot; the ramdisk switches into the slot, or stays in rescue if it is
 missing or never becomes healthy.
 
 The tarball is unpacked as it arrives: userdata is Fire OS's own, about 180 MB with some 80 free, so
@@ -36,20 +36,32 @@ S=%s
 mkdir -p $S/slots
 chmod 700 /data/techo5-store 2>/dev/null || true
 : > $S/.techo5-store
+# A slot on a volume of its own (techo5-only: slot b on system_a) is a mount point, maybe under another
+# path than this one: its contents go, and the directory too where it can.
+empty_slot() {
+	[ -d "$1" ] || { rm -f "$1"; return 0; }
+	rm -rf "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null || true
+	rmdir "$1" 2>/dev/null || true
+	[ -z "$(ls -A "$1" 2>/dev/null)" ] || { echo "cannot empty $1"; exit 1; }
+}
 booted=$(cat /run/techo5/slot 2>/dev/null || true)
 if [ "$1" = only ]; then
 	[ -z "$booted" ] || { echo "--only is for the rescue: slot $booted is running"; exit 1; }
-	rm -rf $S/slots/a $S/slots/b $S/slots/a.state $S/slots/b.state $S/active
+	empty_slot $S/slots/a; empty_slot $S/slots/b; rm -f $S/slots/a.state $S/slots/b.state $S/active
 fi
 case "$(cat $S/active 2>/dev/null)" in a) t=b ;; b) t=a ;; *) t=a ;; esac
 if [ "$t" = "$booted" ]; then if [ "$t" = a ]; then t=b; else t=a; fi; fi
-rm -rf $S/slots/$t $S/slots/$t.state
+# A TECHO5-only unit's slot b is system_a, mounted from the boot after techo5-only: never userdata.
+if [ "$t" = b ] && [ -e $S/slot-volumes ] && ! grep -q " $S/slots/b " /proc/mounts; then
+	echo "slot b belongs on system_a (techo5-only), which is not mounted yet: reboot the Dot first"; exit 1
+fi
+empty_slot $S/slots/$t; rm -f $S/slots/$t.state
 sync
 mkdir -p $S/slots/$t
-echo "unpacking into slot $t ($(df -h /data | awk 'NR==2 { print $4 }') free on userdata)"
-if ! tar -xzf - -C $S/slots/$t; then rm -rf $S/slots/$t; sync; echo "unpacking failed"; exit 1; fi
+echo "unpacking into slot $t ($(df -h $S/slots/$t | awk 'NR==2 { print $4 }') free there)"
+if ! tar -xzf - -C $S/slots/$t; then empty_slot $S/slots/$t; sync; echo "unpacking failed"; exit 1; fi
 for f in sbin/init bin/busybox.static usr/local/bin/echod etc/techo5/boot.sh etc/inittab; do
-	[ -e $S/slots/$t/$f ] || { rm -rf $S/slots/$t; sync; echo "not a TECHO5 Dot rootfs: $f missing"; exit 1; }
+	[ -e $S/slots/$t/$f ] || { empty_slot $S/slots/$t; sync; echo "not a TECHO5 Dot rootfs: $f missing"; exit 1; }
 done
 echo "trial 2" > $S/slots/$t.state
 echo $t > $S/active
@@ -114,7 +126,7 @@ def main():
     with open(a.rootfs, 'rb') as f:
         if subprocess.run(cmd, stdin=f).returncode != 0:
             sys.exit('installing failed')
-    print('\ninstalled. Reboot: misc selects slot B, so the next boot of the Dot starts this root filesystem.')
+    print('\ninstalled. Reboot, and the Dot starts this root filesystem.')
 
 
 if __name__ == '__main__':

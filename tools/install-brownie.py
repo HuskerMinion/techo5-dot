@@ -27,6 +27,9 @@ What it does, stopping at the first thing not right:
      never leaves this computer), the Home Assistant key and name, an SSH key; then pushes the root
      filesystem (--rootfs, build-dot-rootfs.py --board brownie's) into the store on userdata and reboots
      into it, waiting for a healthy boot
+  5. with --techo5-only, runs techo5-only on the Dot: slot A gets TECHO5's boot image and loader too
+     (copied on the unit, from slot B), and Fire OS's system (system_a) is wiped to become the store's
+     second root filesystem slot. Fire OS is gone after it; back it up first if it may be wanted
 
 --dry-run does 1 and 2 and touches no unit. --select-a writes only misc's slot A block (the way back to
 Fire OS). Linux; Python 3, mksquashfs, cpio and fastboot, run with firebreak's virtual environment (it
@@ -508,6 +511,9 @@ def main():
     ap.add_argument('--identity', help='the private key for the push (default: --ssh-key without .pub)')
     ap.add_argument('--dry-run', action='store_true', help='build everything, touch no unit')
     ap.add_argument('--select-a', action='store_true', help="write misc's slot A block only: back to stock Fire OS")
+    ap.add_argument('--techo5-only', action='store_true',
+                    help='after the install, TECHO5 in both boot slots and Fire OS\'s system as a second root '
+                         'filesystem slot (techo5-only on the unit): Fire OS is gone')
     a = ap.parse_args()
     a.work = os.path.abspath(a.work)
     # Always firebreak's own environment, so another firebreak installed elsewhere is never the one used.
@@ -533,6 +539,8 @@ def main():
         if err:
             fail('--rootfs: ' + err)
     install = not (a.dry_run or a.select_a)
+    if a.techo5_only and not install:
+        fail('--techo5-only goes with an install, not with --dry-run or --select-a')
     pub = name = None
     if install:
         if not a.rootfs:
@@ -591,6 +599,32 @@ def main():
         fail('the root filesystem did not report healthy in 5 minutes. The unit falls back to the rescue on '
              'its own; its USB console and /data/techo5-linux/*.log say why. The key is in %s.' % keep)
     ip = address(console.run(ADDRESS, 10)) or ip
+    if a.techo5_only:
+        step('5. TECHO5 only: both boot slots, Fire OS\'s system as the second root filesystem slot')
+        out = console.run('techo5-only --yes 2>&1; echo TECHO5-ONLY-EXIT=$?', 180) or ''
+        ok = 'TECHO5-ONLY-EXIT=0' in out
+        for line in out.splitlines():
+            if line.strip() and 'TECHO5-ONLY-EXIT' not in line and (not ok or line.startswith('techo5-only')):
+                note(line)
+        if not ok:
+            fail('techo5-only did not finish (see above); TECHO5 still runs, and running techo5-only on '
+                 'the Dot again does what is left')
+        # Slot b is mounted on system_a from the next boot: reboot into that, and see it healthy again.
+        console.run('sync; reboot', 5)
+        note('rebooting so slot b is on system_a')
+        time.sleep(15)
+        deadline = time.monotonic() + 300
+        healthy = False
+        while time.monotonic() < deadline:
+            out = console.run('dmesg | grep -c "healthy; slot committed"; grep -c " /data/techo5-store/techo5/slots/b " /proc/mounts', 10)
+            nums = [int(l) for l in (out or '').split() if l.isdigit()]
+            if len(nums) == 2 and nums[0] > 0:
+                healthy = True
+                break
+            time.sleep(10)
+        if not healthy or nums[1] == 0:
+            fail('after techo5-only the Dot did not come back healthy with slot b on system_a; its USB console '
+                 'and /data/techo5-linux/first-boot.log say why')
     step('done: healthy at %s' % ip)
     print('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'
           '   with the encryption key in %s. It is "%s" there.' % (ip, keep, name))

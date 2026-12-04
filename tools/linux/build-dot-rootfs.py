@@ -62,7 +62,9 @@ PACKAGE_DIRS = (('rescue', 'apks-dot'), ('bt', 'apks-bt-dot'), ('rootfs', 'apks-
 # that open one (packages-hotspot.txt: the Dot 2, the Echo 2nd gen, the Dot 3 and the Input), and hostapd
 # on the Dot 3's and the Input's (packages-donut.txt), whose access point is hostapd's.
 HOTSPOT_DIRS = (('hotspot', 'apks-hotspot-dot'),)
-BOARD_PACKAGE_DIRS = {'dot': HOTSPOT_DIRS, 'donut': HOTSPOT_DIRS + (('donut', 'apks-donut-dot'),)}
+# The Echo Dot 4th gen's (packages-brownie.txt): ubiupdatevol for its boot volumes and misc.
+BOARD_PACKAGE_DIRS = {'dot': HOTSPOT_DIRS, 'donut': HOTSPOT_DIRS + (('donut', 'apks-donut-dot'),),
+                      'brownie': (('brownie', 'apks-brownie-dot'),)}
 
 
 def package_dirs(board):

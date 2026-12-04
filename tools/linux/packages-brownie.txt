@@ -1,0 +1,7 @@
+# Packages only the Echo Dot 4th gen's root filesystem carries (--board brownie), in apks-brownie-dot/.
+# The other boards' images leave them out.
+#
+# mtd-utils-ubi: ubiupdatevol, for techo5-bootslot and techo5-only. The Dot 4 boots from UBI volumes on its
+# SPI NAND (boot_a/b, uboot_a/b, misc), and a UBI volume is written only through the volume-update ioctl,
+# which Alpine's busybox has no applet for. Its tools need only musl. About 0.5 MB installed.
+mtd-utils-ubi-2.2.1-r0.apk

@@ -74,13 +74,16 @@ $BB chmod 700 /run/techo5
 [ -n "$SLOT" ] && echo "$SLOT" > /run/techo5/slot
 
 $BB --install -s 2>/dev/null
-for t in slotctl wifi-set to-fireos techo5-net techo5-wlan-mac; do $BB ln -sfn /usr/local/sbin/$t /usr/sbin/$t; done
+for t in slotctl wifi-set to-fireos techo5-net techo5-wlan-mac techo5-bootslot techo5-only; do $BB ln -sfn /usr/local/sbin/$t /usr/sbin/$t; done
 $BB mdev -s
 echo 0 > /sys/module/printk/parameters/disable_uart 2>/dev/null
 echo 7 4 1 7 > /proc/sys/kernel/printk
 
 say() { echo "techo5-brownie boot: $*"; }
 say "slot $SLOT release $($BB cat /etc/techo5-release 2>/dev/null)"
+# The boot slot the LK started (techo5-bootslot), noted now, before anything can write misc.
+[ -x /usr/local/sbin/techo5-bootslot ] &&
+	say "boot slot: $(/usr/local/sbin/techo5-bootslot status 2>&1 | $BB tr '\n' ';')"
 
 # --- Userdata and the store: moved in by the ramdisk; mounted here only if they were not.
 mounted /data || $BB mount -t ubifs -o noatime ubi0:userdata /data 2>/dev/null
@@ -376,6 +379,11 @@ say "ready at $($BB date)"
 		/usr/local/sbin/slotctl commit > /dev/kmsg 2>&1
 		echo "0 healthy" > $S/tries.tmp && $BB mv -f $S/tries.tmp $S/tries
 		$BB sync
+		# And the boot slot: one the LK is still trying (a new boot image, techo5-bootslot install) is
+		# kept; until then the LK counts each start of it and goes back to the other slot after three.
+		# Before the healthy line, which install-brownie.py waits for before it goes on.
+		[ -x /usr/local/sbin/techo5-bootslot ] &&
+			echo "techo5-brownie boot: $(/usr/local/sbin/techo5-bootslot mark-good 2>&1)" > /dev/kmsg
 		echo "techo5-brownie boot: healthy; slot committed, try count reset" > /dev/kmsg
 	else
 		if ! $BB pidof dropbear > /dev/null && [ -s $KEYS/authorized_keys ]; then

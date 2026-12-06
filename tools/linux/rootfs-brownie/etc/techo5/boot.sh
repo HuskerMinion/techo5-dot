@@ -77,7 +77,9 @@ $BB --install -s 2>/dev/null
 for t in slotctl wifi-set to-fireos techo5-net techo5-wlan-mac techo5-bootslot techo5-only; do $BB ln -sfn /usr/local/sbin/$t /usr/sbin/$t; done
 $BB mdev -s
 echo 0 > /sys/module/printk/parameters/disable_uart 2>/dev/null
-echo 7 4 1 7 > /proc/sys/kernel/printk
+# Warnings and worse reach the serial console; the kernel's own chatter (a tick broadcast line every 5 s,
+# the DSP's heap, all at level 6) stays in dmesg.
+echo 5 4 1 7 > /proc/sys/kernel/printk
 
 say() { echo "techo5-brownie boot: $*"; }
 say "slot $SLOT release $($BB cat /etc/techo5-release 2>/dev/null)"

@@ -85,6 +85,11 @@ and Fire OS's own 2.6 send 0 and join. TECHO5 ships Alpine's 2.11 with that one 
   in or out.
 - **Microphones:** TDM capture, four channels; the echo reference is the DL1 loopback, which follows
   either format.
+- **Speaker tuning:** Fire OS's own chain for the Dot 3 (#73): a user EQ (`UserEQ.cfg`), six 2048-tap
+  FIR filters by volume (`EQ_50.cfg` to `EQ_100.cfg`), then the multiband compressor and limiters
+  (`MBCL.cfg`), with the music volume table from `AFE.cfg` in front. `boot.sh` adopts
+  `/vendor/etc/audio-algorithms` once from Fire OS's system partition into the store, and echod's
+  `lib/asp` runs it as `asp.Donut`. The Echo Input's line out plays untuned.
 
 ## Bluetooth
 

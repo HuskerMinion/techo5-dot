@@ -126,7 +126,8 @@ lock_store() {
 	[ ! -L /store ] && $BB chmod go-w /store 2>/dev/null
 	[ ! -L $S ] && $BB chmod 700 $S 2>/dev/null
 	for p in /store $S $S/slots $S/slots/a $S/slots/b $S/firmware $S/firmware/* \
-		$S/modules $S/modules/* $S/linux.img $S/linux-prev.img $S/twrp.img $S/back-to-linux.sh \
+		$S/modules $S/modules/* $S/audio-algorithms $S/audio-algorithms/* \
+		$S/linux.img $S/linux-prev.img $S/twrp.img $S/back-to-linux.sh \
 		$S/.techo5-store $S/active $S/slots/*.state; do
 		[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod go-w "$p" 2>/dev/null
 	done
@@ -260,6 +261,38 @@ if [ -e $MODS/wlan_mt76x8_sdio.ko ]; then
 	say "wlan0 $([ -e /sys/class/net/wlan0 ] && echo up || echo missing) after ${i}s"
 else
 	say "no Wi-Fi driver: no Wi-Fi"
+fi
+
+# --- The speaker's tuning (echod's lib/asp, asp.Donut): Fire OS's /vendor/etc/audio-algorithms, about
+# 1.5 MB, adopted once into the store from the system partition as the Wi-Fi files are, and read by echod
+# where Fire OS keeps it (techo5-dot#73). Without it the speaker plays untuned. Amazon's, so never in a
+# published rootfs: every unit takes its own. A copy that did not finish is never taken for one.
+AA=$S/audio-algorithms
+if [ -d $S ] && [ ! -e $AA/AFE.cfg ]; then
+	$BB rm -rf $AA.new
+	$BB mkdir -p $AA.new
+	if $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
+		$BB cp /android/system/vendor/etc/audio-algorithms/* $AA.new/ 2>/dev/null
+		$BB umount /android
+	fi
+	if [ -e $AA.new/AFE.cfg ]; then
+		$BB rm -rf $AA
+		$BB mv $AA.new $AA
+		$BB sync
+		say "audio coefficients adopted from system_$SYSNUM: $($BB ls $AA | $BB wc -l) files"
+	else
+		$BB rm -rf $AA.new
+		say "no audio coefficients on system_$SYSNUM: the speaker plays untuned"
+	fi
+	lock_store
+fi
+if [ -e $AA/AFE.cfg ]; then
+	for v in /vendor /system/vendor; do
+		[ -L $v ] && continue
+		$BB mkdir -p $v/etc
+		$BB ln -sfn $AA $v/etc/audio-algorithms
+	done
+	say "audio coefficients at /vendor/etc/audio-algorithms"
 fi
 
 # --- The network: the one set with wifi-set, or the one Fire OS saved (usr/local/sbin/techo5-net).

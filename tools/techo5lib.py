@@ -722,6 +722,13 @@ def wifi_conf(ssid, passphrase):
 
 
 def ask_wifi(ssid):
+    # Windows asks for a hidden passphrase on its own console, which Git Bash's window (mintty) does
+    # not have: the question would go to a console nobody sees and wait for ever. There, stdin is a
+    # pipe rather than a console, so say how to get one instead.
+    if IS_WINDOWS and not sys.stdin.isatty():
+        fail("the Wi-Fi passphrase can't be asked for in this window (Git Bash has no Windows console for "
+             "a hidden prompt).\n   Run the installer in Command Prompt or PowerShell, or put winpty before "
+             "the command, or give the passphrase in a file (see --help).")
     import getpass
     return wifi_conf(ssid, getpass.getpass("   Passphrase for '%s': " % ssid))
 

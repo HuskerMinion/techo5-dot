@@ -38,6 +38,13 @@ everything on your computer from Amazon's public 8349 OTA, which it fetches from
   12 V input, beside the USB pads.** 12 V on the USB lines killed the first board. A short cable with
   soldered leads or spring probes worked; leave the cable's red (+5 V) wire unconnected. The labelled
   photo is in the write-up.
+  - **A first time, step by step** (alekspere's, [#103](https://github.com/HuskerMinion/techo5-dot/issues/103)):
+    pull off the glued rubber foot and undo the four Torx T6 screws. Cut the USB-C end off an ordinary
+    USB-A to USB-C cable and bare about 10 cm of its wires, and slide a piece of heat-shrink tubing over
+    each of the three you will solder. Cover TM91 (top left) with a drop of nail polish before touching
+    anything else, then solder black to TM92 (top right, ground), white to TM49 (middle right, D−) and
+    green to TM48 (bottom right, D+). It only has to be done once.
+    [Their photo of the result](https://github.com/user-attachments/assets/42183f12-cee0-4b51-b292-89a27f09810d).
 - Optional but useful: a **1.8 V** USB-serial adapter on **J6** (base side, left edge, near U19): the end
   pad nearest the LED ring is TX, 921600 8N1; the far end is GND; the middle is not the console.
 - **Linux** with Python 3, `fastboot`, `mksquashfs` (squashfs-tools), `cpio`, `uv` and an SSH key.

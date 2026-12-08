@@ -59,16 +59,22 @@ crumb() {
 # this point, by a power cut, a crash or a reset, still comes back here (#37, #57, #69). Volume-Down at
 # power-on still gives fastboot, and to-android (an empty message) still gives Fire OS; fastboot's own
 # reboot-bootloader comes back here rather than to fastboot, since this loader's fastboot never writes
-# misc. A loader without it would read boot-fastboot as no message and boot Fire OS every time, so it is
-# written only where the running kaeru carries it, and boot-recovery otherwise (tools/linux/init too).
+# misc. Not every kaeru keeps it, and the string boot-fastboot in expdb doesn't tell (#101), so it is
+# written only where the running kaeru is a build seen keeping it (KAERU_KEEPS, its version string);
+# boot-recovery otherwise, an unknown build included, even one that booted here with boot-fastboot in
+# place (tools/linux/init too, which says how a build is added). The Echo Input's kaeru
+# (2.0.0-g1340281) doesn't clear boot-recovery and has no boot-fastboot, so it keeps boot-recovery.
+# The loader's strings end in NUL, and busybox grep stops reading a line at one, so each is made a line.
+EXPDB=/dev/mmcblk0p7
+KAERU_KEEPS="2.0.0-g7673aa2"
 msg=$($BB dd if=$MISC bs=32 count=1 2>/dev/null | $BB tr -cd 'a-z-')
 WANT=boot-recovery
-if [ "$msg" = boot-fastboot ]; then
-	WANT=boot-fastboot
-elif $BB head -c 2097152 /dev/mmcblk0p7 2>/dev/null | $BB grep -q 'kaeru' &&
-	$BB head -c 2097152 /dev/mmcblk0p7 2>/dev/null | $BB grep -q 'boot-fastboot'; then
-	WANT=boot-fastboot
-fi
+for k in $KAERU_KEEPS; do
+	if $BB head -c 2097152 $EXPDB 2>/dev/null | $BB tr '\000' '\n' | $BB grep -qF "$k"; then
+		WANT=boot-fastboot
+		break
+	fi
+done
 if [ "$msg" != "$WANT" ]; then
 	printf '%s' "$WANT" | $BB dd of=$MISC bs=32 count=1 conv=notrunc,sync 2>/dev/null
 	$BB sync

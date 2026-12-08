@@ -21,3 +21,4 @@ jobs:
           python3 -m py_compile tools/*.py
           python3 tools/test_install_dot.py
           python3 tools/test_cannoli_boot_default.py
+          python3 tools/test_init_message.py

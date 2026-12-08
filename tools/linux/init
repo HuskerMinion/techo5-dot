@@ -77,17 +77,28 @@ crumb() {
 # boot-fastboot, which it starts this partition for too and keeps (kaeru since 2026-09). So with
 # boot-fastboot a boot cut short before this point, by a power cut, a crash or a reset, still comes back
 # here (#37, #57, #69); Volume-Down at power-on still gives fastboot, and to-android (an empty message)
-# still gives Fire OS. A loader without it would read boot-fastboot as no message and boot Fire OS every
-# time, so it is written only where the running kaeru in expdb (p7) carries it, and boot-recovery
-# otherwise. The Echo Dot 2nd gen and the Echo 2nd gen (radar) run the same kaeru, and both were tried.
+# still gives Fire OS. Not every kaeru does: one that predates it reads boot-fastboot as no message and
+# boots Fire OS, and some builds out there stop in fastboot for it on every boot (#101), though their
+# expdb carries the string boot-fastboot too. So the string says nothing; the build does. It is written
+# only where the running kaeru in expdb (p7) is a build seen keeping it (KAERU_KEEPS, matched on its
+# version string), and boot-recovery everywhere else, an unknown build included, even one that
+# booted here with boot-fastboot still in place: a loader may leave the message alone on one way in
+# and still stop in fastboot for it on the next power-on. The Echo Dot 2nd gen and the
+# Echo 2nd gen (radar) run the same kaeru (2.0.0-g7673aa2-dirty), and both were tried.
+#
+# To add a build: put boot-fastboot in misc by hand on a unit running it, reboot with no USB host
+# attached, and pull the power once; both must come back here with "message at boot: boot-fastboot".
+# The loader's strings end in NUL, and busybox grep stops reading a line at one, so each is made a line.
+EXPDB=/dev/mmcblk0p7
+KAERU_KEEPS="2.0.0-g7673aa2"
 msg=$($BB dd if=$MISC bs=32 count=1 2>/dev/null | $BB tr -cd 'a-z-')
 WANT=boot-recovery
-if [ "$msg" = boot-fastboot ]; then
-	WANT=boot-fastboot
-elif $BB head -c 2097152 /dev/mmcblk0p7 2>/dev/null | $BB grep -q 'kaeru' &&
-	$BB head -c 2097152 /dev/mmcblk0p7 2>/dev/null | $BB grep -q 'boot-fastboot'; then
-	WANT=boot-fastboot
-fi
+for k in $KAERU_KEEPS; do
+	if $BB head -c 2097152 $EXPDB 2>/dev/null | $BB tr '\000' '\n' | $BB grep -qF "$k"; then
+		WANT=boot-fastboot
+		break
+	fi
+done
 if [ "$msg" != "$WANT" ]; then
 	printf '%s' "$WANT" | $BB dd of=$MISC bs=32 count=1 conv=notrunc,sync 2>/dev/null
 	$BB sync

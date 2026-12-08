@@ -5,8 +5,9 @@ with UBI) from stock Fire OS to TECHO5 Linux in one run. **The unit does not nee
 installer carries out the unlock itself, through the preloader's USB download window on the board's pads
 (below), which opens before anything on the NAND is read, so stock, rooted or half-installed units all
 start the same way. Every unit needs the pads once; after that TECHO5 gives root over SSH and USB, and
-new root filesystems go in over the network. **Tested on one unit so far**, on Fire OS NS6575/8349: its
-first unlock from stock, and reinstalls since, used the same upload and loader. Please open an issue with what worked and what didn't.
+new root filesystems go in over the network. **Tested on two units so far**: ours on Fire OS NS6575/8349 (its
+first unlock from stock, and reinstalls since, used the same upload and loader), and one on NS65751/8888
+(techo5-dot#103). Please open an issue with what worked and what didn't.
 
 How the unit was opened up, rooted and mapped is in the write-up
 [echo-dot-assist discussion #305](https://github.com/Gamer92000/echo-dot-assist/discussions/305): the
@@ -90,6 +91,11 @@ It stops at the first thing not right, and asks for the Dot to be **power-cycled
    Home Assistant key and name, your SSH key and Wi-Fi (the passphrase is asked for and only WPA's key
    leaves your computer), pushes the root filesystem into the store over SSH, reboots into it and waits
    for a healthy boot.
+
+**A Dot that has never been updated** (one kept in its box since 2021, say) may refuse the access
+loader: the installer keeps printing `BL2 response mismatch (expected 00 00, got ff f3)` at every power
+cycle. Set it up once in the Alexa app and update Fire OS ("Alexa, check for software updates"; it took
+under 20 minutes in techo5-dot#103), then run the installer again.
 
 At the end it prints the address and the Home Assistant encryption key (kept in its work folder). In Home
 Assistant: **Settings → Devices & services → Add integration → ESPHome**, host the printed address, port

@@ -124,10 +124,12 @@ microphones (TI TLV320ADC5140, raw at 96 kHz through the HiFi DSP's i2c bus, whi
 the unit's DSP firmware), the LED ring (LP5036), the four buttons, the light sensor (TSL2572) and Wi-Fi
 (MT7663).
 
-Not yet: **Bluetooth** (the stack needs building for the 4.9 kernel), **speaker tuning** (it plays flat;
-Fire OS's EQ and limiters for this board are not read yet), **the microphone array's geometry** (so no wake
-direction and no beam; the four microphones are averaged), the **3.5 mm output**, signed releases and
-updates for this device.
+Since v1.0.93 the microphone array's geometry is measured, so the wake word's direction and the beam
+work as on the other Dots; since v1.0.97 the speaker plays Fire OS's own tuning for this board, with its
+excursion limiter (#913).
+
+Not yet: **Bluetooth** (the stack needs building for the 4.9 kernel), the **3.5 mm output**, signed
+releases and updates for this device.
 
 ## TECHO5 only (optional)
 

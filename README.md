@@ -452,9 +452,10 @@ python3 tools/install-brownie.py --rootfs build/techo5-brownie-rootfs.tar.gz
 [docs/install-brownie.md](docs/install-brownie.md) has what you need first (USB wires on the board's
 pads, once per unit), every step, and `--select-a`, which sends the unit back to Fire OS.
 
-- **Works:** the wake word and Assist, the speaker (TAS5805M), the four microphones, the LED ring, the
-  buttons, the light sensor and Wi-Fi.
-- **Not yet:** Bluetooth, speaker tuning, the microphone array's direction, the 3.5 mm output, signed
+- **Works:** the wake word and Assist, the speaker (TAS5805M) with Fire OS's own tuning, the four
+  microphones with the wake word's direction and the beam, the LED ring, the buttons, the light sensor
+  and Wi-Fi.
+- **Not yet:** Bluetooth, the 3.5 mm output, signed
   releases and updates from Home Assistant (a new root filesystem goes in over the network by hand for
   now).
 - **Optional, TECHO5 only:** `--techo5-only` puts TECHO5 in both boot slots instead of keeping Fire OS

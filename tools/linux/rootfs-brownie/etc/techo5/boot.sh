@@ -1,9 +1,9 @@
 #!/bin/busybox.static sh
 # Bring the Echo Dot 4th gen (brownie) up, once, from a rootfs slot. Run by busybox init as its sysinit.
 # Brownie's copy of rootfs-cannoli's boot.sh: the ramdisk (init-brownie) has already started the HiFi
-# DSP and bound its i2c bus, so the sound card is up; the speaker plays untuned (echod's paths_brownie.go),
-# so nothing is adopted from system_a; Bluetooth needs a stack built for brownie's 4.9 kernel and is
-# skipped until one is in /usr/lib/techo5/modules.
+# DSP and bound its i2c bus, so the sound card is up; the speaker's tuning is Fire OS's own
+# coefficients, linked at /vendor/etc/audio-algorithms for echod (lib/asp); Bluetooth needs a stack
+# built for brownie's 4.9 kernel and is skipped until one is in /usr/lib/techo5/modules.
 #
 # The Dot 3's boot.sh (rootfs-donut) with the Dot 5's board in place of it: storage is raw NAND under
 # UBI, so userdata is the UBIFS volume ubi0:userdata, which the ramdisk (init-brownie) mounted and moved
@@ -108,6 +108,7 @@ lock_store() {
 	[ ! -L $S ] && $BB chmod 700 $S 2>/dev/null
 	for p in /store $S $S/slots $S/slots/a $S/slots/b $S/firmware $S/firmware/* \
 		$S/modules $S/modules/* $S/audio-algorithms $S/audio-algorithms/* \
+		$S/fireos-audio-algorithms $S/fireos-audio-algorithms/* \
 		$S/.techo5-store $S/active $S/tries $S/slots/*.state; do
 		[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod go-w "$p" 2>/dev/null
 	done
@@ -243,7 +244,7 @@ adopt_audio() {
 	[ -e $S/.techo5-store ] || return 0
 	vol=$(ubivol system_a) || { say "no system_a volume: the speaker plays untuned"; return 0; }
 	[ -e /dev/$vol ] || $BB mdev -s
-	/usr/local/bin/ubiblock create /dev/$vol || { say "no block device for system_a: the speaker plays untuned"; return 0; }
+	ubiblock --create /dev/$vol || { say "no block device for system_a: the speaker plays untuned"; return 0; }
 	blk=/dev/ubiblock${vol#ubi}
 	i=0
 	while [ $i -lt 5 ] && [ ! -b $blk ]; do $BB mdev -s; $BB sleep 1; i=$((i + 1)); done
@@ -254,7 +255,7 @@ adopt_audio() {
 	else
 		say "system_a will not mount: $($BB cat /run/techo5/system_a.err)"
 	fi
-	/usr/local/bin/ubiblock remove /dev/$vol
+	ubiblock --remove /dev/$vol
 	if [ -e $AA.new/AFE.cfg ]; then
 		$BB rm -rf $AA
 		$BB mv $AA.new $AA
@@ -265,7 +266,14 @@ adopt_audio() {
 		say "no audio coefficients on system_a: the speaker plays untuned"
 	fi
 }
-# adopt_audio is not run on brownie: no tuning is played yet (echod paths_brownie.go, DriverTuning off).
+# On brownie the coefficients are the ones techo5-only saved from Fire OS's system before it made
+# system_a a TECHO5 slot; a unit that still has Fire OS there adopts them as the Dot 5 does. A system_a
+# mounted as a slot is never given a block device: it holds no Fire OS to read.
+if [ ! -e $AA/AFE.cfg ] && [ -e $S/fireos-audio-algorithms/AFE.cfg ]; then
+	AA=$S/fireos-audio-algorithms
+elif ! $BB grep -q '^ubi0:system_a ' /proc/mounts; then
+	adopt_audio
+fi
 lock_store
 if [ -e $AA/AFE.cfg ]; then
 	for v in /vendor /system/vendor; do

@@ -180,6 +180,7 @@ if [ -d /usr/share/techo5/models ] && [ -d /data/misc/echolocal ]; then
 	n=0
 	for f in /usr/share/techo5/models/*; do
 		[ -e "/data/misc/echolocal/models/${f##*/}" ] && continue
+		wbase=${f##*/}; [ -e "/data/misc/echolocal/models/${wbase%.*}.removed" ] && continue
 		$BB cp "$f" /data/misc/echolocal/models/ && n=$((n + 1))
 	done
 	[ $n -gt 0 ] && say "wake word models: $n files added from the image"

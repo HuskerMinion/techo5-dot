@@ -234,12 +234,14 @@ case "$($BB cat /run/techo5/boot-reason 2>/dev/null)" in watchdog | panic)
 esac
 # The wake word models the image carries, any this unit does not have yet: the installer copied
 # a set once, and a model added to the image since reaches the unit at its next update, so every
-# unit offers the same words. Nothing on the unit is replaced or removed.
+# unit offers the same words. Nothing on the unit is replaced or removed, and a word the owner
+# removed or replaced on the setup page (<id>.removed) stays gone.
 if [ -d /usr/share/techo5/models ] && [ -d /data/misc/echolocal ]; then
 	$BB mkdir -p /data/misc/echolocal/models
 	n=0
 	for f in /usr/share/techo5/models/*; do
 		[ -e "/data/misc/echolocal/models/${f##*/}" ] && continue
+		wbase=${f##*/}; [ -e "/data/misc/echolocal/models/${wbase%.*}.removed" ] && continue
 		$BB cp "$f" /data/misc/echolocal/models/ && n=$((n + 1))
 	done
 	[ $n -gt 0 ] && say "wake word models: $n files added from the image"

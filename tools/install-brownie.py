@@ -298,10 +298,11 @@ class RamLoader:
             # (fetch:super:...). This loader has no super partition and answers
             # "unrecognized command", so fastboot logs a FAILED for the probe
             # and exits non-zero, yet still completes the write. Accept the
-            # flash when it is confirmed and the only failure is that probe (the
-            # loader knows flash/download, so a real failure is never that).
+            # flash when it is confirmed and the only failure is that probe: a
+            # FAILED line that names super and says "unrecognized command".
+            # Any other refused command still stops the install.
             wrote = ("Writing '%s'" % args[1]) in text and 'Finished' in text
-            other_fail = any('FAILED' in line and 'unrecognized command' not in line
+            other_fail = any('FAILED' in line and not ('super' in line and 'unrecognized command' in line)
                              for line in text.splitlines())
             if other_fail or not wrote:
                 fail('fastboot %s: %s' % (' '.join(args), text[-300:]))

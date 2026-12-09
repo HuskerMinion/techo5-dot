@@ -12,7 +12,7 @@ json-c-0.18-r1.apk
 libblkid-2.42.3-r1.apk
 libeconf-0.8.3-r0.apk
 libexpat-2.11.0-r0.apk
-libffi-3.8.2-r0.apk
+libffi-3.8.3-r0.apk
 libfreeaptx-0.2.2-r0.apk
 libgcc-15.2.0-r5.apk
 libintl-1.0-r0.apk

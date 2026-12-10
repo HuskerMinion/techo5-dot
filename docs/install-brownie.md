@@ -7,7 +7,7 @@ installer carries out the unlock itself, through the preloader's USB download wi
 start the same way. Every unit needs the pads once; after that TECHO5 gives root over SSH and USB, and
 new root filesystems go in over the network. **Tested on two units so far**: ours on Fire OS NS6575/8349 (its
 first unlock from stock, and reinstalls since, used the same upload and loader), and one on NS65751/8888
-(techo5-dot#103). Please open an issue with what worked and what didn't.
+(techo5-dot#103), installed from Linux and from an Apple Silicon Mac (techo5-dot#106). Please open an issue with what worked and what didn't.
 
 How the unit was opened up, rooted and mapped is in the write-up
 [echo-dot-assist discussion #305](https://github.com/Gamer92000/echo-dot-assist/discussions/305): the
@@ -48,6 +48,14 @@ everything on your computer from Amazon's public 8349 OTA, which it fetches from
 - Optional but useful: a **1.8 V** USB-serial adapter on **J6** (base side, left edge, near U19): the end
   pad nearest the LED ring is TX, 921600 8N1; the far end is GND; the middle is not the console.
 - **Linux** with Python 3, `fastboot`, `mksquashfs` (squashfs-tools), `cpio`, `uv` and an SSH key.
+  - **On macOS** (Apple Silicon, natively; v9zsp8xwtj-rgb's,
+    [#106](https://github.com/HuskerMinion/techo5-dot/issues/106)): `brew install --cask
+    android-platform-tools` and `brew install libusb`; GNU cpio, since macOS's own rejects
+    `--no-absolute-filenames` (`brew install cpio`, then `export PATH="$(brew --prefix cpio)/bin:$PATH"`);
+    and a case-sensitive `TMPDIR`, for example on a case-sensitive APFS sparse image, since the payload has
+    file names that differ only in case. The `Unrecognised xattr prefix com.apple.provenance` lines from
+    mksquashfs are harmless. The udev rules below are for Linux only. The root filesystem and echod are still built on
+    x86_64 Linux (the musl.cc toolchain is x86_64 only).
 - **[firebreak](https://github.com/Gamer92000/firebreak)** (Gamer92000's, with the laser route), `uv sync`
   run in it. The installer runs under its environment: it uses firebreak's preloader upload, the laser
   route's window listener and misc block, and its SquashFS reader.

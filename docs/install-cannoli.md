@@ -92,8 +92,9 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
      6574.1/8149 and 6574.1/8138 do. On a stock unit adb can't read those volumes, so for an older build
      the installer runs firebreak's unlock first: it checks them itself and roots the unit directly if
      they are 8349's, and asks before upgrading if they are older.
-   - **An older build** (the 2022 launch build, 6.5.6.1/4936, 6.5.7.3/6562 and 7577, 6.5.7.5/8338 and
-     8344) needs the upgrade to 8349 first. From TWRP, where those volumes have been read, the installer
+   - **Any other build older than 8349** needs the upgrade to 8349 first: for example the 2022 launch
+     build, 6.5.6.1/4936, 6.5.7.3/6562 and 7577, 6.5.7.5/8338 and 8344. The list is examples, not every
+     build that works; whether firebreak's loader runs on a given build is a question for firebreak. From TWRP, where those volumes have been read, the installer
      says so, asks you to type `UPGRADE`, and then runs `firebreak unlock --device cannoli`, which
      downloads the pinned 8349 OTA (`update-kindle-cannoli-NS6575_user_8349_0013323246980.bin`), asks
      before upgrading the nine volumes, flashes the four `brhgptlk` BL2 copies, and roots slot A. **This

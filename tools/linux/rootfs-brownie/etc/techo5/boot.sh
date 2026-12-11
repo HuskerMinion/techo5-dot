@@ -245,8 +245,15 @@ adopt_audio() {
 	[ -e $S/.techo5-store ] || return 0
 	vol=$(ubivol system_a) || { say "no system_a volume: the speaker plays untuned"; return 0; }
 	[ -e /dev/$vol ] || $BB mdev -s
-	ubiblock --create /dev/$vol || { say "no block device for system_a: the speaker plays untuned"; return 0; }
 	blk=/dev/ubiblock${vol#ubi}
+	# U-Boot's command line can already have the kernel expose system_a (ubi.block=0,<n>, as it does
+	# system_b for init-brownie's payload), and a second ubiblock --create then fails with EEXIST: use the
+	# kernel's device, and only create (and afterwards remove) one when there is none.
+	made=
+	if [ ! -e /sys/block/${blk#/dev/} ]; then
+		ubiblock --create /dev/$vol || { say "no block device for system_a: the speaker plays untuned"; return 0; }
+		made=1
+	fi
 	i=0
 	while [ $i -lt 5 ] && [ ! -b $blk ]; do $BB mdev -s; $BB sleep 1; i=$((i + 1)); done
 	$BB mkdir -p /run/techo5/system_a $AA.new
@@ -256,7 +263,7 @@ adopt_audio() {
 	else
 		say "system_a will not mount: $($BB cat /run/techo5/system_a.err)"
 	fi
-	ubiblock --remove /dev/$vol
+	[ -n "$made" ] && ubiblock --remove /dev/$vol
 	if [ -e $AA.new/AFE.cfg ]; then
 		$BB rm -rf $AA
 		$BB mv $AA.new $AA

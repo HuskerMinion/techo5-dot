@@ -15,6 +15,8 @@
     techo5-dot-kernel-61-radar.zImage-dtb  the Echo 2nd gen's Linux 6.1 kernel, LibreEcho's with our
                                       config (tools/linux/build-kernel-61.sh; GPL-2.0), taken only when
                                       asked for (install-dot.py / update-boot.py --linux-61)
+    techo5-dot-kernel-61-radar-source.tar.xz  its complete source: LibreEcho-Linux at the pinned commit,
+                                      the fragment and the script (build-kernel-61.sh --source-tarball)
     echod-arm-donut                   the Echo Dot 3rd gen's daemon (-tags dot,donut), which the Echo
                                       Input (cupcake) runs too
     techo5-donut-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board donut), with
@@ -55,6 +57,8 @@ param(
     [string]$KernelSha256 = '',
     [string]$KernelRadarSha256 = '',
     [string]$KernelRadar61Sha256 = '',
+    # Its complete source (tools/linux/build-kernel-61.sh --source-tarball), shipped beside it (GPL-2.0).
+    [string]$KernelRadar61Source = (Join-Path (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'kernel-61') 'techo5-dot-kernel-61-radar-source.tar.xz'),
     # bluez-alsa with its crash fix (tools/linux/build-bluealsa.sh -o build/bluealsa).
     [string]$Bluealsa = $(if ($env:TECHO5_BLUEALSA) { $env:TECHO5_BLUEALSA } else { Join-Path (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'bluealsa') 'bluealsa' }),
     # The Echo Dot 3's wpa_supplicant (tools/linux/build-wpa-supplicant.sh -> build/wpa_supplicant).
@@ -107,6 +111,8 @@ if (-not $SignKey -or -not (Test-Path $SignKey)) { throw "no release signing key
 if (-not (Test-Path $Kernel)) { throw "no Bluetooth kernel at ${Kernel}: build it (tools/linux/build-kernel.sh -o build/kernel) or pass -Kernel" }
 if (-not (Test-Path $KernelRadar)) { throw "no radar Bluetooth kernel at ${KernelRadar}: build it (tools/linux/build-kernel.sh --board radar) or pass -KernelRadar" }
 if (-not (Test-Path $KernelRadar61)) { throw "no radar Linux 6.1 kernel at ${KernelRadar61}: build it (tools/linux/build-kernel-61.sh) or pass -KernelRadar61" }
+# The 6.1 kernel is GPL-2.0 (LibreEcho-Linux): it ships only with its complete source beside it.
+if (-not (Test-Path $KernelRadar61Source)) { throw "no radar Linux 6.1 kernel source at ${KernelRadar61Source}: build-kernel-61.sh --source-tarball writes it, or pass -KernelRadar61Source" }
 # A kernel on the wrong board comes up on the other board's device trees, if at all, and leaves no rescue
 # to reach, so each kernel is proved to be its board's before anything is built: the two must differ,
 # and each must carry its own board's config (CONFIG_ARCH_MTK_PROJECT, read by tools/dotimage.py).
@@ -261,6 +267,7 @@ Write-Host "== Bluetooth kernel, rescue packages and checksums"
 Copy-Item -Force $Kernel (Join-Path $out 'techo5-dot-kernel-bt.zImage-dtb')
 Copy-Item -Force $KernelRadar (Join-Path $out 'techo5-dot-kernel-bt-radar.zImage-dtb')
 Copy-Item -Force $KernelRadar61 (Join-Path $out 'techo5-dot-kernel-61-radar.zImage-dtb')
+Copy-Item -Force $KernelRadar61Source (Join-Path $out 'techo5-dot-kernel-61-radar-source.tar.xz')
 $apks = Get-ChildItem (Join-Path (Join-Path $Inputs 'apks-dot') '*.apk')
 if (-not $apks) { throw "no rescue packages in $(Join-Path $Inputs 'apks-dot')" }
 Push-Location (Join-Path $Inputs 'apks-dot')
@@ -284,7 +291,7 @@ if ($LASTEXITCODE -ne 0) { Pop-Location; throw 'mkmanifest failed' }
 Pop-Location
 Get-Content (Join-Path $out 'manifest.json')
 
-$names = 'echod-arm-dot', "techo5-dot-rootfs-$Version.tar.gz", 'manifest.json', 'manifest.json.sig', 'techo5-dot-kernel-bt.zImage-dtb', 'techo5-dot-kernel-bt-radar.zImage-dtb', 'techo5-dot-kernel-61-radar.zImage-dtb', 'techo5-dot-rescue-apks.tar',
+$names = 'echod-arm-dot', "techo5-dot-rootfs-$Version.tar.gz", 'manifest.json', 'manifest.json.sig', 'techo5-dot-kernel-bt.zImage-dtb', 'techo5-dot-kernel-bt-radar.zImage-dtb', 'techo5-dot-kernel-61-radar.zImage-dtb', 'techo5-dot-kernel-61-radar-source.tar.xz', 'techo5-dot-rescue-apks.tar',
     'echod-arm-donut', "techo5-donut-rootfs-$Version.tar.gz", 'techo5-donut-bt-modules-source.tar.xz',
     'echod-arm-cannoli', "techo5-cannoli-rootfs-$Version.tar.gz", 'techo5-cannoli-bt-modules-source.tar.xz'
 if ($ThirdPartySources) {

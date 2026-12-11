@@ -95,6 +95,7 @@ The Echo 2nd gen's optional Linux 6.1 kernel (LibreEcho's) needs the Arm GNU Too
 
 ```
 bash tools/linux/build-kernel-61.sh       # -> build/kernel-61/techo5-dot-kernel-61-radar.zImage-dtb
+bash tools/linux/build-kernel-61.sh --source-only --source-tarball build/kernel-61/techo5-dot-kernel-61-radar-source.tar.xz  # its source, which release-dot.ps1 ships beside it
 ```
 
 A release carries it too (`release-dot.ps1 -KernelRadar61`).

@@ -107,6 +107,17 @@ Linux kernel, https://git.kernel.org (GPL-2.0)
   Boot images, which wrap that kernel with a unit's own ramdisk, are built per unit and not
   distributed.
 
+  LibreEcho-Linux, https://github.com/aslater3/LibreEcho-Linux (GPL-2.0)
+  Releases since 2026-10-25 also ship the Echo 2nd gen's opt-in Linux 6.1 kernel,
+  techo5-dot-kernel-61-radar.zImage-dtb, built from LibreEcho-Linux (Linux 6.1.178 with its MT8163 /
+  Echo 2nd gen support), by aslater3 and the LibreEcho contributors. It is GPL-2.0, and every
+  release that ships it carries its complete source beside it: techo5-dot-kernel-61-radar-source.tar.xz.
+    - Base: LibreEcho-Linux at commit 56a648f00166012bb1dce18ef9636adb5c8dcafc, unchanged.
+    - Configuration: its mt8163_arm32_defconfig merged with tools/linux/kernel-61-radar.fragment; the
+      device tree libreecho-radar-puffin.dtb is appended in a 64 KiB slot.
+    - The script that does all of it is tools/linux/build-kernel-61.sh (--source-tarball writes the
+      source archive).
+
   Releases from dot-v1.0.31 also ship Bluetooth kernel modules for the Echo Dot 3rd gen
   (bluetooth.ko, hci_vhci.ko and cmac.ko, Linux 4.4.22 for 64-bit ARM, in
   techo5-donut-rootfs-<version>.tar.gz under /usr/lib/techo5/modules). They are GPL-2.0, and each

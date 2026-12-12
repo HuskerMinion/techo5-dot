@@ -5,6 +5,13 @@ stock or rooted Fire OS to TECHO5 Linux in one run. It has installed a handful o
 launch firmware, 6574.1 and 8349.
 Keep its backups, and please open an issue with what worked and what didn't.
 
+> **Known issue: updates (December 2026).** On an Echo Dot 5th gen that keeps Fire OS (the usual
+> install), updates from Home Assistant fail with "the store has no room for the new slot": the device
+> has room for only one copy of TECHO5, and an update installs beside the running one. Nothing is
+> changed when it fails; the device stays on the version it has. A fix that updates in place is on its
+> way ([#113](https://github.com/HuskerMinion/techo5-dot/issues/113)); until it is out, there's nothing
+> you need to do.
+
 [hardware-cannoli.md](hardware-cannoli.md) has the board, why the unit is pinned to Fire OS 8349, and which
 other projects and sources the install depends on. The device's exploration is in TECHO5's discussion
 [#610](https://github.com/HuskerMinion/techo5/discussions/610).

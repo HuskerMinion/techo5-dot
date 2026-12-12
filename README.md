@@ -470,6 +470,13 @@ pads, once per unit), every step, and `--select-a`, which sends the unit back to
 
 <img src="images/cannoli.png" alt="CANNOLI" width="90" align="right">
 
+> **Known issue: updates (December 2026).** On an Echo Dot 5th gen that keeps Fire OS (the usual
+> install), updates from Home Assistant fail with "the store has no room for the new slot": the device
+> has room for only one copy of TECHO5, and an update installs beside the running one. Nothing is
+> changed when it fails; the device stays on the version it has. A fix that updates in place is on its
+> way ([#113](https://github.com/HuskerMinion/techo5-dot/issues/113)); until it is out, there's nothing
+> you need to do.
+
 The Echo Dot 5th gen (2022, model C2N6L4, `cannoli`) is a different machine: a MediaTek MT8519 with NAND
 under UBI, three microphones, and two boot slots. Fire OS stays in slot A, rooted by
 [firebreak](https://github.com/Gamer92000/firebreak)'s cannoli route (`uv run firebreak unlock --device cannoli`,

@@ -23,7 +23,6 @@ S=/store/techo5
 LOCK=/run/techo5/vw-adopt.lock
 MNT=/run/techo5/vw-system
 
-LOCK_HELD=
 MNT_MADE=
 MOUNTED=
 UBI_VOL=
@@ -94,10 +93,6 @@ unmount_system() {
 
 cleanup() {
 	unmount_system
-	if [ -n "$LOCK_HELD" ]; then
-		bb rm -f "$LOCK" 2>/dev/null || true
-		LOCK_HELD=
-	fi
 }
 
 lock_vendor_wake() {
@@ -151,23 +146,13 @@ trap 'cleanup; exit 143' TERM
 # One adoption at a time: an atomic mkdir lock, with stale locks older than 10 minutes cleared.
 bb mkdir -p -m 700 /run/techo5
 bb chmod 700 /run/techo5
-# The lock is a link naming the holder's pid, made in one step; one whose holder is gone is stale. (Not
-# its age: a Dot has no clock until NTP, which can step the time while a copy runs.)
-if bb ln -s "$$" "$LOCK" 2>/dev/null; then
-	LOCK_HELD=1
-else
-	_pid=$(bb readlink "$LOCK" 2>/dev/null)
-	case "$_pid" in
-	'' | *[!0-9]*) _pid= ;;
-	esac
-	if [ -z "$_pid" ] || ! bb kill -0 "$_pid" 2>/dev/null; then
-		bb rm -rf "$LOCK" 2>/dev/null
-		bb ln -s "$$" "$LOCK" 2>/dev/null && LOCK_HELD=1
-	fi
-	if [ -z "$LOCK_HELD" ]; then
-		echo "techo5-vendor-wake-adopt: busy" >&2
-		exit 4
-	fi
+# One copy at a time: an exclusive flock on fd 9, held until this script and the copy it started have
+# ended, and let go by the kernel however they end, so no lock is ever left stale or taken over.
+[ -L "$LOCK" ] && bb rm -f "$LOCK"
+exec 9>"$LOCK" || exit 4
+if ! bb flock -n 9; then
+	echo "techo5-vendor-wake-adopt: busy" >&2
+	exit 4
 fi
 
 # A mount a run that died left behind comes off first, so this run never mounts over it.
@@ -220,9 +205,9 @@ fi
 
 rc=0
 if [ -n "$LOCALES" ]; then
-	bb timeout -s KILL 120 /usr/local/bin/echod tools vendor-wake-adopt --system "$MNT/system" --store "$S" --locales "$LOCALES" || rc=$?
+	bb timeout -s KILL 120 /usr/local/lib/techo5/vendorwake-exec adopt --system "$MNT/system" --store "$S" --locales "$LOCALES" || rc=$?
 else
-	bb timeout -s KILL 120 /usr/local/bin/echod tools vendor-wake-adopt --system "$MNT/system" --store "$S" || rc=$?
+	bb timeout -s KILL 120 /usr/local/lib/techo5/vendorwake-exec adopt --system "$MNT/system" --store "$S" || rc=$?
 fi
 
 unmount_system

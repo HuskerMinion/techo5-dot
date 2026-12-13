@@ -275,7 +275,8 @@ class Image(unittest.TestCase):
                 'libpryon.so',
                 'no Fire OS system on this unit',
                 "no Amazon wake engine in this unit's Fire OS",
-                'timeout -s KILL 120 /usr/local/bin/echod tools vendor-wake-adopt',
+                'timeout -s KILL 120 /usr/local/lib/techo5/vendorwake-exec adopt',
+                'flock -n 9',
                 'chmod go-w',
                 "trap 'cleanup' EXIT",
             ):

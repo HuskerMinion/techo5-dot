@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Build and publish a TECHO5 Dot release: the signed manifest a Dot's updater reads, the Dot daemon,
   and the root filesystem it installs into its spare slot.
@@ -73,6 +73,8 @@ param(
     [string]$CannoliBtModulesSource = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'techo5-cannoli-bt-modules-source.tar.xz'),
     # The build inputs (docs/building.md): $env:TECHO5_INPUTS, else inputs/ in this repository.
     [string]$Inputs = $(if ($env:TECHO5_INPUTS) { $env:TECHO5_INPUTS } else { Join-Path (Join-Path $PSScriptRoot '..') 'inputs' }),
+    # Android NDK for building pryon_stream (TECHO5 tools/vendorwake/build.sh): $env:NDK, $env:ANDROID_NDK_HOME, or ~/Android/Sdk/ndk/28.2.13676358.
+    [string]$Ndk = $(if ($env:NDK) { $env:NDK } elseif ($env:ANDROID_NDK_HOME) { $env:ANDROID_NDK_HOME } else { Join-Path (Join-Path (Join-Path (Join-Path $HOME 'Android') 'Sdk') 'ndk') '28.2.13676358' }),
     [string]$Go = 'go',
     [switch]$Prerelease,
     # The echod-arm-dot TECHO5's "Build release binaries" GitHub Actions workflow built for this release
@@ -225,9 +227,60 @@ try {
     $env:GOOS = $null; $env:GOARCH = $null; $env:GOARM = $null; $env:CGO_ENABLED = $null
 }
 
+Write-Host "== building vendor-wake helpers (TECHO5 $commit)"
+$vwDir = Join-Path (Join-Path $Techo5 'tools') 'vendorwake'
+$vwBuild = Join-Path $vwDir 'build.sh'
+$vwOut = Join-Path $vwDir 'out'
+$pryonOut = Join-Path (Join-Path $root 'bin') 'pryon_stream'
+$vwExecOut = Join-Path (Join-Path $root 'bin') 'vendorwake-exec'
+if (-not (Test-Path (Join-Path $vwDir 'pryon_stream.c'))) {
+    throw "no vendor-wake helper source at ${vwDir}: update the TECHO5 checkout"
+}
+if ($IsLinux) {
+    $prevNdk = $env:NDK
+    $env:NDK = $Ndk
+    try {
+        & bash $vwBuild
+        if ($LASTEXITCODE -ne 0) { throw "vendor-wake helper build failed (Android NDK is required; set NDK or pass -Ndk)" }
+    } finally {
+        $env:NDK = $prevNdk
+    }
+    Copy-Item (Join-Path $vwOut 'pryon_stream') $pryonOut -Force
+    Copy-Item (Join-Path $vwOut 'vendorwake-exec') $vwExecOut -Force
+} else {
+    $hostTag = if ($IsMacOS) { 'darwin-x86_64' } else { 'windows-x86_64' }
+    $toolchain = Join-Path (Join-Path (Join-Path (Join-Path $Ndk 'toolchains') 'llvm') 'prebuilt') (Join-Path $hostTag 'bin')
+    $cc = Join-Path $toolchain $(if ($IsMacOS) { 'armv7a-linux-androideabi21-clang' } else { 'armv7a-linux-androideabi21-clang.cmd' })
+    $strip = Join-Path $toolchain $(if ($IsMacOS) { 'llvm-strip' } else { 'llvm-strip.exe' })
+    if (-not (Test-Path $cc)) {
+        throw "Android NDK clang not found at ${cc} (set NDK or pass -Ndk; vendor-wake helpers are required)"
+    }
+    if (-not (Test-Path $strip)) {
+        throw "Android NDK llvm-strip not found at ${strip} (set NDK or pass -Ndk)"
+    }
+    New-Item -ItemType Directory -Force $vwOut | Out-Null
+    $pryonBuilt = Join-Path $vwOut 'pryon_stream'
+    $execBuilt = Join-Path $vwOut 'vendorwake-exec'
+    & $cc -Wall -Wextra -O2 -fPIE -pie -o $pryonBuilt (Join-Path $vwDir 'pryon_stream.c') -ldl
+    if ($LASTEXITCODE -ne 0) { throw 'pryon_stream build failed' }
+    & $strip --strip-all $pryonBuilt
+    if ($LASTEXITCODE -ne 0) { throw 'pryon_stream strip failed' }
+    $env:GOOS = 'linux'; $env:GOARCH = 'arm'; $env:GOARM = '7'; $env:CGO_ENABLED = '0'
+    try {
+        Push-Location (Join-Path $Techo5 'echod')
+        & $Go build -trimpath -ldflags '-s -w' -o $execBuilt ./cmd/vendorwake-exec
+        if ($LASTEXITCODE -ne 0) { throw 'vendorwake-exec build failed' }
+        Pop-Location
+    } finally {
+        $env:GOOS = $null; $env:GOARCH = $null; $env:GOARM = $null; $env:CGO_ENABLED = $null
+    }
+    Copy-Item $pryonBuilt $pryonOut -Force
+    Copy-Item $execBuilt $vwExecOut -Force
+}
+
 Write-Host "== root filesystem"
 $rootfs = Join-Path $out "techo5-dot-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --daemon (Join-Path $out 'echod-arm-dot') --release $Version --inputs $Inputs --bluealsa $Bluealsa --out $rootfs
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --daemon (Join-Path $out 'echod-arm-dot') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --out $rootfs
 if ($LASTEXITCODE -ne 0) { throw 'building the root filesystem failed' }
 # The root filesystem records which release it is, and that is what a Dot reports as running once it
 # boots. Home Assistant compares it against what the manifest offers and shows an update whenever the
@@ -241,8 +294,12 @@ $inRootfs = @(& tar -tzf $rootfs) -replace '^\./', ''
 foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp') {
     if ($inRootfs -notcontains "usr/local/bin/$b") { throw "$rootfs has no usr/local/bin/${b}: copy bin/$b-arm from techo5 (tools/linux/build-shairport-sync.sh) into bin/$b" }
 }
+foreach ($h in 'pryon_stream', 'vendorwake-exec') {
+    if ($inRootfs -notcontains "usr/local/lib/techo5/$h") { throw "$rootfs has no usr/local/lib/techo5/${h}" }
+}
+if ($inRootfs -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfs has no usr/local/sbin/techo5-vendor-wake-adopt" }
 $rootfsDonut = Join-Path $out "techo5-donut-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board donut --daemon (Join-Path $out 'echod-arm-donut') --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --bt-modules $BtModules --out $rootfsDonut
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board donut --daemon (Join-Path $out 'echod-arm-donut') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --bt-modules $BtModules --out $rootfsDonut
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 3 root filesystem failed' }
 $release = (& tar -xzOf $rootfsDonut ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-donut $([regex]::Escape($Version)) ") { throw "the Echo Dot 3 root filesystem says '$release', not $Version" }
@@ -251,9 +308,13 @@ $inDonut = @(& tar -tzf $rootfsDonut) -replace '^\./', ''
 foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp') {
     if ($inDonut -notcontains "usr/local/bin/$b") { throw "$rootfsDonut has no usr/local/bin/${b}: copy bin/$b-arm from techo5 (tools/linux/build-shairport-sync.sh) into bin/$b" }
 }
+foreach ($h in 'pryon_stream', 'vendorwake-exec') {
+    if ($inDonut -notcontains "usr/local/lib/techo5/$h") { throw "$rootfsDonut has no usr/local/lib/techo5/${h}" }
+}
+if ($inDonut -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsDonut has no usr/local/sbin/techo5-vendor-wake-adopt" }
 Copy-Item -Force $BtModulesSource (Join-Path $out 'techo5-donut-bt-modules-source.tar.xz')
 $rootfsCannoli = Join-Path $out "techo5-cannoli-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board cannoli --daemon (Join-Path $out 'echod-arm-cannoli') --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --bt-modules $CannoliBtModules --out $rootfsCannoli
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board cannoli --daemon (Join-Path $out 'echod-arm-cannoli') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --bt-modules $CannoliBtModules --out $rootfsCannoli
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 5 root filesystem failed' }
 $release = (& tar -xzOf $rootfsCannoli ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-cannoli $([regex]::Escape($Version)) ") { throw "the Echo Dot 5 root filesystem says '$release', not $Version" }
@@ -261,6 +322,10 @@ $inCannoli = @(& tar -tzf $rootfsCannoli) -replace '^\./', ''
 foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'ubiblock') {
     if ($inCannoli -notcontains "usr/local/bin/$b") { throw "$rootfsCannoli has no usr/local/bin/${b}" }
 }
+foreach ($h in 'pryon_stream', 'vendorwake-exec') {
+    if ($inCannoli -notcontains "usr/local/lib/techo5/$h") { throw "$rootfsCannoli has no usr/local/lib/techo5/${h}" }
+}
+if ($inCannoli -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsCannoli has no usr/local/sbin/techo5-vendor-wake-adopt" }
 Copy-Item -Force $CannoliBtModulesSource (Join-Path $out 'techo5-cannoli-bt-modules-source.tar.xz')
 
 Write-Host "== Bluetooth kernel, rescue packages and checksums"

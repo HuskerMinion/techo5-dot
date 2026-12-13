@@ -247,6 +247,163 @@ class Image(unittest.TestCase):
             self.assertEqual(r2.returncode, 0)
             self.assertTrue(os.path.exists(calls), 'prefix neighbor in /proc/mounts must not block fsck')
 
+    def test_vendor_wake_adopt_scripts(self):
+        import subprocess
+        boards = {
+            'rootfs': ('SYSTEM=/dev/mmcblk0p14', 'mount -t ext4 -o ro,noatime'),
+            'rootfs-donut': ('androidboot.slot_suffix=', 'mount -t ext4 -o ro,noatime'),
+            'rootfs-brownie': ('ubiblock --create', 'ubiblock --remove', 'mount -t squashfs -o ro', 'slot-volumes'),
+            'rootfs-cannoli': ('/usr/local/bin/ubiblock create', '/usr/local/bin/ubiblock remove',
+                               'mount -t squashfs -o ro', 'slot-volumes'),
+        }
+        for board, markers in boards.items():
+            path = os.path.join(HERE, 'linux', board, 'usr', 'local', 'sbin', 'techo5-vendor-wake-adopt')
+            self.assertTrue(os.path.isfile(path), board)
+            with open(path, 'rb') as f:
+                raw = f.read()
+            self.assertTrue(raw.startswith(b'#!/bin/sh\n'), board)
+            self.assertNotIn(b'\r\n', raw, board)
+            r = subprocess.run(['sh', '-n', path], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, '%s: %s' % (board, r.stderr))
+            text = raw.decode('utf-8')
+            for marker in markers:
+                self.assertIn(marker, text, '%s missing %r' % (board, marker))
+            for common in (
+                'LOCK=/run/techo5/vw-adopt.lock',
+                'MNT=/run/techo5/vw-system',
+                'vendor-wake.on',
+                'libpryon.so',
+                'no Fire OS system on this unit',
+                "no Amazon wake engine in this unit's Fire OS",
+                'timeout -s KILL 120 /usr/local/bin/echod tools vendor-wake-adopt',
+                'chmod go-w',
+                "trap 'cleanup' EXIT",
+            ):
+                self.assertIn(common, text, '%s missing %r' % (board, common))
+
+    def test_vendor_wake_adopt_arg_and_locale_validation(self):
+        import re
+        import subprocess
+        bad_argvs = (
+            ['--unknown'],
+            ['extra'],
+            ['--locales'],
+            ['--locales', ''],
+            ['--locales='],
+            ['--locales', 'en-US', 'extra'],
+            ['--locales', 'en-US', '--locales', 'en-GB'],
+            ['--locales', '../etc'],
+            ['--locales', 'en_US'],
+            ['--locales', 'en-1'],
+            ['--locales', 'en-123456789'],
+            ['--locales', '12-US'],
+            ['--locales', 'e'],
+            ['--locales', 'engl'],
+            ['--locales', 'en-US,'],
+            ['--locales', ',en-US'],
+            ['--locales', 'en-US,,en-GB'],
+            ['--locales', 'en--US'],
+            ['--locales', 'en-'],
+            ['--locales', '-en'],
+            ['--locales', 'en-US\nfoo'],
+        )
+        good_locales = ('en', 'en-US', 'en-US,en-GB', 'fil-PH,es-419,zh-Hans-CN', 'de-DE-1996')
+        for board in ('rootfs', 'rootfs-donut', 'rootfs-brownie', 'rootfs-cannoli'):
+            path = os.path.join(HERE, 'linux', board, 'usr', 'local', 'sbin', 'techo5-vendor-wake-adopt')
+            for argv in bad_argvs:
+                r = subprocess.run(['sh', path] + argv, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 2, '%s %r -> rc=%d stderr=%r' % (board, argv, r.returncode, r.stderr))
+            with open(path, encoding='utf-8') as f:
+                src = f.read()
+            m = re.search(r'(?ms)^valid_locales\(\) \{\n.*?\n\}', src)
+            self.assertIsNotNone(m, board)
+            fn = m.group(0)
+            for loc in good_locales:
+                r = subprocess.run(['sh', '-c', 'LC_ALL=C\n' + fn + '\nvalid_locales "$1"', 'sh', loc],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, '%s valid locale %r failed' % (board, loc))
+            if hasattr(os, 'geteuid') and os.geteuid() != 0:
+                r = subprocess.run(['sh', path, '--locales', 'en-US,en-GB'], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 2, board)
+                self.assertIn('must run as root', r.stderr, board)
+
+    def test_vendor_wake_helpers_go_in_image(self):
+        import sys
+        import tarfile
+        with tempfile.TemporaryDirectory() as d:
+            ps = os.path.join(d, 'pryon_stream')
+            ve = os.path.join(d, 'vendorwake-exec')
+            with open(ps, 'wb') as f:
+                f.write(b'\x7fELFps')
+            with open(ve, 'wb') as f:
+                f.write(b'\x7fELFve')
+            self.assertEqual(
+                build.vendorwake_adds(ps, ve),
+                ['--add', ps + '=/usr/local/lib/techo5/pryon_stream',
+                 '--add', ve + '=/usr/local/lib/techo5/vendorwake-exec'],
+            )
+            with self.assertRaises(SystemExit) as e:
+                build.vendorwake_adds(os.path.join(d, 'missing'), ve)
+            self.assertIn('NDK', str(e.exception.code))
+
+            if sys.platform.startswith('linux'):
+                saved_repo = build.REPO
+                build.REPO = os.path.join(d, 'dot')
+                self.addCleanup(setattr, build, 'REPO', saved_repo)
+                t5 = os.path.join(d, 'techo5')
+                vw = os.path.join(t5, 'tools', 'vendorwake')
+                os.makedirs(vw)
+                with open(os.path.join(vw, 'build.sh'), 'w', encoding='utf-8') as f:
+                    f.write('#!/usr/bin/env bash\necho "error: NDK clang not found" >&2\nexit 1\n')
+                with self.assertRaises(SystemExit) as e:
+                    build.resolve_vendorwake(techo5=t5)
+                self.assertIn('NDK', str(e.exception.code))
+
+            # Assemble a minimal rootfs with mkrootfs.Root for each board overlay and check modes/ownership.
+            with open(ps, 'rb') as f:
+                ps_bytes = f.read()
+            with open(ve, 'rb') as f:
+                ve_bytes = f.read()
+            for board in ('dot', 'donut', 'brownie', 'cannoli'):
+                overlay = os.path.join(d, 'overlay-' + board)
+                shutil.copytree(os.path.join(HERE, 'linux', 'rootfs'), overlay, symlinks=True)
+                src_board = 'rootfs' if board == 'dot' else 'rootfs-' + board
+                if board != 'dot':
+                    shutil.copytree(os.path.join(HERE, 'linux', src_board), overlay,
+                                    symlinks=True, dirs_exist_ok=True)
+                r = mkrootfs.Root()
+                r.file('/usr/local/lib/techo5/pryon_stream', ps_bytes, 0o755)
+                r.file('/usr/local/lib/techo5/vendorwake-exec', ve_bytes, 0o755)
+                r.add_dir(overlay)
+                out = os.path.join(d, 'rootfs-%s.tar.gz' % board)
+                r.finish(out)
+                with open(os.path.join(HERE, 'linux', src_board, 'usr', 'local', 'sbin',
+                                       'techo5-vendor-wake-adopt'), 'rb') as f:
+                    want_script = f.read()
+                with tarfile.open(out, 'r:gz') as tf:
+                    members = {m.name.rstrip('/'): m for m in tf.getmembers()}
+                    for rel in (
+                        'usr/local/lib/techo5/pryon_stream',
+                        'usr/local/lib/techo5/vendorwake-exec',
+                        'usr/local/sbin/techo5-vendor-wake-adopt',
+                    ):
+                        self.assertIn(rel, members, (board, rel))
+                        m = members[rel]
+                        self.assertEqual(m.mode & 0o777, 0o755, (board, rel, oct(m.mode)))
+                        self.assertEqual((m.uid, m.gid), (0, 0), (board, rel))
+                        self.assertEqual(m.mode & 0o022, 0, (board, rel))
+                    got_script = tf.extractfile(members['usr/local/sbin/techo5-vendor-wake-adopt']).read()
+                    self.assertEqual(got_script, want_script, board)
+
+        with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
+            bsrc = f.read()
+        self.assertIn('vw_adds = vendorwake_adds(pryon_stream, vendorwake_exec)', bsrc)
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        self.assertIn('pryon_stream', rsrc)
+        self.assertIn('vendorwake-exec', rsrc)
+        self.assertIn('techo5-vendor-wake-adopt', rsrc)
+
 
 if __name__ == '__main__':
     unittest.main()

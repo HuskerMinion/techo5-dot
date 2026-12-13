@@ -6,8 +6,10 @@
 Nothing of any one unit goes in: no firmware (each unit adopts its own into the store), no keys, no Wi-Fi,
 no Home Assistant identity, so it can be published. The boot image is not in it: the installer builds that
 per unit. Inputs (docs/building.md): the Alpine base, busybox.static, apks-dot/ and apks-bt-dot/ in
-TECHO5_INPUTS (default inputs/), and bin/wmtup, bin/btbridge and build/bluealsa/bluealsa; bin/techo5-librespot
-when it is there, and bin/techo5-shairport-sync and bin/techo5-nqptp (AirPlay 2) when both are.
+TECHO5_INPUTS (default inputs/), and bin/wmtup, bin/btbridge, build/bluealsa/bluealsa, and the
+vendor-wake helpers (pryon_stream and vendorwake-exec, built by TECHO5's tools/vendorwake/build.sh
+with the Android NDK); bin/techo5-librespot when it is there, and bin/techo5-shairport-sync and
+bin/techo5-nqptp (AirPlay 2) when both are.
 
 --board donut builds the Echo Dot 3rd gen's instead: echod built with -tags dot,donut, the Dot 3's boot
 scripts (rootfs-donut, over the Dot 2's), our wpa_supplicant (build-wpa-supplicant.sh) in place of
@@ -53,6 +55,71 @@ def notice_data():
     if not os.path.exists(notice):
         sys.exit('no NOTICE at %s: the image carries it' % notice)
     return ['--data', '%s=/usr/share/licenses/techo5/NOTICE' % notice]
+
+
+# The sandboxed Pryon wake-word helper and its launcher, installed root-owned 0755 for echod.
+VENDORWAKE_DESTS = (
+    ('pryon_stream', '/usr/local/lib/techo5/pryon_stream'),
+    ('vendorwake-exec', '/usr/local/lib/techo5/vendorwake-exec'),
+)
+
+
+def default_techo5(techo5=None):
+    """The TECHO5 checkout beside this repository (or TECHO5 in the environment)."""
+    return techo5 or os.environ.get('TECHO5') or os.path.join(os.path.dirname(REPO), 'techo5')
+
+
+def resolve_vendorwake(pryon_stream=None, vendorwake_exec=None, techo5=None, build_missing=True):
+    """Find pryon_stream and vendorwake-exec in bin/ or <techo5>/tools/vendorwake/out/, building them
+    from <techo5>/tools/vendorwake/build.sh on Linux when neither location has them yet. Explicit
+    paths are used as given without running build.sh."""
+    j = os.path.join
+    t5 = default_techo5(techo5)
+    t5_out = j(t5, 'tools', 'vendorwake', 'out')
+
+    def pick(given, name):
+        if given is not None:
+            return given
+        in_bin = j(REPO, 'bin', name)
+        if os.path.exists(in_bin):
+            return in_bin
+        in_t5 = j(t5_out, name)
+        if os.path.exists(in_t5):
+            return in_t5
+        return in_bin
+
+    ps = pick(pryon_stream, 'pryon_stream')
+    ve = pick(vendorwake_exec, 'vendorwake-exec')
+    need_build = ((pryon_stream is None and not os.path.exists(ps)) or
+                  (vendorwake_exec is None and not os.path.exists(ve)))
+    if need_build and build_missing and sys.platform.startswith('linux'):
+        build_sh = j(t5, 'tools', 'vendorwake', 'build.sh')
+        if os.path.exists(build_sh):
+            rc = subprocess.run(['bash', build_sh]).returncode
+            if rc != 0:
+                sys.exit('building vendor-wake helpers failed (%s): Android NDK is required '
+                         '(set NDK=/path/to/ndk)' % build_sh)
+            if pryon_stream is None:
+                ps = j(t5_out, 'pryon_stream')
+            if vendorwake_exec is None:
+                ve = j(t5_out, 'vendorwake-exec')
+    return ps, ve
+
+
+def vendorwake_adds(pryon_stream, vendorwake_exec):
+    """mkrootfs.py --add arguments (mode 0755, root-owned) for pryon_stream and vendorwake-exec.
+    Stops the build with a clear message if either helper binary is missing."""
+    pairs = ((pryon_stream, VENDORWAKE_DESTS[0][1]), (vendorwake_exec, VENDORWAKE_DESTS[1][1]))
+    missing = [src for src, _ in pairs if not src or not os.path.isfile(src)]
+    if missing:
+        sys.exit('missing vendor-wake helper(s): %s\n'
+                 'Build them from TECHO5 with tools/vendorwake/build.sh (requires Android NDK; '
+                 'set NDK=/path/to/ndk) and copy to bin/, or pass --pryon-stream and --vendorwake-exec.'
+                 % ', '.join(missing))
+    out = []
+    for src, dest in pairs:
+        out += ['--add', '%s=%s' % (src, dest)]
+    return out
 
 
 # Each package list and the inputs folder that holds it.
@@ -114,6 +181,12 @@ def main():
                     help="with --board cannoli: cmd/ubiblock's, which boot.sh mounts system_a through to adopt "
                          "the unit's speaker tuning")
     ap.add_argument('--btbridge', default=None, help='default: bin/btbridge, else build/btbridge/btbridge')
+    ap.add_argument('--techo5', default=None,
+                    help='TECHO5 checkout (default: $TECHO5 or ../techo5), used to find or build the vendor-wake helpers')
+    ap.add_argument('--pryon-stream', default=None,
+                    help='vendor-wake Pryon helper binary (default: bin/pryon_stream, else <techo5>/tools/vendorwake/out/pryon_stream)')
+    ap.add_argument('--vendorwake-exec', default=None,
+                    help='vendor-wake sandbox launcher binary (default: bin/vendorwake-exec, else <techo5>/tools/vendorwake/out/vendorwake-exec)')
     ap.add_argument('--librespot', default=j(REPO, 'bin', 'techo5-librespot'),
                     help="Spotify Connect's receiver: techo5's tools/linux/build-librespot.sh writes it as "
                          "bin/techo5-librespot-arm there; left out when missing")
@@ -163,6 +236,8 @@ def main():
     for f in needs:
         if not os.path.exists(f):
             sys.exit('missing %s (docs/building.md says how to fetch or build it)' % f)
+    pryon_stream, vendorwake_exec = resolve_vendorwake(a.pryon_stream, a.vendorwake_exec, a.techo5)
+    vw_adds = vendorwake_adds(pryon_stream, vendorwake_exec)
     print('btbridge: %s' % btbridge_text(a.btbridge))
     # The wake word models every unit offers: boot.sh adds any a unit is missing.
     models = [m for m in sorted(glob.glob(j(a.inputs, 'models', '*.tflite')) + glob.glob(j(a.inputs, 'models', '*.json')))
@@ -201,7 +276,7 @@ def main():
     for _, d in package_dirs(a.board):
         cmd += ['--apkdir', j(a.inputs, d)]
     cmd += ['--add', busybox + '=/bin/busybox.static',
-            '--add', a.daemon + '=/usr/local/bin/echod', '--add', a.btbridge + '=/usr/local/bin/btbridge',
+            '--add', a.daemon + '=/usr/local/bin/echod', '--add', a.btbridge + '=/usr/local/bin/btbridge'] + vw_adds + [
             '--overlay', overlay,
             # avahi announces only what the AirPlay and Spotify Connect receivers register, not SSH.
             '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',

@@ -71,6 +71,12 @@ go build -o bin/ubiblock ./cmd/ubiblock   # for the Echo Dot 5th gen's root file
 unset GOOS GOARCH GOARM CGO_ENABLED
 ```
 
+The vendor-wake helpers (`pryon_stream` and `vendorwake-exec`, installed at
+`/usr/local/lib/techo5/` in every Dot root filesystem) are built in TECHO5 with the Android NDK
+(`NDK=/path/to/ndk bash ../techo5/tools/vendorwake/build.sh`), writing to
+`../techo5/tools/vendorwake/out/`; `build-dot-rootfs.py` looks in `bin/` and there (and runs
+`build.sh` on Linux when they are missing, failing if the NDK is absent).
+
 AirPlay 2 comes from TECHO5's `tools/linux/build-shairport-sync.sh` (Linux or WSL, with zig), which writes
 `bin/techo5-shairport-sync-arm` and `bin/techo5-nqptp-arm` there. Copy them into this repository's `bin/` as
 `techo5-shairport-sync` and `techo5-nqptp`; without them the image has the classic AirPlay receiver only, and

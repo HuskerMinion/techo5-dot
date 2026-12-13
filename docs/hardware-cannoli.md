@@ -20,7 +20,7 @@ Installing: [install-cannoli.md](install-cannoli.md). Building the slot-B pieces
 | Model (on the label) | C2N6L4 (2022) |
 | Fire OS `ro.product.device` | `cannoli` |
 | Firmware TECHO5 is pinned to | Fire OS 6.5.7.5, **NS6575/8349** (the newest build on [FTVDB](https://ftvdb.com/echo/firmware/com.amazon.cannoli.android.os/)) |
-| USB ids | Fire OS adb `1949:*` (Amazon), TWRP `18d1:4ee2`, TECHO5's console `1d6b:0104` ("Echo Dot 5 Linux") |
+| USB ids | Fire OS adb `1949:*` (Amazon), firebreak's TWRP `18d1:d001` ("Cannoli-TWRP"; `lsusb` may name it "Nexus 4 (fastboot)"), TECHO5's console `1d6b:0104` ("Echo Dot 5 Linux") |
 
 ## Board
 

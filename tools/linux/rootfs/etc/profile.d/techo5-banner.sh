@@ -3,7 +3,7 @@
 case $- in *i*) ;; *) return 0 2>/dev/null ;; esac
 
 t5_banner() {
-	local c= r= name model ver ip mem disk up load log kern temp slot muted trial state
+	local c= r= name model ver ip mem disk up load log kern temp slot muted trial state z
 	if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then c='\033[38;5;214m'; r='\033[0m'; fi
 	# The codename, as the project calls the board: the daemon's (it writes /run/techo5/board as it
 	# starts), else the device tree's amzn,<codename>, else the panel named on the kernel command line,

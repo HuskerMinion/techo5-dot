@@ -121,6 +121,7 @@ lock_store() {
 	[ ! -L $S ] && $BB chmod 700 $S 2>/dev/null
 	for p in /store $S $S/slots $S/slots/a $S/slots/b $S/firmware $S/firmware/* \
 		$S/audio-algorithms $S/audio-algorithms/* $S/audio_device.xml* $S/VolumeCurves.xml* \
+		$S/vendor-wake $S/vendor-wake/* \
 		$S/linux.img $S/linux-prev.img $S/twrp.img $S/back-to-linux.sh \
 		$S/.techo5-store $S/active $S/slots/*.state; do
 		[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod go-w "$p" 2>/dev/null
@@ -325,6 +326,33 @@ adopt_system_etc() {
 	fi
 }
 
+adopt_vendor_wake() {
+	local loc= out= rc=0
+	[ -d $S ] && [ -e $S/vendor-wake.on ] || return 0
+	[ -x /usr/local/bin/echod ] || { say "vendor-wake: /usr/local/bin/echod missing"; return 0; }
+	if $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
+		if [ ! -e /android/system/lib/libpryon.so ]; then
+			say "vendor-wake: no lib/libpryon.so on the system partition"
+		else
+			if [ -r $S/vendor-wake/want ] && [ ! -L $S/vendor-wake/want ]; then
+				loc=$($BB sed 's/[[:space:]]//g; /^$/d' $S/vendor-wake/want 2>/dev/null | $BB tr '\n' ',' | $BB sed 's/,$//')
+			fi
+			out=$($BB timeout -s KILL 120 /usr/local/bin/echod tools vendor-wake-adopt --system /android/system --store "$S" ${loc:+--locales "$loc"} 2>&1) || rc=$?
+			out=$(printf '%s' "$out" | $BB tr '\n' ' ')
+			if [ $rc -eq 0 ]; then
+				$BB sync
+				say "vendor-wake: ${out:-ok}"
+			else
+				say "vendor-wake: adopt failed (rc=$rc): $out"
+			fi
+		fi
+		$BB umount /android
+		lock_store
+	else
+		say "vendor-wake: no system partition to adopt from"
+	fi
+}
+
 # --- Wi-Fi firmware. The unit's own, adopted once into the store and shared by both slots, so a slot
 # that arrives by update needs nothing from Android. It is Amazon's, so it is never in a published
 # rootfs — every unit takes it from itself: from a slot that adopted it before the store kept it, or
@@ -349,6 +377,7 @@ if [ ! -e $FW/WIFI_RAM_CODE_8163 ]; then
 fi
 adopt_system_etc audio_device.xml
 adopt_system_etc VolumeCurves.xml
+adopt_vendor_wake
 if [ -e $FW/WIFI_RAM_CODE_8163 ]; then
 	[ -L /etc/firmware ] || $BB rm -rf /etc/firmware
 	$BB ln -sfn $FW /etc/firmware

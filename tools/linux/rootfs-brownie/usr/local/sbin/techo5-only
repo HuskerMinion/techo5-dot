@@ -61,11 +61,36 @@ if [ "$1" != --yes ]; then
 fi
 mkdir -p -m 0700 $WORK
 
-# 1. Fire OS's speaker coefficients, while system_a still holds Fire OS.
+adopt_vendor_wake() {
+	local sys=$1 loc= out= rc=0
+	[ -e $S/vendor-wake.on ] || return 0
+	[ -x /usr/local/bin/echod ] || { say "1. vendor-wake: /usr/local/bin/echod missing"; return 0; }
+	if [ ! -e "$sys/lib/libpryon.so" ]; then
+		say "1. vendor-wake: no lib/libpryon.so under $sys"
+		return 0
+	fi
+	if [ -r $S/vendor-wake/want ] && [ ! -L $S/vendor-wake/want ]; then
+		loc=$(sed 's/[[:space:]]//g; /^$/d' $S/vendor-wake/want 2>/dev/null | tr '\n' ',' | sed 's/,$//') || loc=
+	fi
+	out=$(timeout -s KILL 120 /usr/local/bin/echod tools vendor-wake-adopt --system "$sys" --store "$S" ${loc:+--locales "$loc"} 2>&1) || rc=$?
+	out=$(printf '%s' "$out" | tr '\n' ' ')
+	if [ $rc -eq 0 ]; then
+		sync
+		say "1. vendor-wake: ${out:-ok}"
+	else
+		say "1. vendor-wake: adopt failed (rc=$rc): $out"
+	fi
+}
+
+# 1. Fire OS's speaker coefficients (and vendor-wake when enabled), while system_a still holds Fire OS.
 SA=$(vol system_a) || die "no system_a volume"
+need_aa=
+need_vw=
+[ -e $S/fireos-audio-algorithms/AFE.cfg ] || need_aa=1
+[ -e $S/vendor-wake.on ] && need_vw=1
 if mounted_b; then
 	say "1. system_a is already the store's slot b"
-elif [ -e $S/fireos-audio-algorithms/AFE.cfg ]; then
+elif [ -z "$need_aa" ] && [ -z "$need_vw" ]; then
 	say "1. Fire OS's speaker coefficients are already in the store"
 elif ! head4=$(od -An -c -N 4 $SA) || [ -z "$head4" ]; then
 	die "system_a could not be read; nothing changed"
@@ -82,24 +107,32 @@ else
 		i=0
 		while [ $i -lt 5 ] && [ ! -b $blk ]; do mdev -s 2>/dev/null; sleep 1; i=$((i + 1)); done
 	fi
-	rm -rf $S/fireos-audio-algorithms.new
-	mkdir -p $WORK/system_a $S/fireos-audio-algorithms.new
+	mkdir -p $WORK/system_a
+	if [ -n "$need_aa" ]; then
+		rm -rf $S/fireos-audio-algorithms.new
+		mkdir -p $S/fireos-audio-algorithms.new
+	fi
 	if ! mount -t squashfs -o ro $blk $WORK/system_a; then
 		[ -z "$made" ] || ubiblock --remove $SA
-		rm -rf $S/fireos-audio-algorithms.new
+		[ -z "$need_aa" ] || rm -rf $S/fireos-audio-algorithms.new
 		die "Fire OS's system would not mount; nothing changed"
 	fi
-	cp $WORK/system_a/system/vendor/etc/audio-algorithms/* $S/fireos-audio-algorithms.new/ 2>/dev/null || true
+	[ -z "$need_aa" ] || cp $WORK/system_a/system/vendor/etc/audio-algorithms/* $S/fireos-audio-algorithms.new/ 2>/dev/null || true
+	[ -z "$need_vw" ] || adopt_vendor_wake $WORK/system_a/system
 	umount $WORK/system_a
 	[ -z "$made" ] || ubiblock --remove $SA
-	[ -e $S/fireos-audio-algorithms.new/AFE.cfg ] || {
-		rm -rf $S/fireos-audio-algorithms.new
-		die "no speaker coefficients in Fire OS's system (vendor/etc/audio-algorithms); nothing changed"
-	}
-	rm -rf $S/fireos-audio-algorithms
-	mv $S/fireos-audio-algorithms.new $S/fireos-audio-algorithms
-	sync
-	say "1. Fire OS's speaker coefficients kept in $S/fireos-audio-algorithms ($(ls $S/fireos-audio-algorithms | wc -l) files)"
+	if [ -n "$need_aa" ]; then
+		[ -e $S/fireos-audio-algorithms.new/AFE.cfg ] || {
+			rm -rf $S/fireos-audio-algorithms.new
+			die "no speaker coefficients in Fire OS's system (vendor/etc/audio-algorithms); nothing changed"
+		}
+		rm -rf $S/fireos-audio-algorithms
+		mv $S/fireos-audio-algorithms.new $S/fireos-audio-algorithms
+		sync
+		say "1. Fire OS's speaker coefficients kept in $S/fireos-audio-algorithms ($(ls $S/fireos-audio-algorithms | wc -l) files)"
+	else
+		say "1. Fire OS's speaker coefficients are already in the store"
+	fi
 fi
 
 # 2. The booted slot's boot image and loader into the other slot.

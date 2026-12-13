@@ -127,6 +127,7 @@ lock_store() {
 	[ ! -L $S ] && $BB chmod 700 $S 2>/dev/null
 	for p in /store $S $S/slots $S/slots/a $S/slots/b $S/firmware $S/firmware/* \
 		$S/modules $S/modules/* $S/audio-algorithms $S/audio-algorithms/* \
+		$S/vendor-wake $S/vendor-wake/* \
 		$S/linux.img $S/linux-prev.img $S/twrp.img $S/back-to-linux.sh \
 		$S/.techo5-store $S/active $S/slots/*.state; do
 		[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod go-w "$p" 2>/dev/null
@@ -268,22 +269,53 @@ fi
 # 1.5 MB, adopted once into the store from the system partition as the Wi-Fi files are, and read by echod
 # where Fire OS keeps it (techo5-dot#73). Without it the speaker plays untuned. Amazon's, so never in a
 # published rootfs: every unit takes its own. A copy that did not finish is never taken for one.
-AA=$S/audio-algorithms
-if [ -d $S ] && [ ! -e $AA/AFE.cfg ]; then
-	$BB rm -rf $AA.new
-	$BB mkdir -p $AA.new
-	if $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
-		$BB cp /android/system/vendor/etc/audio-algorithms/* $AA.new/ 2>/dev/null
-		$BB umount /android
+adopt_vendor_wake() {
+	local sys=$1 loc= out= rc=0
+	[ -e $S/vendor-wake.on ] || return 0
+	[ -x /usr/local/bin/echod ] || { say "vendor-wake: /usr/local/bin/echod missing"; return 0; }
+	if [ ! -e "$sys/lib/libpryon.so" ]; then
+		say "vendor-wake: no lib/libpryon.so under $sys"
+		return 0
 	fi
-	if [ -e $AA.new/AFE.cfg ]; then
-		$BB rm -rf $AA
-		$BB mv $AA.new $AA
+	if [ -r $S/vendor-wake/want ] && [ ! -L $S/vendor-wake/want ]; then
+		loc=$($BB sed 's/[[:space:]]//g; /^$/d' $S/vendor-wake/want 2>/dev/null | $BB tr '\n' ',' | $BB sed 's/,$//')
+	fi
+	out=$($BB timeout -s KILL 120 /usr/local/bin/echod tools vendor-wake-adopt --system "$sys" --store "$S" ${loc:+--locales "$loc"} 2>&1) || rc=$?
+	out=$(printf '%s' "$out" | $BB tr '\n' ' ')
+	if [ $rc -eq 0 ]; then
 		$BB sync
-		say "audio coefficients adopted from system_$SYSNUM: $($BB ls $AA | $BB wc -l) files"
+		say "vendor-wake: ${out:-ok}"
 	else
+		say "vendor-wake: adopt failed (rc=$rc): $out"
+	fi
+}
+AA=$S/audio-algorithms
+need_aa=
+need_vw=
+[ -d $S ] && [ ! -e $AA/AFE.cfg ] && need_aa=1
+[ -d $S ] && [ -e $S/vendor-wake.on ] && need_vw=1
+if [ -n "$need_aa" ] || [ -n "$need_vw" ]; then
+	if [ -n "$need_aa" ]; then
 		$BB rm -rf $AA.new
-		say "no audio coefficients on system_$SYSNUM: the speaker plays untuned"
+		$BB mkdir -p $AA.new
+	fi
+	if $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
+		[ -n "$need_aa" ] && $BB cp /android/system/vendor/etc/audio-algorithms/* $AA.new/ 2>/dev/null
+		[ -n "$need_vw" ] && adopt_vendor_wake /android/system
+		$BB umount /android
+	elif [ -n "$need_vw" ]; then
+		say "vendor-wake: system_$SYSNUM would not mount"
+	fi
+	if [ -n "$need_aa" ]; then
+		if [ -e $AA.new/AFE.cfg ]; then
+			$BB rm -rf $AA
+			$BB mv $AA.new $AA
+			$BB sync
+			say "audio coefficients adopted from system_$SYSNUM: $($BB ls $AA | $BB wc -l) files"
+		else
+			$BB rm -rf $AA.new
+			say "no audio coefficients on system_$SYSNUM: the speaker plays untuned"
+		fi
 	fi
 	lock_store
 fi

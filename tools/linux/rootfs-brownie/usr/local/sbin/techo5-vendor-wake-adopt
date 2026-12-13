@@ -22,7 +22,6 @@ bb() {
 S=/store/techo5
 LOCK=/run/techo5/vw-adopt.lock
 MNT=/run/techo5/vw-system
-LOCK_STALE_SECS=600
 
 LOCK_HELD=
 MNT_MADE=
@@ -75,15 +74,19 @@ ubivol() {
 }
 
 unmount_system() {
+	# Only what really came off counts: a ubiblock under a mount that is still there is left alone.
 	if [ -n "$MOUNTED" ]; then
-		bb umount "$MNT" 2>/dev/null || true
-		MOUNTED=
+		if bb umount "$MNT" 2>/dev/null; then
+			MOUNTED=
+		else
+			echo "techo5-vendor-wake-adopt: Fire OS system still mounted at $MNT" >&2
+		fi
 	fi
-	if [ -n "$MADE_BLK" ] && [ -n "$UBI_VOL" ]; then
+	if [ -z "$MOUNTED" ] && [ -n "$MADE_BLK" ] && [ -n "$UBI_VOL" ]; then
 		ubiblock --remove "/dev/$UBI_VOL" 2>/dev/null || true
 		MADE_BLK=
 	fi
-	if [ -n "$MNT_MADE" ]; then
+	if [ -z "$MOUNTED" ] && [ -n "$MNT_MADE" ]; then
 		bb rmdir "$MNT" 2>/dev/null || true
 		MNT_MADE=
 	fi
@@ -92,7 +95,7 @@ unmount_system() {
 cleanup() {
 	unmount_system
 	if [ -n "$LOCK_HELD" ]; then
-		bb rmdir "$LOCK" 2>/dev/null || true
+		bb rm -f "$LOCK" 2>/dev/null || true
 		LOCK_HELD=
 	fi
 }
@@ -148,16 +151,18 @@ trap 'cleanup; exit 143' TERM
 # One adoption at a time: an atomic mkdir lock, with stale locks older than 10 minutes cleared.
 bb mkdir -p -m 700 /run/techo5
 bb chmod 700 /run/techo5
-if bb mkdir "$LOCK" 2>/dev/null; then
+# The lock is a link naming the holder's pid, made in one step; one whose holder is gone is stale. (Not
+# its age: a Dot has no clock until NTP, which can step the time while a copy runs.)
+if bb ln -s "$$" "$LOCK" 2>/dev/null; then
 	LOCK_HELD=1
 else
-	_now=$(bb date +%s 2>/dev/null)
-	_mtime=$(bb stat -c %Y "$LOCK" 2>/dev/null)
-	if [ -n "$_now" ] && [ -n "$_mtime" ] && [ $((_now - _mtime)) -ge "$LOCK_STALE_SECS" ]; then
-		bb rmdir "$LOCK" 2>/dev/null || bb rm -rf "$LOCK" 2>/dev/null || true
-		if bb mkdir "$LOCK" 2>/dev/null; then
-			LOCK_HELD=1
-		fi
+	_pid=$(bb readlink "$LOCK" 2>/dev/null)
+	case "$_pid" in
+	'' | *[!0-9]*) _pid= ;;
+	esac
+	if [ -z "$_pid" ] || ! bb kill -0 "$_pid" 2>/dev/null; then
+		bb rm -rf "$LOCK" 2>/dev/null
+		bb ln -s "$$" "$LOCK" 2>/dev/null && LOCK_HELD=1
 	fi
 	if [ -z "$LOCK_HELD" ]; then
 		echo "techo5-vendor-wake-adopt: busy" >&2
@@ -165,10 +170,11 @@ else
 	fi
 fi
 
-# Mark vendor-wake enabled so later boots keep the adopted copy current after a Fire OS change.
-[ -L "$S/vendor-wake.on" ] && bb rm -f "$S/vendor-wake.on"
-bb touch "$S/vendor-wake.on"
-bb chmod go-w "$S/vendor-wake.on" 2>/dev/null || true
+# A mount a run that died left behind comes off first, so this run never mounts over it.
+while bb grep -q " $MNT " /proc/mounts; do
+	bb umount "$MNT" 2>/dev/null || { echo "techo5-vendor-wake-adopt: an earlier Fire OS mount will not come off" >&2; exit 4; }
+done
+
 
 # A Dot 4 converted with techo5-only uses system_a as UBIFS slot b: never attach a ubiblock to it.
 if [ -e "$S/slot-volumes" ] || bb grep -q '^ubi0:system_a ' /proc/mounts; then
@@ -220,6 +226,13 @@ else
 fi
 
 unmount_system
+if [ "$rc" = 0 ]; then
+	# Only a unit that has the copy keeps it current at boot after a Fire OS change. It stays when the
+	# word is let go: the copy is still there, and an up-to-date one is not written again.
+	[ -L "$S/vendor-wake.on" ] && bb rm -f "$S/vendor-wake.on"
+	bb touch "$S/vendor-wake.on"
+	bb chmod go-w "$S/vendor-wake.on" 2>/dev/null || true
+fi
 bb sync
 lock_vendor_wake
 exit "$rc"

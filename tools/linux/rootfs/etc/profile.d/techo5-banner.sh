@@ -15,6 +15,8 @@ t5_banner() {
 	[ -n "$model" ] || model=$(sed -n 's/^Hardware[[:space:]]*: *//p' /proc/cpuinfo 2>/dev/null | head -n 1)
 	name=$(cat /data/misc/techo5/name /data/misc/echolocal/name 2>/dev/null | head -n 1)
 	[ -n "$name" ] || name=$(hostname)
+	# Set from Home Assistant: no control characters reach the terminal (an escape sequence in a name).
+	name=$(printf %s "$name" | tr -d '\000-\037\177')
 	ver=$(sed -n 's/.*daemon echod version \([^ ]*\).*/\1/p' /etc/techo5-release 2>/dev/null | head -n 1)
 	[ -n "$ver" ] || ver=$(head -n 1 /etc/techo5-release 2>/dev/null)
 	ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{sub("/.*","",$4); print $4; exit}')

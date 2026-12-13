@@ -90,6 +90,16 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    | `fastboot` | the RAM fastboot (action button held) | stops: the build can't be read there. The stock fastboot has no `fetch` or `getvar all`, and its `version-bootloader` is the same on 6574.1 and 8349 |
    | nothing | no USB, or a factory unit on the 2022 launch firmware (6.5.5.5, NS6555/4302 on one unit), which can show only its preloader (`0e8d:2000`) for a moment at power-on | stops, and prints `uv run firebreak unlock --device cannoli` to run first (it needs no adb); once firebreak roots Fire OS 8349 in slot A, run the installer again. With nothing on USB at all, check the solder joints and avoid USB hubs |
 
+   **TWRP and adb.** In TWRP the ring keeps turning for as long as TWRP runs; that is TWRP, not a boot
+   loop. TWRP is on USB as `18d1:d001` ("Cannoli-TWRP"; `lsusb` may call it "Nexus 4 (fastboot)"). If
+   that shows but `adb devices` stays empty:
+   - On Linux, check that firebreak's `contrib/73-cannoli.rules` is in `/etc/udev/rules.d/` (then
+     `sudo udevadm control --reload-rules && sudo udevadm trigger` and plug in again), and try
+     `adb kill-server`. On one unit only `adb attach usb` brought it into `adb devices` (newer adb can
+     hold a USB device detached).
+   - On Windows, TWRP is a new device that needs the Android ADB Interface driver assigned by hand, as
+     the fastboot device did.
+
 2. **The build.** It reads `ro.build.display.id` and `ro.build.version.number`. From rooted Fire OS or
    TWRP it also checks that the TEE, SCP and MCUPM volumes hash to 8349's, as firebreak does. TWRP's own
    build props say nothing about Fire OS, so there it reads them from slot A's `system_a`, mounted

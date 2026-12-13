@@ -4,6 +4,9 @@
 *.sh text eol=lf
 *.py text eol=lf
 tools/linux/** text eol=lf
+# NOTICE and LICENSE are copied into the images (usr/share/licenses/techo5).
+NOTICE text eol=lf
+LICENSE text eol=lf
 *.ps1 text eol=crlf
 *.png binary
 *.tflite binary

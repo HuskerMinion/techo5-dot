@@ -173,7 +173,7 @@ def main():
     ap.add_argument('--wpa-supplicant', default=j(REPO, 'build', 'wpa_supplicant', 'wpa_supplicant'),
                     help="with --board donut or cannoli: build-wpa-supplicant.sh's")
     ap.add_argument('--bt-modules', default=j(REPO, 'build', 'bt-modules'),
-                    help="with --board donut: build-bt-modules.sh's cmac.ko, bluetooth.ko and hci_vhci.ko; "
+                    help="with --board donut: build-bt-modules.sh's cmac.ko, bluetooth.ko, hci_vhci.ko and rfcomm.ko; "
                          "with --board cannoli the default is build/cannoli-bt-modules, build-cannoli-bt-modules.sh's")
     ap.add_argument('--release', required=True, help='the version this root filesystem is, e.g. v0.6.0')
     ap.add_argument('--wmtup', default=j(REPO, 'bin', 'wmtup'))
@@ -226,7 +226,7 @@ def main():
                 order = [l.strip() for l in f if l.strip()]
             modules = [j(a.bt_modules, m + '.ko') for m in order] + [order_file]
     else:
-        modules = [j(a.bt_modules, m + '.ko') for m in ('cmac', 'bluetooth', 'hci_vhci')]
+        modules = [j(a.bt_modules, m + '.ko') for m in ('cmac', 'bluetooth', 'hci_vhci', 'rfcomm')]
     bluealsa = [] if cannoli and not os.path.exists(a.bluealsa) else [a.bluealsa]
     if not bluealsa:
         print("no %s: Alpine's bluez-alsa 4.3.1 goes in (build-bluealsa.sh has the AAC fix)" % a.bluealsa)

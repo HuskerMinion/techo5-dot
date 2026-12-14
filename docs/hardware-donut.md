@@ -94,7 +94,7 @@ and Fire OS's own 2.6 send 0 and join. TECHO5 ships Alpine's 2.11 with that one 
 ## Bluetooth
 
 `btmtksdio.ko` (Amazon's) gives a raw H4 device, `/dev/stpbt`. The stock kernel has no Bluetooth stack
-at all, so TECHO5 builds one as modules for it: `bluetooth.ko`, `hci_vhci.ko` and `cmac.ko`
+at all, so TECHO5 builds one as modules for it: `bluetooth.ko`, `hci_vhci.ko`, `rfcomm.ko` (the Echo Wall Clock's link) and `cmac.ko`
 (`tools/linux/build-bt-modules.sh`). The kernel checks only a module's version string, so modules built
 from source of the same version load into it.
 

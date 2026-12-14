@@ -403,7 +403,8 @@ if [ -e $MODS/btmtksdio.ko ] && [ -e /sys/class/net/wlan0 ]; then
 	while [ $i -lt 10 ] && [ ! -e /dev/stpbt ]; do $BB mdev -s; $BB sleep 1; i=$((i + 1)); done
 	say "bluetooth radio $([ -e /dev/stpbt ] && echo up || echo missing)"
 	if [ -e /dev/stpbt ]; then
-		for m in cmac bluetooth hci_vhci; do
+		# rfcomm: the Echo Wall Clock talks over an RFCOMM socket (techo5-dot#117).
+		for m in cmac bluetooth hci_vhci rfcomm; do
 			$BB insmod /usr/lib/techo5/modules/$m.ko 2>/dev/null || say "bluetooth: $m.ko did not load"
 		done
 		$BB mdev -s

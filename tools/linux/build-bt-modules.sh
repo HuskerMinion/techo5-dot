@@ -6,7 +6,8 @@
 # The Dot 3 keeps Amazon's 4.4.22 kernel (its device drivers are Amazon's modules), which has no
 # Bluetooth stack: no CONFIG_BT, no /dev/vhci. Its kernel checks a module's vermagic only (no
 # MODVERSIONS, no signing), so the stack is built here, apart from the kernel, and loaded at boot:
-# cmac.ko, bluetooth.ko and hci_vhci.ko, left in /tmp/techo5-donut-kernel/modules.
+# cmac.ko, bluetooth.ko, hci_vhci.ko and rfcomm.ko (the Echo Wall Clock's link, techo5-dot#117), left in
+# /tmp/techo5-donut-kernel/modules.
 #
 # Amazon's source for the Dot 3 is not published; the Echo Input's (cupcake) is the same 4.4.22 MT8516
 # tree. It lacks the Bluetooth sources Amazon left out, which come from mainline 4.4.22 unchanged
@@ -94,7 +95,7 @@ fi
 # -fcommon: the 4.4 dtc's yylloc does not link with a newer host gcc.
 make -C src O=../out -j"$(nproc)" HOSTCFLAGS=-fcommon Image modules
 
-for m in crypto/cmac.ko net/bluetooth/bluetooth.ko drivers/bluetooth/hci_vhci.ko; do
+for m in crypto/cmac.ko net/bluetooth/bluetooth.ko drivers/bluetooth/hci_vhci.ko net/bluetooth/rfcomm/rfcomm.ko; do
 	cp "out/$m" modules/
 	tc/bin/aarch64-linux-android-strip --strip-debug "modules/${m##*/}"
 done

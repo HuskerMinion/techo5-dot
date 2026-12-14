@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Build and publish a TECHO5 Dot release: the signed manifest a Dot's updater reads, the Dot daemon,
   and the root filesystem it installs into its spare slot.
@@ -150,9 +150,15 @@ if (-not (Test-Path $CannoliBtModulesSource)) { throw "no Echo Dot 5 module sour
 
 $branch = (git -C $Techo5 branch --show-current).Trim()
 if ($branch -notin 'main', 'dot/mic-average') { throw "$Techo5 is on '$branch', not main or dot/mic-average" }
-if (git -C $Techo5 status --porcelain -- echod cmd) { throw "$Techo5 has uncommitted daemon changes; commit them first" }
+if (git -C $Techo5 status --porcelain -- echod cmd tools/vendorwake) { throw "$Techo5 has uncommitted daemon or vendor-wake helper changes; commit them first" }
 if (git -C $root status --porcelain -- tools) { throw "this repository has uncommitted tool changes; commit them first" }
 $commit = (git -C $Techo5 rev-parse --short HEAD).Trim()
+# The vendor-wake launcher and helper are built from this checkout, so with CI's daemons they must be
+# the tag's commit: the two share the helper protocol and the sandbox config.
+if ($PrebuiltArmDot -or $PrebuiltArmDonut -or $PrebuiltArmCannoli) {
+    $tagCommit = (git -C $Techo5 rev-list -n 1 "refs/tags/$tag" 2>$null)
+    if (-not $tagCommit -or $tagCommit.Trim() -ne (git -C $Techo5 rev-parse HEAD).Trim()) { throw "$Techo5 HEAD is not tag ${tag}: check out the tag so the vendor-wake helpers match CI's daemons" }
+}
 $date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 $pkg = 'github.com/HuskerMinion/techo5/echod/internal/layout'
 $ldflags = "-s -w -X '$pkg.Version=$Version' -X '$pkg.GitCommit=$commit' -X '$pkg.BuildDate=$date'"

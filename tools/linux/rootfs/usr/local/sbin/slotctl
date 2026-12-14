@@ -32,6 +32,10 @@ usage: slotctl [-s store] <command>
   switch <a|b>            boot this slot next; a bad slot goes back on trial
   rollback                mark the booted slot bad and boot the other, good, one next
   rescue [off]            stay in the initramfs at the next boot (one boot only)
+  inplace <rootfs.tar.gz> replace the booted slot with this rootfs at the next boot (one-slot stores:
+                          the tarball and a marker are staged, the initramfs unpacks it)
+  inplace-apply           initramfs: finish a staged in-place install (safe to run again)
+  inplace-cancel          drop a staged in-place install (the slot stays "installing" if it was begun)
   next                    initramfs: choose the slot to boot and take a try; prints its name
 EOF
 	exit 1
@@ -48,7 +52,7 @@ state() { cat "$STORE/slots/$1.state" 2>/dev/null || echo none; }
 set_state() { put "$STORE/slots/$1.state" "$2"; }
 active() { cat "$STORE/active" 2>/dev/null; }
 set_active() { put "$STORE/active" "$1"; }
-booted() { cat /run/techo5/slot 2>/dev/null; }
+booted() { cat "${SLOT_FILE:-/run/techo5/slot}" 2>/dev/null; }
 other() { case "$1" in a) echo b;; b) echo a;; *) echo a;; esac; }
 release() { cat "$STORE/slots/$1/etc/techo5-release" 2>/dev/null || echo "-"; }
 valid_slot() { case "$1" in a|b) return 0;; esac; return 1; }
@@ -129,6 +133,7 @@ cmd_install() {
 	done
 	[ -n "$tar" ] || usage
 	[ -f "$tar" ] || die "$tar: no such file"
+	[ ! -e "$INPLACE_MARK" ] || die "an in-place install is staged and would replace this at the next boot; slotctl inplace-cancel drops it first"
 	case "$tar" in *.gz|*.tgz) z=-z;; *.xz) z=-J;; *) z=;; esac
 	a=$(active)
 	if [ -z "$a" ]; then t=a; else t=$(other $a); fi
@@ -145,6 +150,183 @@ cmd_install() {
 	[ -n "$keep" ] || set_active $t
 	sync
 	echo "slotctl: slot $t: $(release $t) — trial $TRIES; active: $(active)"
+}
+
+# --- In-place install, for a store with room for one slot only (the Echo Dot 5th gen with Fire OS kept).
+# The running slot cannot be replaced while it runs, so `inplace` only stages: the tarball moves to
+# $STORE/inplace.tar.gz (a rename inside the store's own mount: slotctl refuses a tarball from anywhere
+# else rather than copy it, since a copy needs a second tarball's room the store does not have) and inplace.pending is written last, naming the slot,
+# the tarball's sha256 and size. The initramfs runs `inplace-apply` before it picks a slot; with no slot
+# mounted it marks the slot "installing" (which `next` never boots), unpacks, and only then puts it on
+# trial. Power lost at any point leaves either the old slot whole (no marker yet) or the marker, the
+# tarball and an "installing" slot, and the next apply starts the unpack again.
+INPLACE_MAX=3
+
+# sha256 of a file, or "-" when nothing here can compute one. The ramdisk's applets may not be linked
+# into PATH, so its busybox is tried by name too.
+BBX=/bin/busybox.static
+have_sha() { command -v sha256sum >/dev/null 2>&1 || { [ -x $BBX ] && $BBX sha256sum /dev/null >/dev/null 2>&1; }; }
+sum_of() {
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+	elif have_sha; then $BBX sha256sum "$1" | cut -d' ' -f1
+	else echo -; fi
+}
+# inside_store <file>: the file's folder is the store itself or a folder in it, on the same mount (same
+# device number; a bind mount of the same filesystem elsewhere, such as /data/techo5-linux beside the
+# store at /store, is outside the path and refused), so that mv is a rename and never a copy.
+inside_store() {
+	d=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
+	st=$(cd "$STORE" 2>/dev/null && pwd -P) || return 1
+	case "$d/" in "$st"/*) ;; *) return 1;; esac
+	[ -n "$(stat -c %d "$d" 2>/dev/null)" ] && [ "$(stat -c %d "$d" 2>/dev/null)" = "$(stat -c %d "$st" 2>/dev/null)" ]
+}
+mark() { sed -n "s/^$1=//p" "$INPLACE_MARK" 2>/dev/null | head -1; }
+
+# rootfs_ok <slot dir>: the files a TECHO5 Dot rootfs always has.
+rootfs_ok() {
+	for f in sbin/init usr/local/bin/echod etc/techo5/boot.sh etc/inittab; do
+		[ -e "$1/$f" ] || return 1
+	done
+}
+
+# devof <path>: the device number of the path, or of its nearest existing parent.
+devof() {
+	p=$1
+	while [ ! -e "$p" ] && [ "$p" != / ] && [ "$p" != . ]; do p=$(dirname "$p"); done
+	stat -c %d "$p" 2>/dev/null
+}
+
+# one_volume <booted slot>: the running slot, the other slot and the store are on one filesystem and neither
+# slot is a mount point of its own (a slot on its own volume, system_a or system_b, holds one tree and
+# cannot take the room of the store). In place is only for a store with all of it on userdata.
+one_volume() {
+	d=$(devof "$STORE")
+	[ -n "$d" ] || return 1
+	for s in a b; do
+		[ "$(devof "$STORE/slots/$s")" = "$d" ] || return 1
+		grep -q " $STORE/slots/$s " "${MOUNTS_FILE:-/proc/mounts}" 2>/dev/null && return 1
+	done
+	return 0
+}
+
+cmd_inplace() {
+	check
+	tar=$1
+	[ -f "$tar" ] || die "${tar:-<rootfs.tar.gz>}: no such file"
+	[ ! -e "$INPLACE_MARK" ] || die "an in-place install is already staged (inplace-cancel drops it)"
+	t=$(booted)
+	[ -n "$t" ] || die "not booted from a slot"
+	[ "$(state $t)" = good ] || die "slot $t is $(state $t), not good: it is not replaced in place"
+	one_volume || die "the slots and the store are not on one filesystem (a slot has a volume of its own): an in-place update would empty a volume the new tree may not fit; install into the other slot instead"
+	# Only a gzip tarball: it is staged as inplace.tar.gz and unpacked with -z.
+	case "$tar" in *.gz|*.tgz) ;; *) die "$tar is not a .tar.gz";; esac
+	[ "$(head -c 2 "$tar" | od -An -tx1 | tr -d ' \n')" = 1f8b ] || die "$tar is not gzip data"
+	z=-z
+	staged=$(cd "$(dirname "$tar")" 2>/dev/null && pwd -P)/$(basename "$tar")
+	[ "$staged" != "$(cd "$STORE" && pwd -P)/inplace.tar.gz" ] || die "$tar is the staging file itself; give the downloaded tarball"
+	list=$(tar $z -tf "$tar" 2>/dev/null) || die "$tar is not a readable tarball"
+	for f in sbin/init usr/local/bin/echod etc/techo5/boot.sh etc/inittab; do
+		echo "$list" | grep -qx "\(\./\)\{0,1\}$f" || die "not a TECHO5 Dot rootfs: $f missing"
+	done
+	inside_store "$tar" || die "$tar is not inside $STORE (on its mount): staging would copy it, and the store has no room for two tarballs; download it into $STORE/incoming/"
+	size=$(wc -c < "$tar" | tr -d ' ')
+	sum=$(sum_of "$tar")
+	[ "$sum" != - ] || echo "slotctl: warning: no sha256sum here; the staged tarball is checked by size only" >&2
+	rm -f "$INPLACE_TAR" "$INPLACE_TRIES"
+	mv -f "$tar" "$INPLACE_TAR" || die "could not stage $tar"
+	sync
+	printf 'slot=%s\nsha256=%s\nsize=%s\n' "$t" "$sum" "$size" > "$INPLACE_MARK.tmp" && mv -f "$INPLACE_MARK.tmp" "$INPLACE_MARK" || {
+		rm -f "$INPLACE_MARK.tmp" "$INPLACE_MARK" "$INPLACE_TAR"; sync
+		die "could not write the in-place marker (no room?): the staged tarball was removed, nothing is staged"
+	}
+	sync
+	echo "slotctl: slot $t is replaced in place at the next boot ($size bytes staged)"
+}
+
+cmd_inplace_cancel() {
+	check
+	if [ -e "$INPLACE_MARK" ] || [ -e "$INPLACE_TAR" ]; then
+		inst=
+		for s in a b; do [ "$(state $s)" = installing ] && inst="$inst $s"; done
+		rm -f "$INPLACE_MARK" "$INPLACE_TAR" "$INPLACE_TRIES"
+		sync
+		if [ -n "$inst" ]; then
+			echo "slotctl: in-place install canceled; slot${inst} stays \"installing\" and is not booted (empty it and slotctl install a rootfs)"
+		else
+			echo "slotctl: in-place install canceled; the running slot stays as it is"
+		fi
+	else
+		rm -f "$INPLACE_TRIES"
+		echo "slotctl: no in-place install was staged"
+	fi
+}
+
+cmd_inplace_apply() {
+	check
+	[ -e "$INPLACE_MARK" ] || return 0
+	t=$(mark slot); sum=$(mark sha256); size=$(mark size)
+	case "$size" in ''|*[!0-9]*) size=;; esac
+	if ! valid_slot "$t" || [ -z "$size" ] || [ -z "$sum" ]; then
+		# A marker cut short before it reached the disk: nothing it says can be trusted. Dropped, so
+		# updates are not stuck "already staged"; the slot is not touched.
+		echo "slotctl: WARNING: inplace.pending is damaged (slot '$t', size '$size'): dropped with its tarball; no slot was touched" >&2
+		rm -f "$INPLACE_MARK" "$INPLACE_TAR" "$INPLACE_TRIES"
+		sync
+		return 0
+	fi
+	st=$(state $t)
+	have=$(wc -c < "$INPLACE_TAR" 2>/dev/null | tr -d ' ')
+	if [ "$sum" = - ] || [ -z "$sum" ]; then
+		# No hash was recorded. Only a ramdisk with no sha256sum at all may go on, by size, and says so.
+		if have_sha; then
+			rm -f "$INPLACE_MARK" "$INPLACE_TAR" "$INPLACE_TRIES"
+			sync
+			echo "slotctl: the staged tarball has no sha256 recorded but sha256sum is here: refusing it; slot $t was not touched and boots as before" >&2
+			return 0
+		fi
+		echo "slotctl: WARNING: no sha256sum on this ramdisk: the staged tarball is checked by size only" >&2
+		sum=-
+	fi
+	if [ ! -f "$INPLACE_TAR" ] || [ "$have" != "$size" ] || { [ "$sum" != - ] && [ "$(sum_of "$INPLACE_TAR")" != "$sum" ]; }; then
+		if [ "$st" = installing ]; then
+			die "in-place install of slot $t was cut off and its tarball is missing or damaged: staying in rescue (see docs/install-cannoli.md, Updates with Fire OS kept)"
+		fi
+		rm -f "$INPLACE_MARK" "$INPLACE_TAR" "$INPLACE_TRIES"
+		sync
+		echo "slotctl: the staged tarball is unusable; slot $t was not touched and boots as before" >&2
+		return 0
+	fi
+	n=$(cat "$INPLACE_TRIES" 2>/dev/null || echo 0); n=$((n))
+	finished=
+	# A slot on trial after an attempt was made: the install finished and the power went before the clean-up.
+	# (State "good" with a marker and no attempts is the ordinary staged case, so the state alone says nothing.)
+	[ $n -ge 1 ] && case "$st" in trial*) finished=1;; esac
+	[ $n -ge $INPLACE_MAX ] && [ "$st" != installing ] && finished=1
+	if [ -n "$finished" ]; then
+		# The install finished (the slot is on trial or good) and the power went before the clean-up.
+		rm -f "$INPLACE_MARK" "$INPLACE_TAR" "$INPLACE_TRIES"
+		sync
+		echo "slotctl: the in-place install of slot $t had finished; the leftover marker and tarball are dropped"
+		return 0
+	fi
+	[ $n -lt $INPLACE_MAX ] || die "in-place install of slot $t failed $n times: staying in rescue (inplace-cancel drops it)"
+	# The attempt is counted before the unpack, so a power cut during it uses one of the INPLACE_MAX too.
+	put "$INPLACE_TRIES" $((n + 1))
+	set_state $t installing
+	sync
+	echo "slotctl: replacing slot $t in place (try $((n + 1)) of $INPLACE_MAX)"
+	empty_slot "$STORE/slots/$t"
+	mkdir -p "$STORE/slots/$t"
+	case "$INPLACE_TAR" in *.gz|*.tgz) z=-z;; *.xz) z=-J;; *) z=;; esac
+	tar $z -xf "$INPLACE_TAR" -C "$STORE/slots/$t" || { empty_slot "$STORE/slots/$t"; sync; die "unpacking failed; slot $t stays \"installing\", emptied"; }
+	rootfs_ok "$STORE/slots/$t" || { empty_slot "$STORE/slots/$t"; sync; die "the unpacked rootfs is incomplete; slot $t stays \"installing\""; }
+	set_state $t "trial $TRIES"
+	set_active $t
+	sync
+	rm -f "$INPLACE_MARK" "$INPLACE_TAR" "$INPLACE_TRIES"
+	sync
+	echo "slotctl: slot $t: $(release $t) — trial $TRIES; active: $(active)"
+	echo "slotctl: in-place install done"
 }
 
 cmd_commit() {
@@ -206,10 +388,16 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || usage
 cmd=$1; shift
+INPLACE_TAR=$STORE/inplace.tar.gz
+INPLACE_MARK=$STORE/inplace.pending
+INPLACE_TRIES=$STORE/inplace.attempts
 case "$cmd" in
 status) cmd_status;;
 next) cmd_next;;
 install) cmd_install "$@";;
+inplace) cmd_inplace "$@";;
+inplace-apply) cmd_inplace_apply;;
+inplace-cancel) cmd_inplace_cancel;;
 commit) cmd_commit;;
 switch) cmd_switch "$@";;
 rollback) cmd_rollback;;

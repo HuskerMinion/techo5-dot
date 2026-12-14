@@ -29,10 +29,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import default_dir, fail, head_is_android, md5, need, note, run_main, step  # noqa: E402
-from dotimage import (BOARD_NAMES, BOARD_TYPE_IDS, PARTS, PARTS_DONUT, donut_platform,  # noqa: E402
+from dotimage import (BOARD_NAMES, BOARD_TYPE_IDS, CANNOLI_TYPE_ID, PARTS, PARTS_DONUT, donut_platform,  # noqa: E402
                       is_techo5_image)
-
-CANNOLI_TYPE_ID = 'A4ZXE0RM7LQ7A'
 
 PROBE_SCRIPT = r'''
 echo type=$({ cat /proc/idme/device_type_id || cat /proc/device-tree/idme/device_type_id/value; } 2>/dev/null | tr -d '\000\r\n')

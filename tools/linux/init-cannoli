@@ -170,6 +170,17 @@ boot_slot() {
 	[ -n "$DATA_UP" ] || return 1
 	[ -e $S/.techo5-store ] || { say "no store on userdata ($S): rescue"; return 1; }
 	slot_volumes
+	# An in-place update staged by the running slot (slotctl inplace: a store with room for one slot only):
+	# with no slot mounted this is the one moment the slot can be replaced. The slot is "installing" until
+	# it is whole, which `slotctl next` never boots, so a failure here ends in rescue below, and a power cut
+	# repeats the unpack at the next boot. It is told apart from the one-boot rescue marker on purpose.
+	if [ -e $S/inplace.pending ]; then
+		applied=$(STORE=$S /usr/local/sbin/slotctl inplace-apply 2>&1 | $BB tr '\n' ' ')
+		say "in-place update staged: $applied"
+		# A new slot starts with a clean count, only when one was installed: a refused or damaged tarball
+		# leaves the old slot and its count as they were; one that failed stays "installing" and is not booted.
+		case "$applied" in *"in-place install done"*) echo "0 inplace" > $S/tries;; esac
+	fi
 	if [ -e $S/rescue ]; then
 		$BB rm -f $S/rescue
 		$BB sync
@@ -197,6 +208,8 @@ boot_slot() {
 	$BB mount --bind $root /newroot || { say "bind of slot $slot failed"; return 1; }
 	$BB mkdir -p /newroot/run/techo5 /newroot/store /newroot/data /newroot/dev /newroot/sys /newroot/proc /newroot/config
 	echo "$slot" > /newroot/run/techo5/slot
+	# Tells the daemon's updater this ramdisk finishes an in-place update (slotctl inplace-apply, above).
+	echo 1 > /newroot/run/techo5/inplace
 	# rbind: the slots on volumes of their own (slot_volumes) come along, for slotctl and the updater.
 	$BB mount -o rbind $STOREDIR /newroot/store || { say "bind of the store failed"; $BB umount /newroot; return 1; }
 	say "switching into slot $slot ($($BB cat $root/etc/techo5-release 2>/dev/null))"

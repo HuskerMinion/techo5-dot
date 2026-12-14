@@ -31,6 +31,9 @@ BOARD_TYPE_IDS = {
     'A32DOYMUN6DTXA': 'donut',
     'A1JJ0KFC4ZPNJ3': 'cupcake',
 }
+# The Echo Dot 5th gen (cannoli): NAND and UBI volumes, not eMMC, so it is not in BOARD_TYPE_IDS above;
+# update-boot.py hands it to update_boot_cannoli.py.
+CANNOLI_TYPE_ID = 'A4ZXE0RM7LQ7A'
 # What each board is called in what the tools say.
 BOARD_NAMES = {
     'biscuit': 'Echo Dot 2nd gen (biscuit)',

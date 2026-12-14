@@ -275,12 +275,86 @@ What changes once TECHO5 is the default:
   uboot_a that is neither image is taken as firebreak's. A reboot from TWRP that comes back in TWRP tells it
   the same, and it asks for Volume-Up to reach Fire OS.
 
+## Updates with Fire OS kept (in place)
+
+On a unit installed the default way, Fire OS stays in slot A and TECHO5's store shares the 192 MiB userdata
+with it: room for one root filesystem slot (on the first unit slot a took 87 MB and 70 MB stayed free). The
+A/B update that other Dots use cannot unpack a second one there. This build updates the running slot **in
+place** instead, and the update card says "installing" as before:
+
+1. The tarball is downloaded and checked (size and SHA-256) into the store's own `incoming` folder on userdata
+   (the store is a separate mount, so a download anywhere else would be copied, not moved, and need room twice). It needs its own size plus 8 MB
+   free, and the new tree, once unpacked, must fit in the room the running slot gives up: free space + the
+   slot's size - the tarball >= the tree + 10% + 8 MB. With the first unit's numbers (70 MB free, slot 87 MB,
+   tarball about 40 MB, tree about 90 MB) that is 117 MB against 107 MB needed. Nothing has been touched yet
+   if either check fails.
+2. `slotctl inplace` checks the tarball is a TECHO5 Dot rootfs, renames it into the store as `inplace.tar.gz`
+   (it refuses a tarball from outside the store rather than copy it) and writes the marker `inplace.pending` last. The running slot is not changed while it runs.
+3. The device reboots. The ramdisk (boot_b), before it picks a slot, finds the marker, sets the slot's state to
+   `installing`, unpacks the tarball over it, puts it on trial and removes the marker and tarball. The
+   reboot is what switches; nothing runs from the slot while it is replaced.
+4. The new slot boots on trial (two tries); once the daemon has stayed up 90 s it is committed.
+
+**If the power goes out:**
+- before step 2 finishes: the old slot is whole and boots as usual (a leftover tarball is swept at the next
+  update);
+- during the unpack: the slot is `installing`, which the ramdisk never boots. The next boot unpacks the
+  staged tarball again (up to three tries; a power cut during an unpack uses one of them, because the try is
+  counted before the unpack starts). A tarball that cannot be unpacked empties the half-written slot, so
+  the store is not left full. If the tarball is gone or three tries failed, the unit stays in the rescue
+  environment: Wi-Fi and SSH as in "Going back", `slotctl status` shows `installing`. Then:
+  - to **try again** with the tarball still in the store (`ls $S` shows `inplace.tar.gz` and
+    `inplace.pending`): `rm $S/inplace.attempts` and reboot. Do not run `slotctl inplace-cancel`: it deletes
+    the only copy of the tarball;
+  - to **install something else**: first empty the half slot (`rm -rf $S/slots/<x>/*`, with `<x>` the slot
+    `slotctl status` shows as `installing`) and `slotctl inplace-cancel`, then `slotctl install` a new
+    rootfs. `slotctl install` unpacks into the *other* slot, so while the half tree is still there the
+    store has no room for it (`S=/data/techo5-store/techo5` in the rescue environment);
+- on trial: **there is no old slot to fall back to.** If the new version does not stay up (it never reaches
+  90 s with the daemon running), its two tries run out, the slot is marked bad and the unit ends in the
+  rescue environment, with Wi-Fi and SSH but no TECHO5 system. To recover from rescue (`ssh root@<address>`;
+  `S=/data/techo5-store/techo5`):
+  1. `slotctl -s $S status` shows which slot is bad. Copy a known good rootfs tarball into the store, for
+     example `scp techo5-cannoli-rootfs.tar.gz root@<address>:$S/incoming/` (make the folder first).
+  2. Empty the bad slot and forget it, so the install goes into it: `rm -rf $S/slots/<x>/*;
+     rm -f $S/slots/<x>.state $S/active`.
+  3. `slotctl -s $S install $S/incoming/techo5-cannoli-rootfs.tar.gz`, then `reboot`.
+  In-place updates also need the slot and the store on one filesystem (userdata); a unit whose slots have
+  volumes of their own (the TECHO5-only step below) updates A/B with a rollback instead.
+
+Fire OS is untouched throughout: power on with Volume-Up (or without it, on a unit not set to boot TECHO5
+by default) to reach it. There is no previous version to roll back to with one slot, since the old tree
+is gone once the unpack starts.
+
+This needs a `boot_b` whose ramdisk knows `inplace-apply` (this release or later; the update card says so
+if it is older). Update it once from a computer, with the unit running TECHO5 and its SSH switch on. It
+needs the installer's backup of the unit (`backups/<serial>/m0`) and the build inputs (`tools/fetch-inputs.py
+--device dot` in TECHO5); the rescue keeps the Wi-Fi program it has today unless you pass one of your own.
+
+1. A dry run first, which changes nothing on the unit or the computer:
+   `python3 tools/update-boot.py --serial <serial> --address <address> --dry-run`. It builds the new image,
+   checks it fits, and lists how its ramdisk differs from the one the unit boots. The rescue's programs,
+   drivers and firmware must not differ at all (it stops if they do); other differences, such as a newer
+   library from a package update, are listed under a short digest.
+2. If the list looks right, the same command without `--dry-run`, plus `--accept-ramdisk-changes <digest>`
+   with the digest from step 1. It keeps the old image as `boot_b-prev.img` in the store and on the
+   computer, writes boot_b with `ubiblock update`, reads it back by sha256 (and writes the old one back if
+   the readback differs) and leaves the reboot to you. Do not unplug the unit while it writes.
+3. Reboot the unit. Updates from Home Assistant then go in place.
+
+Re-running the installer does the same. After the new boot_b has booted healthy,
+`python3 tools/update-boot.py --serial <serial> --address <address> --forget-previous` removes
+`boot_b-prev.img` from the unit's store (it checks that boot_b still holds what was written, that the unit
+rebooted since, and that the booted slot is good); the copy on the computer stays. The TECHO5-only step
+below stays optional: it gives each slot a volume of its own and so keeps A/B updates with a rollback, at
+the cost of Fire OS.
+
 ## TECHO5 only: no Fire OS, and the slots on its volumes (optional)
 
 A unit can drop Fire OS altogether, as the Echo Dot 3rd gen does: no button reaches it, and its two system
 volumes (`system_a`, `system_b`, about 125 MB each) become TECHO5's root filesystem slots. Userdata
 (192 MiB, shared with Fire OS's files and the store) holds one slot with little to spare: on the first unit,
-slot a took 87 MB and 70 MB stayed free, so an update had no room. After the change each slot has a volume
+slot a took 87 MB and 70 MB stayed free, so an A/B update had no room (updates then run in place, see above). After the change each slot has a volume
 of its own (about 114 MB of UBIFS, 49 MB free with today's root filesystem) and userdata keeps the rest.
 
 Done on the first unit, from TECHO5 over SSH, in this order:

@@ -148,8 +148,10 @@ foreach ($m in (Get-Content $cannoliOrder | Where-Object { $_.Trim() })) {
 }
 if (-not (Test-Path $CannoliBtModulesSource)) { throw "no Echo Dot 5 module source at ${CannoliBtModulesSource}: build-cannoli-bt-modules.sh --source-tarball writes it" }
 
-$branch = (git -C $Techo5 branch --show-current).Trim()
-if ($branch -notin 'main', 'dot/mic-average') { throw "$Techo5 is on '$branch', not main or dot/mic-average" }
+$branch = "$(git -C $Techo5 branch --show-current)".Trim()  # empty, not null, when detached
+# A detached checkout is fine only at this release's tag (rebuilding a release that main has moved past).
+$atTag = (-not $branch) -and ((git -C $Techo5 rev-list -n 1 "refs/tags/$tag" 2>$null) -eq (git -C $Techo5 rev-parse HEAD))
+if (-not $atTag -and $branch -notin 'main', 'dot/mic-average') { throw "$Techo5 is on '$branch', not main, dot/mic-average or tag $tag" }
 if (git -C $Techo5 status --porcelain -- echod cmd tools/vendorwake) { throw "$Techo5 has uncommitted daemon or vendor-wake helper changes; commit them first" }
 if (git -C $root status --porcelain -- tools) { throw "this repository has uncommitted tool changes; commit them first" }
 $commit = (git -C $Techo5 rev-parse --short HEAD).Trim()

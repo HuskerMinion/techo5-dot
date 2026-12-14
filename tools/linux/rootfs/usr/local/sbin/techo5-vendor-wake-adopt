@@ -155,7 +155,7 @@ bb mkdir -p -m 700 "$MNT"
 bb chmod 700 "$MNT"
 MNT_MADE=1
 
-if [ ! -b "$SYSTEM" ] || ! bb mount -t ext4 -o ro,noatime "$SYSTEM" "$MNT" 2>/dev/null; then
+if [ ! -b "$SYSTEM" ] || ! bb mount -t ext4 -o ro,noatime,nosuid,nodev,noexec,noload "$SYSTEM" "$MNT" 2>/dev/null; then
 	echo "no Fire OS system on this unit" >&2
 	exit 5
 fi

@@ -192,7 +192,7 @@ bb mkdir -p -m 700 "$MNT"
 bb chmod 700 "$MNT"
 MNT_MADE=1
 
-if ! bb mount -t squashfs -o ro "$blk" "$MNT" 2>/dev/null; then
+if ! bb mount -t squashfs -o ro,nosuid,nodev,noexec "$blk" "$MNT" 2>/dev/null; then
 	echo "no Fire OS system on this unit" >&2
 	exit 5
 fi

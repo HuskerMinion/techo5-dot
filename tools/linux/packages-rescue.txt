@@ -1,4 +1,4 @@
-dbus-libs-1.16.2-r2.apk
+dbus-libs-1.16.6-r0.apk
 dropbear-2026.91-r0.apk
 iptables-1.8.13-r0.apk
 iptables-legacy-1.8.13-r0.apk

@@ -143,6 +143,10 @@ Known limits:
 
 - Bluetooth is not working yet (the stack needs building for the 4.9 kernel).
 - The 3.5 mm jack is not wired.
+- With Fire OS kept, userdata holds one slot, so a Home Assistant update stops with "no room for the new
+  slot". Updating in place, as the Echo Dot 5th gen does, will follow in an upcoming release. Until then,
+  run the installer again with the new release's root filesystem: it replaces the slot and keeps the Home
+  Assistant key. A Dot running TECHO5 only (below) updates from Home Assistant as usual.
 - Tested on two units so far.
 
 ## TECHO5 only (optional)

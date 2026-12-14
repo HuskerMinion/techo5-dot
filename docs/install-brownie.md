@@ -73,8 +73,11 @@ everything on your computer from Amazon's public 8349 OTA, which it fetches from
 - **The build inputs** from [building.md](building.md): `inputs/` filled by TECHO5's `tools/fetch-inputs.py --device dot`, and the
   patched `wpa_supplicant` (`tools/linux/build-wpa-supplicant.sh`). Alpine's stock one does not join Wi-Fi
   on the Dot 4's MT7663.
-- **The root filesystem** (no release carries one for this device yet): echod built from TECHO5 with
-  `-tags dot,cannoli,brownie`, then
+- **The root filesystem**: the latest release at
+  https://github.com/HuskerMinion/techo5-dot/releases carries `techo5-brownie-rootfs-<version>.tar.gz`,
+  its root filesystem, and `echod-arm-brownie`, its daemon (built `-tags dot,cannoli,brownie`). Download
+  the root filesystem and pass it to the installer as `--rootfs`, as the examples below do.
+  To build it yourself instead: echod built from TECHO5 with `-tags dot,cannoli,brownie`, then
   ```
   python3 tools/linux/build-dot-rootfs.py --board brownie --daemon <echod-brownie> --release <version> \
       --out build/techo5-brownie-rootfs.tar.gz
@@ -88,10 +91,10 @@ Rehearse first: `--dry-run` fetches the OTA and builds everything, and touches n
 
 ```
 python3 tools/install-brownie.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \
-    --rootfs build/techo5-brownie-rootfs.tar.gz --dry-run
+    --rootfs techo5-brownie-rootfs-<version>.tar.gz --dry-run
 
 python3 tools/install-brownie.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \
-    --rootfs build/techo5-brownie-rootfs.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
+    --rootfs techo5-brownie-rootfs-<version>.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
 ```
 
 It stops at the first thing not right, and asks for the Dot to be **power-cycled twice**:
@@ -136,8 +139,11 @@ Since v1.0.93 the microphone array's geometry is measured, so the wake word's di
 work as on the other Dots; since v1.0.97 the speaker plays Fire OS's own tuning for this board, with its
 excursion limiter (#913).
 
-Not yet: **Bluetooth** (the stack needs building for the 4.9 kernel), the **3.5 mm output**, signed
-releases and updates for this device.
+Known limits:
+
+- Bluetooth is not working yet (the stack needs building for the 4.9 kernel).
+- The 3.5 mm jack is not wired.
+- Tested on two units so far.
 
 ## TECHO5 only (optional)
 

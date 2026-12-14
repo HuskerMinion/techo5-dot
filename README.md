@@ -68,7 +68,7 @@ Echo Show 5. Both run the same daemon source, built per device.
 > **Status: in daily use.** Everything marked ✅ below was verified on a bench Echo Dot 2nd gen
 > that came from Fire OS 6574.1, and the installer and updates on two more. Expect rough edges, and
 > keep your backups. The Echo 2nd gen (one unit), the Echo Dot 3rd gen (two units), the Echo Input (one
-> unit), the Echo Dot 5th gen (several units across board revisions) and the Echo Dot 4th gen (one unit)
+> unit), the Echo Dot 5th gen (several units across board revisions) and the Echo Dot 4th gen (two units)
 > are supported too; see [Echo 2nd gen](#echo-2nd-gen), [Echo Dot 3rd gen](#echo-dot-3rd-gen),
 > [Echo Input](#echo-input), [Echo Dot 4th gen](#echo-dot-4th-gen) and [Echo Dot 5th gen](#echo-dot-5th-gen).
 
@@ -445,26 +445,29 @@ differs from Laser, is in
 [the rooting write-up](https://github.com/Gamer92000/echo-dot-assist/discussions/305).
 
 ```
-python3 tools/install-brownie.py --rootfs build/techo5-brownie-rootfs.tar.gz --dry-run
-python3 tools/install-brownie.py --rootfs build/techo5-brownie-rootfs.tar.gz
+python3 tools/install-brownie.py --rootfs techo5-brownie-rootfs-<version>.tar.gz --dry-run
+python3 tools/install-brownie.py --rootfs techo5-brownie-rootfs-<version>.tar.gz
 ```
 
 [docs/install-brownie.md](docs/install-brownie.md) has what you need first (USB wires on the board's
 pads, once per unit), every step, and `--select-a`, which sends the unit back to Fire OS.
 
+The latest techo5-dot release carries the brownie root filesystem (`techo5-brownie-rootfs-<version>.tar.gz`)
+and its `echod-arm-brownie` daemon, so the commands above install straight from the downloaded file, and
+afterwards updates come from Home Assistant like the other Dots'. Known limits: Bluetooth is not working
+yet, and the 3.5 mm jack is not wired. Tested on two units so far.
+
 - **Works:** the wake word and Assist, the speaker (TAS5805M) with Fire OS's own tuning, the four
   microphones with the wake word's direction and the beam, the LED ring, the buttons, the light sensor
   and Wi-Fi.
-- **Not yet:** Bluetooth, the 3.5 mm output, signed
-  releases and updates from Home Assistant (a new root filesystem goes in over the network by hand for
-  now).
+- **Not yet:** Bluetooth, the 3.5 mm output.
 - **Optional, TECHO5 only:** `--techo5-only` puts TECHO5 in both boot slots instead of keeping Fire OS
   in slot A, so a bad update falls back to TECHO5. Fire OS does not start again after it
   ([docs/install-brownie.md](docs/install-brownie.md)).
 
-> **Working on one unit**, on Fire OS NS6575/8349. Before soldering, tape over the 12 V pad (TM91) next
-> to the USB pads: 12 V on the USB lines killed the first board. Please open an issue with what worked
-> and what didn't.
+> **Working on two units**, on Fire OS NS6575/8349 and NS65751/8888. Before soldering, tape over the
+> 12 V pad (TM91) next to the USB pads: 12 V on the USB lines killed the first board. Please open an
+> issue with what worked and what didn't.
 
 ### Echo Dot 5th gen
 

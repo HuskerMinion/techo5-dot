@@ -26,6 +26,10 @@
     techo5-cannoli-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board cannoli), with
                                       the Bluetooth stack for its stock 5.4.86 kernel as modules (GPL-2.0)
     techo5-cannoli-bt-modules-source.tar.xz  the complete source of those modules (build-cannoli-bt-modules.sh)
+    echod-arm-brownie                 the Echo Dot 4th gen's daemon (-tags dot,cannoli,brownie)
+    techo5-brownie-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board brownie),
+                                      without a Bluetooth stack yet (its Wi-Fi/Bluetooth driver and
+                                      firmware stay on each unit)
     techo5-dot-rescue-apks.tar        the packages the rescue initramfs is built from
     manifest.json                     versions, URLs, sizes and sha256 of all of those (cmd/mkmanifest)
     manifest.json.sig                 the release key's ed25519 signature over manifest.json
@@ -84,9 +88,11 @@ param(
     # branch or by hand is stamped with another version, and Home Assistant would then offer the
     # update forever after it was installed.
     [string]$PrebuiltArmDot = '',
-    # The same for the Echo Dot 3's echod-arm-donut and Echo Dot 5's echod-arm-cannoli, from the same CI run.
+    # The same for the Echo Dot 3's echod-arm-donut, Echo Dot 5's echod-arm-cannoli and Echo Dot 4's
+    # echod-arm-brownie, from the same CI run.
     [string]$PrebuiltArmDonut = '',
     [string]$PrebuiltArmCannoli = '',
+    [string]$PrebuiltArmBrownie = '',
     # The sources of the programs the root filesystems carry built from others' sources (Shairport Sync,
     # nqptp, librespot; NOTICE), from TECHO5's tools/linux/third-party-sources.sh: their licenses want the
     # source beside the binaries. Published as techo5-third-party-sources.tar.gz.
@@ -157,7 +163,20 @@ if (git -C $root status --porcelain -- tools) { throw "this repository has uncom
 $commit = (git -C $Techo5 rev-parse --short HEAD).Trim()
 # The vendor-wake launcher and helper are built from this checkout, so with CI's daemons they must be
 # the tag's commit: the two share the helper protocol and the sandbox config.
-if ($PrebuiltArmDot -or $PrebuiltArmDonut -or $PrebuiltArmCannoli) {
+# Which board a prebuilt daemon is for: `gh attestation verify` only proves the file is one of the files CI
+# attested for the tag, and every board's daemon is, so a Dot 5 daemon passed as the Dot 4's would pass it.
+# CI's SHA256SUMS (downloaded beside the daemons from the same run) names each one: the file must be the
+# one under its own name.
+function Assert-PrebuiltIs([string]$Path, [string]$Name) {
+    $sums = Join-Path (Split-Path -Parent $Path) 'SHA256SUMS'
+    if (-not (Test-Path -LiteralPath $sums -PathType Leaf)) { throw "no SHA256SUMS beside ${Path}: download it from the same CI run" }
+    $line = Get-Content -LiteralPath $sums | Where-Object { $_ -match "^([0-9a-f]{64}) [ *]$([regex]::Escape($Name))$" } | Select-Object -First 1
+    if (-not $line) { throw "$sums has no line for $Name" }
+    $want = ($line -split '\s+')[0]
+    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+    if ($got -ne $want) { throw "$Path is not CI's $Name (sha256 $got, SHA256SUMS says $want)" }
+}
+if ($PrebuiltArmDot -or $PrebuiltArmDonut -or $PrebuiltArmCannoli -or $PrebuiltArmBrownie) {
     $tagCommit = (git -C $Techo5 rev-list -n 1 "refs/tags/$tag" 2>$null)
     if (-not $tagCommit -or $tagCommit.Trim() -ne (git -C $Techo5 rev-parse HEAD).Trim()) { throw "$Techo5 HEAD is not tag ${tag}: check out the tag so the vendor-wake helpers match CI's daemons" }
 }
@@ -170,6 +189,7 @@ if ($PrebuiltArmDot) {
     if (-not (Test-Path -LiteralPath $PrebuiltArmDot -PathType Leaf)) { throw "prebuilt binary not found: $PrebuiltArmDot" }
     & gh attestation verify $PrebuiltArmDot --repo HuskerMinion/techo5 --source-ref "refs/tags/$tag" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "$PrebuiltArmDot is not attested as built by CI from tag $tag" }
+    Assert-PrebuiltIs $PrebuiltArmDot 'echod-arm-dot'
     Copy-Item $PrebuiltArmDot (Join-Path $out 'echod-arm-dot') -Force
 } else {
     Write-Host "== building echod-arm-dot $Version (TECHO5 $commit)"
@@ -188,6 +208,7 @@ if ($PrebuiltArmDonut) {
     if (-not (Test-Path -LiteralPath $PrebuiltArmDonut -PathType Leaf)) { throw "prebuilt binary not found: $PrebuiltArmDonut" }
     & gh attestation verify $PrebuiltArmDonut --repo HuskerMinion/techo5 --source-ref "refs/tags/$tag" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "$PrebuiltArmDonut is not attested as built by CI from tag $tag" }
+    Assert-PrebuiltIs $PrebuiltArmDonut 'echod-arm-donut'
     Copy-Item $PrebuiltArmDonut (Join-Path $out 'echod-arm-donut') -Force
 } else {
     Write-Host "== building echod-arm-donut $Version (TECHO5 $commit)"
@@ -206,6 +227,7 @@ if ($PrebuiltArmCannoli) {
     if (-not (Test-Path -LiteralPath $PrebuiltArmCannoli -PathType Leaf)) { throw "prebuilt binary not found: $PrebuiltArmCannoli" }
     & gh attestation verify $PrebuiltArmCannoli --repo HuskerMinion/techo5 --source-ref "refs/tags/$tag" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "$PrebuiltArmCannoli is not attested as built by CI from tag $tag" }
+    Assert-PrebuiltIs $PrebuiltArmCannoli 'echod-arm-cannoli'
     Copy-Item $PrebuiltArmCannoli (Join-Path $out 'echod-arm-cannoli') -Force
 } else {
     Write-Host "== building echod-arm-cannoli $Version (TECHO5 $commit)"
@@ -213,6 +235,25 @@ if ($PrebuiltArmCannoli) {
     try {
         Push-Location (Join-Path $Techo5 'echod')
         & $Go build -tags dot,cannoli -trimpath -ldflags $ldflags -o (Join-Path $out 'echod-arm-cannoli') ./cmd/echod
+        if ($LASTEXITCODE -ne 0) { throw 'daemon build failed' }
+        Pop-Location
+    } finally {
+        $env:GOOS = $null; $env:GOARCH = $null; $env:GOARM = $null; $env:CGO_ENABLED = $null
+    }
+}
+if ($PrebuiltArmBrownie) {
+    Write-Host "== using prebuilt echod-arm-brownie (CI, tag $tag)"
+    if (-not (Test-Path -LiteralPath $PrebuiltArmBrownie -PathType Leaf)) { throw "prebuilt binary not found: $PrebuiltArmBrownie" }
+    & gh attestation verify $PrebuiltArmBrownie --repo HuskerMinion/techo5 --source-ref "refs/tags/$tag" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "$PrebuiltArmBrownie is not attested as built by CI from tag $tag" }
+    Assert-PrebuiltIs $PrebuiltArmBrownie 'echod-arm-brownie'
+    Copy-Item $PrebuiltArmBrownie (Join-Path $out 'echod-arm-brownie') -Force
+} else {
+    Write-Host "== building echod-arm-brownie $Version (TECHO5 $commit)"
+    $env:GOOS = 'linux'; $env:GOARCH = 'arm'; $env:GOARM = '7'; $env:CGO_ENABLED = '0'
+    try {
+        Push-Location (Join-Path $Techo5 'echod')
+        & $Go build -tags dot,cannoli,brownie -trimpath -ldflags $ldflags -o (Join-Path $out 'echod-arm-brownie') ./cmd/echod
         if ($LASTEXITCODE -ne 0) { throw 'daemon build failed' }
         Pop-Location
     } finally {
@@ -335,6 +376,23 @@ foreach ($h in 'pryon_stream', 'vendorwake-exec') {
 }
 if ($inCannoli -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsCannoli has no usr/local/sbin/techo5-vendor-wake-adopt" }
 Copy-Item -Force $CannoliBtModulesSource (Join-Path $out 'techo5-cannoli-bt-modules-source.tar.xz')
+$rootfsBrownie = Join-Path $out "techo5-brownie-rootfs-$Version.tar.gz"
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board brownie --bt-modules (Join-Path $out 'no-bt-modules-for-brownie') --daemon (Join-Path $out 'echod-arm-brownie') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --out $rootfsBrownie
+if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 4 root filesystem failed' }
+$release = (& tar -xzOf $rootfsBrownie ./etc/techo5-release) -join ''
+if ($release -notmatch "techo5-brownie $([regex]::Escape($Version)) ") { throw "the Echo Dot 4 root filesystem says '$release', not $Version" }
+$inBrownie = @(& tar -tzf $rootfsBrownie) -replace '^\./', ''
+# No Bluetooth stack is built for its 4.9 kernel yet (and none has its source published), so none may ship.
+$btInBrownie = @($inBrownie | Where-Object { $_ -match '(^|/)(bluetooth|hci_vhci|rfcomm|cmac|btmtk[^/]*|ecdh_generic|ecc)\.ko$' -or $_ -match '^usr/lib/techo5/modules/load-order$' })
+if ($btInBrownie.Count) { throw "$rootfsBrownie carries Bluetooth modules ($($btInBrownie -join ', ')), but the Echo Dot 4 ships none yet" }
+# Brownie carries mtd-utils-ubi (packages-brownie.txt) for ubiblock and ubiupdatevol, not cmd/ubiblock.
+foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp') {
+    if ($inBrownie -notcontains "usr/local/bin/$b") { throw "$rootfsBrownie has no usr/local/bin/${b}" }
+}
+foreach ($h in 'pryon_stream', 'vendorwake-exec') {
+    if ($inBrownie -notcontains "usr/local/lib/techo5/$h") { throw "$rootfsBrownie has no usr/local/lib/techo5/${h}" }
+}
+if ($inBrownie -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsBrownie has no usr/local/sbin/techo5-vendor-wake-adopt" }
 
 Write-Host "== Bluetooth kernel, rescue packages and checksums"
 Copy-Item -Force $Kernel (Join-Path $out 'techo5-dot-kernel-bt.zImage-dtb')
@@ -356,6 +414,7 @@ $from = "https://github.com/$repo/releases/download/$tag"
     -arm-dot (Join-Path $out 'echod-arm-dot') -rootfs-arm-dot $rootfs `
     -arm-donut (Join-Path $out 'echod-arm-donut') -rootfs-arm-donut $rootfsDonut `
     -arm-cannoli (Join-Path $out 'echod-arm-cannoli') -rootfs-arm-cannoli $rootfsCannoli `
+    -arm-brownie (Join-Path $out 'echod-arm-brownie') -rootfs-arm-brownie $rootfsBrownie `
     -asset (Join-Path $out 'techo5-dot-kernel-bt.zImage-dtb') -asset (Join-Path $out 'techo5-dot-kernel-bt-radar.zImage-dtb') `
     -asset (Join-Path $out 'techo5-dot-kernel-61-radar.zImage-dtb') `
     -asset (Join-Path $out 'techo5-dot-rescue-apks.tar') `
@@ -366,7 +425,8 @@ Get-Content (Join-Path $out 'manifest.json')
 
 $names = 'echod-arm-dot', "techo5-dot-rootfs-$Version.tar.gz", 'manifest.json', 'manifest.json.sig', 'techo5-dot-kernel-bt.zImage-dtb', 'techo5-dot-kernel-bt-radar.zImage-dtb', 'techo5-dot-kernel-61-radar.zImage-dtb', 'techo5-dot-kernel-61-radar-source.tar.xz', 'techo5-dot-rescue-apks.tar',
     'echod-arm-donut', "techo5-donut-rootfs-$Version.tar.gz", 'techo5-donut-bt-modules-source.tar.xz',
-    'echod-arm-cannoli', "techo5-cannoli-rootfs-$Version.tar.gz", 'techo5-cannoli-bt-modules-source.tar.xz'
+    'echod-arm-cannoli', "techo5-cannoli-rootfs-$Version.tar.gz", 'techo5-cannoli-bt-modules-source.tar.xz',
+    'echod-arm-brownie', "techo5-brownie-rootfs-$Version.tar.gz"
 if ($ThirdPartySources) {
     Copy-Item $ThirdPartySources (Join-Path $out 'techo5-third-party-sources.tar.gz') -Force
     $names += 'techo5-third-party-sources.tar.gz'
@@ -382,7 +442,7 @@ if ($DryRun) {
     return
 }
 Write-Host "== release $tag on $repo"
-$Notes += "`n`nThe Bluetooth kernel (techo5-dot-kernel-bt.zImage-dtb, Linux 3.18.19, GPL-2.0) is built by tools/linux/build-kernel.sh from Amazon's GPL source for the Echo Dot 2nd gen (Echo_Dot_src-6.5.7.1) with the configuration and backports in tools/linux. The Echo 2nd gen's (techo5-dot-kernel-bt-radar.zImage-dtb) is built the same way, by build-kernel.sh --board radar, from Amazon's GPL source for the Echo 2nd gen (Echo_v2_src-6.5.7.1). The Echo 2nd gen's Linux 6.1 kernel (techo5-dot-kernel-61-radar.zImage-dtb, GPL-2.0) is LibreEcho's (https://github.com/aslater3/LibreEcho-Linux, commit 56a648f00166012bb1dce18ef9636adb5c8dcafc) with the configuration in tools/linux/kernel-61-radar.fragment, built by tools/linux/build-kernel-61.sh. The Echo Dot 3rd gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, cmac.ko in techo5-donut-rootfs, Linux 4.4.22, GPL-2.0) are built by tools/linux/build-bt-modules.sh from Amazon's GPL source for the Echo Input (Echo_Input_src-6.5.4.7) with the Bluetooth sources it lacks from mainline 4.4.22; their complete source is techo5-donut-bt-modules-source.tar.xz. The Echo Dot 5th gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, ecdh_generic.ko, ecc.ko in techo5-cannoli-rootfs, Linux 5.4.86, GPL-2.0) are built by tools/linux/build-cannoli-bt-modules.sh from Amazon's GPL sources for the Echo Dot 5th gen (Echo_Dot_5th_Gen_src-6.5.7.1-20251027 and Echo_Dot_5th_Gen_src-6.5.5.5-20221208); their complete source is techo5-cannoli-bt-modules-source.tar.xz."
+$Notes += "`n`nThe Bluetooth kernel (techo5-dot-kernel-bt.zImage-dtb, Linux 3.18.19, GPL-2.0) is built by tools/linux/build-kernel.sh from Amazon's GPL source for the Echo Dot 2nd gen (Echo_Dot_src-6.5.7.1) with the configuration and backports in tools/linux. The Echo 2nd gen's (techo5-dot-kernel-bt-radar.zImage-dtb) is built the same way, by build-kernel.sh --board radar, from Amazon's GPL source for the Echo 2nd gen (Echo_v2_src-6.5.7.1). The Echo 2nd gen's Linux 6.1 kernel (techo5-dot-kernel-61-radar.zImage-dtb, GPL-2.0) is LibreEcho's (https://github.com/aslater3/LibreEcho-Linux, commit 56a648f00166012bb1dce18ef9636adb5c8dcafc) with the configuration in tools/linux/kernel-61-radar.fragment, built by tools/linux/build-kernel-61.sh. The Echo Dot 3rd gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, cmac.ko in techo5-donut-rootfs, Linux 4.4.22, GPL-2.0) are built by tools/linux/build-bt-modules.sh from Amazon's GPL source for the Echo Input (Echo_Input_src-6.5.4.7) with the Bluetooth sources it lacks from mainline 4.4.22; their complete source is techo5-donut-bt-modules-source.tar.xz. The Echo Dot 5th gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, ecdh_generic.ko, ecc.ko in techo5-cannoli-rootfs, Linux 5.4.86, GPL-2.0) are built by tools/linux/build-cannoli-bt-modules.sh from Amazon's GPL sources for the Echo Dot 5th gen (Echo_Dot_5th_Gen_src-6.5.7.1-20251027 and Echo_Dot_5th_Gen_src-6.5.5.5-20221208); their complete source is techo5-cannoli-bt-modules-source.tar.xz. The Echo Dot 4th gen's root filesystem (techo5-brownie-rootfs) is built by tools/linux/build-dot-rootfs.py --board brownie with no Bluetooth modules yet (each unit keeps its own kernel, Wi-Fi/Bluetooth driver, and firmware).`n`nEcho Dot 4th gen known limits: Bluetooth is not working yet, and the 3.5 mm jack is not wired. Its speaker plays Fire OS's own tuning, which the root filesystem adopts from the unit at its first start."
 $ghArgs = @('release', 'create', $tag) + $assets + @('--repo', $repo, '--title', "TECHO5 Dot $Version", '--notes', $Notes)
 # A version with a suffix (-rc.1, -beta) is a prerelease whether or not -Prerelease was given: GitHub
 # otherwise makes it /releases/latest, which is what the installers and every unit's updater follow.

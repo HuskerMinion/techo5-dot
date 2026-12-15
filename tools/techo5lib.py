@@ -1080,8 +1080,9 @@ class Console:
                     '   group or ModemManager (see docs/install.md); anywhere, another program holding the port, such as\n'
                     '   a terminal left open on it. It can be fixed while this waits.' % self.blocked)
         if not list_consoles(self.ids):
-            return ("no console from the unit has appeared on USB yet. Keep the USB cable in; the unit's screen shows\n"
-                    '   what it is doing (RESCUE when the rescue environment is up).')
+            return ('no console from the unit has appeared on USB yet (a USB serial device, 1d6b:0104 on the\n'
+                    '   Dots). Keep the USB cable in. In a virtual machine, pass that device (or the whole USB port)\n'
+                    "   to it as well. A unit with a screen shows RESCUE when the rescue environment is up.")
         return ''
 
     def find(self):

@@ -778,7 +778,9 @@ def _stage_and_write(a, ssh, remote, dev, writer_cmd, cur, new, want, image, pre
         fail('could not send the write script; nothing was written')
     launched.append(1)
     # The old answer must be gone before polling, or an earlier run's answer could be read as this one's.
-    rc, _ = remote('rm -f %s && nohup setsid sh %s >/dev/null 2>&1 </dev/null &' % (RESULT, sh_path))
+    # Only the script goes to the background: 'a && b &' would background the remove too (so it could
+    # land after a poll, and ssh would wait on the list's open output), and its exit code says nothing.
+    rc, _ = remote('rm -f %s || exit 1; nohup setsid sh %s >/dev/null 2>&1 </dev/null &' % (RESULT, sh_path))
     if rc != 0:
         fail('could not start the write script on the unit (ssh exit %d); check that %s is not held and %s is '
              'not there, then run this tool again; the previous image is %s here' % (rc, LOCK, RESULT, prev_local))

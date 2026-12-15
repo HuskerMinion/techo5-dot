@@ -56,6 +56,12 @@ $BB mount -t tmpfs -o mode=1777,size=1m tmpfs /dev/shm 2>/dev/null
 mounted /config || $BB mount -t configfs configfs /config 2>/dev/null
 # The ramdisk wrote which slot this is into /run before switching; read it before the tmpfs hides it.
 SLOT=$($BB cat /run/techo5/slot 2>/dev/null)
+# Likewise the flag with which the ramdisk says it finishes an in-place update (init-brownie); the daemon's
+# updater reads it from /run/techo5/inplace and without it never stages one.
+INPLACE=$($BB cat /run/techo5/inplace 2>/dev/null)
+# Taken out of the slot as it is read: it lives on the slot's own disk under the tmpfs, and a later boot by an
+# older ramdisk, which writes none, must not find this one and believe it.
+$BB rm -f /run/techo5/inplace
 # 0755, not the 1777 a tmpfs gets without a mode: root's scripts and the daemon use fixed names in
 # /run (the DHCP script, pid files), and the root filesystem runs users other than root (TECHO5's
 # feature/addons).
@@ -72,6 +78,7 @@ $BB mkdir -p /run/techo5
 # names in /tmp, where a link another user left would be written through as root.
 $BB chmod 700 /run/techo5
 [ -n "$SLOT" ] && echo "$SLOT" > /run/techo5/slot
+[ -n "$INPLACE" ] && echo "$INPLACE" > /run/techo5/inplace
 
 $BB --install -s 2>/dev/null
 for t in slotctl wifi-set to-fireos techo5-net techo5-wlan-mac techo5-bootslot techo5-only; do $BB ln -sfn /usr/local/sbin/$t /usr/sbin/$t; done

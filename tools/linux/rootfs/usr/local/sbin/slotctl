@@ -161,14 +161,64 @@ cmd_install() {
 # trial. Power lost at any point leaves either the old slot whole (no marker yet) or the marker, the
 # tarball and an "installing" slot, and the next apply starts the unpack again.
 INPLACE_MAX=3
+INPLACE_MARGIN=8388608
 
-# sha256 of a file, or "-" when nothing here can compute one. The ramdisk's applets may not be linked
-# into PATH, so its busybox is tried by name too.
-BBX=/bin/busybox.static
-have_sha() { command -v sha256sum >/dev/null 2>&1 || { [ -x $BBX ] && $BBX sha256sum /dev/null >/dev/null 2>&1; }; }
+# The ramdisk's applets may not be linked into PATH, so its busybox is tried by name too.
+BBX=${BBX:-/bin/busybox.static}
+bx() {
+	if command -v "$1" >/dev/null 2>&1; then
+		"$@"
+	elif [ -x "$BBX" ]; then
+		"$BBX" "$@"
+	else
+		return 127
+	fi
+}
+
+# gzip_unpacked <file>: unpacked size from a gzip file's 4-byte ISIZE trailer (mod 4 GiB).
+# Rejects non-gzip files and any file whose ISIZE is smaller than its compressed size (catches
+# multi-member and >4 GiB tarballs for any real rootfs).
+gzip_unpacked() {
+	[ -f "$1" ] || return 1
+	_gz_sz=$(bx wc -c < "$1" 2>/dev/null | bx tr -d ' \t')
+	case "$_gz_sz" in ''|*[!0-9]*) return 1;; esac
+	bx awk -v s="$_gz_sz" 'BEGIN { exit !(s+0 >= 18) }' || return 1
+	[ "$(bx head -c 2 "$1" | bx od -An -tx1 | bx tr -d ' \n')" = 1f8b ] || return 1
+	set -- $(bx tail -c 4 "$1" | bx od -An -tx1)
+	[ $# -eq 4 ] || return 1
+	case "$1$2$3$4" in ''|*[!0-9a-fA-F]*) return 1;; esac
+	_gz_u=$(bx awk -v b0="$((0x$1))" -v b1="$((0x$2))" -v b2="$((0x$3))" -v b3="$((0x$4))" \
+		'BEGIN { printf "%.0f\n", b0 + b1*256 + b2*65536 + b3*16777216 }')
+	case "$_gz_u" in ''|*[!0-9]*) return 1;; esac
+	bx awk -v u="$_gz_u" -v s="$_gz_sz" 'BEGIN { exit !(u+0 >= s+0 && u+0 > 0) }' || return 1
+	echo "$_gz_u"
+}
+
+# slot_bytes <dir>: apparent size of regular files in a slot (stat -c %s, not st_blocks: UBIFS
+# reports st_blocks rounded up to 4 KiB uncompressed, which would over-credit what emptying frees).
+slot_bytes() {
+	[ -d "$1" ] || { echo 0; return 0; }
+	if command -v stat >/dev/null 2>&1; then
+		bx find "$1" -xdev -type f -exec stat -c %s {} + 2>/dev/null | bx awk '{s+=$1} END {printf "%.0f\n", s+0}'
+	elif [ -x "$BBX" ]; then
+		bx find "$1" -xdev -type f -exec "$BBX" stat -c %s {} + 2>/dev/null | bx awk '{s+=$1} END {printf "%.0f\n", s+0}'
+	else
+		echo 0
+	fi
+}
+
+# store_free_bytes: available bytes on $STORE's filesystem from df -Pk.
+store_free_bytes() {
+	_df_kb=$(bx df -Pk "$STORE" 2>/dev/null | bx tail -n 1 | bx awk '{print $4}')
+	case "$_df_kb" in ''|*[!0-9]*) return 1;; esac
+	bx awk -v kb="$_df_kb" 'BEGIN { printf "%.0f\n", kb * 1024 }'
+}
+
+# sha256 of a file, or "-" when nothing here can compute one.
+have_sha() { command -v sha256sum >/dev/null 2>&1 || { [ -x "$BBX" ] && "$BBX" sha256sum /dev/null >/dev/null 2>&1; }; }
 sum_of() {
 	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
-	elif have_sha; then $BBX sha256sum "$1" | cut -d' ' -f1
+	elif have_sha; then "$BBX" sha256sum "$1" | cut -d' ' -f1
 	else echo -; fi
 }
 # inside_store <file>: the file's folder is the store itself or a folder in it, on the same mount (same
@@ -180,7 +230,7 @@ inside_store() {
 	case "$d/" in "$st"/*) ;; *) return 1;; esac
 	[ -n "$(stat -c %d "$d" 2>/dev/null)" ] && [ "$(stat -c %d "$d" 2>/dev/null)" = "$(stat -c %d "$st" 2>/dev/null)" ]
 }
-mark() { sed -n "s/^$1=//p" "$INPLACE_MARK" 2>/dev/null | head -1; }
+mark() { bx sed -n "s/^$1=//p" "$INPLACE_MARK" 2>/dev/null | bx head -n 1; }
 
 # rootfs_ok <slot dir>: the files a TECHO5 Dot rootfs always has.
 rootfs_ok() {
@@ -230,12 +280,14 @@ cmd_inplace() {
 	done
 	inside_store "$tar" || die "$tar is not inside $STORE (on its mount): staging would copy it, and the store has no room for two tarballs; download it into $STORE/incoming/"
 	size=$(wc -c < "$tar" | tr -d ' ')
+	unpacked=$(gzip_unpacked "$tar") || die "$tar has an unusable gzip unpacked size (ISIZE smaller than compressed size: multi-member or >4 GiB?)"
 	sum=$(sum_of "$tar")
 	[ "$sum" != - ] || echo "slotctl: warning: no sha256sum here; the staged tarball is checked by size only" >&2
 	rm -f "$INPLACE_TAR" "$INPLACE_TRIES"
 	mv -f "$tar" "$INPLACE_TAR" || die "could not stage $tar"
 	sync
-	printf 'slot=%s\nsha256=%s\nsize=%s\n' "$t" "$sum" "$size" > "$INPLACE_MARK.tmp" && mv -f "$INPLACE_MARK.tmp" "$INPLACE_MARK" || {
+	# Flush the temporary marker before renaming it into place so a power cut cannot leave a short marker.
+	printf 'slot=%s\nsha256=%s\nsize=%s\nunpacked=%s\n' "$t" "$sum" "$size" "$unpacked" > "$INPLACE_MARK.tmp" && sync && mv -f "$INPLACE_MARK.tmp" "$INPLACE_MARK" || {
 		rm -f "$INPLACE_MARK.tmp" "$INPLACE_MARK" "$INPLACE_TAR"; sync
 		die "could not write the in-place marker (no room?): the staged tarball was removed, nothing is staged"
 	}
@@ -275,7 +327,7 @@ cmd_inplace_apply() {
 		return 0
 	fi
 	st=$(state $t)
-	have=$(wc -c < "$INPLACE_TAR" 2>/dev/null | tr -d ' ')
+	have=$(bx wc -c < "$INPLACE_TAR" 2>/dev/null | bx tr -d ' ')
 	if [ "$sum" = - ] || [ -z "$sum" ]; then
 		# No hash was recorded. Only a ramdisk with no sha256sum at all may go on, by size, and says so.
 		if have_sha; then
@@ -310,6 +362,37 @@ cmd_inplace_apply() {
 		return 0
 	fi
 	[ $n -lt $INPLACE_MAX ] || die "in-place install of slot $t failed $n times: staying in rescue (inplace-cancel drops it)"
+	# Recheck free space before emptying the only good slot: staging may have run days earlier. Only
+	# before the first attempt: once a cut attempt has left the slot "installing", the room was checked
+	# before it emptied anything, and the retry empties the slot again before it unpacks. A recheck then
+	# would only measure half a tree against the store's free space, which on a compressing filesystem
+	# (UBIFS) comes back smaller than it went, and would leave the unit in rescue with no slot to boot
+	# though the same unpack fitted a moment ago (Dot 4 bench, 12-14). If it truly no longer fits, tar
+	# fails below and says so.
+	if [ "$st" != installing ]; then
+		# The staged tarball is already in $STORE, so available room after emptying is store free + slot size.
+		unpacked=$(mark unpacked)
+		case "$unpacked" in ''|*[!0-9]*) unpacked=;; esac
+		if [ -z "$unpacked" ] || ! bx awk -v u="$unpacked" -v s="$size" 'BEGIN { exit !(u+0 >= s+0 && u+0 > 0) }'; then
+			unpacked=$(gzip_unpacked "$INPLACE_TAR")
+		fi
+		free_b=$(store_free_bytes)
+		if [ -z "$unpacked" ] || [ -z "$free_b" ]; then
+			rm -f "$INPLACE_MARK" "$INPLACE_TAR" "$INPLACE_TRIES"
+			sync
+			echo "slotctl: in-place update skipped: not enough room to unpack; nothing was changed (could not determine unpacked size or free space)" >&2
+			return 0
+		fi
+		running_b=$(slot_bytes "$STORE/slots/$t")
+		need=$(bx awk -v u="$unpacked" -v m="$INPLACE_MARGIN" 'BEGIN { printf "%.0f\n", u + int(u / 10) + m }')
+		avail=$(bx awk -v f="$free_b" -v r="$running_b" 'BEGIN { printf "%.0f\n", f + r }')
+		if ! bx awk -v a="$avail" -v n="$need" 'BEGIN { exit !(a+0 >= n+0) }'; then
+			rm -f "$INPLACE_MARK" "$INPLACE_TAR" "$INPLACE_TRIES"
+			sync
+			echo "slotctl: in-place update skipped: not enough room to unpack; nothing was changed ($avail bytes available, $need needed)" >&2
+			return 0
+		fi
+	fi
 	# The attempt is counted before the unpack, so a power cut during it uses one of the INPLACE_MAX too.
 	put "$INPLACE_TRIES" $((n + 1))
 	set_state $t installing

@@ -1,6 +1,10 @@
 """Tests for the in-place install in slotctl (a store with room for one slot only), run against a store
 of its own in a temporary directory. Run: python3 -m unittest tools/test_slotctl_inplace.py"""
+import gzip
 import os
+import shlex
+import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -54,6 +58,17 @@ class InPlace(unittest.TestCase):
     def run_ctl(self, *args):
         env = dict(os.environ, SLOT_FILE=self.slotfile, **getattr(self, 'extra_env', {}))
         return subprocess.run(['sh', SLOTCTL, '-s', self.store, *args], env=env, capture_output=True, text=True)
+
+    def fake_df(self, free_kb):
+        bindir = os.path.join(self.d.name, 'bin')
+        os.makedirs(bindir, exist_ok=True)
+        df = os.path.join(bindir, 'df')
+        with open(df, 'w') as f:
+            f.write('#!/bin/sh\n'
+                    'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+                    'echo "fake 184320 100000 %d 50%% /store"\n' % free_kb)
+        os.chmod(df, 0o755)
+        self.extra_env = dict(getattr(self, 'extra_env', {}), PATH=bindir + ':' + os.environ['PATH'])
 
     def release(self):
         return open(os.path.join(self.store, 'slots', 'a', 'etc', 'techo5-release')).read()
@@ -153,7 +168,7 @@ class InPlace(unittest.TestCase):
         staged = os.path.join(self.store, 'inplace.tar.gz')
         data = open(staged, 'rb').read()[:60]  # cut short: a valid hash for what is there, an unreadable tar
         open(staged, 'wb').write(data)
-        self.put('inplace.pending', 'slot=a\nsha256=%s\nsize=%d' % (hashlib.sha256(data).hexdigest(), len(data)))
+        self.put('inplace.pending', 'slot=a\nsha256=%s\nsize=%d\nunpacked=10240' % (hashlib.sha256(data).hexdigest(), len(data)))
         r = self.run_ctl('inplace-apply')
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(self.get('slots/a.state'), 'installing')
@@ -254,23 +269,163 @@ class InPlace(unittest.TestCase):
         self.assertEqual(self.run_ctl('inplace-apply').returncode, 0)
         self.assertEqual(self.get('slots/a.state'), 'good')
 
+    def test_staging_records_unpacked_size_and_syncs_before_rename(self):
+        r = self.run_ctl('inplace', self.tar)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        staged = os.path.join(self.store, 'inplace.tar.gz')
+        with open(staged, 'rb') as f:
+            f.seek(-4, os.SEEK_END)
+            want = struct.unpack('<I', f.read(4))[0]
+        self.assertIn('unpacked=%d' % want, self.get('inplace.pending'))
+        src = open(SLOTCTL).read()
+        self.assertIn('> "$INPLACE_MARK.tmp" && sync && mv -f "$INPLACE_MARK.tmp" "$INPLACE_MARK"', src)
+
+    def test_apply_skips_when_store_has_no_room_and_leaves_slot_booting(self):
+        self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)
+        self.fake_df(1000)  # ~1 MiB free, below the 8 MiB margin + unpacked tree
+        r = self.run_ctl('inplace-apply')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('in-place update skipped: not enough room to unpack; nothing was changed', r.stderr)
+        self.assertNotIn('in-place install done', r.stdout)
+        self.assertEqual(self.release(), 'old')
+        self.assertEqual(self.get('slots/a.state'), 'good')
+        self.assertIsNone(self.get('inplace.pending'))
+        self.assertFalse(os.path.exists(os.path.join(self.store, 'inplace.tar.gz')))
+        self.assertEqual(self.run_ctl('next').stdout.strip(), 'a')
+
+    def test_apply_credits_running_slot_apparent_size(self):
+        pad = os.path.join(self.store, 'slots', 'a', 'pad.bin')
+        with open(pad, 'wb') as f:
+            f.write(b'\x00' * (4 << 20))
+        self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)
+        # 5000 KiB free alone is below the ~8.4 MiB needed, but + 4 MiB running slot fits.
+        self.fake_df(5000)
+        r = self.run_ctl('inplace-apply')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.release(), 'new')
+        self.assertEqual(self.get('slots/a.state'), 'trial 2')
+        self.assertIsNone(self.get('inplace.pending'))
+
+    def test_apply_tolerates_marker_without_unpacked_and_uses_gzip_isize(self):
+        self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)
+        lines = [l for l in self.get('inplace.pending').splitlines() if not l.startswith('unpacked=')]
+        self.put('inplace.pending', '\n'.join(lines))
+        self.fake_df(1000)
+        r = self.run_ctl('inplace-apply')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('in-place update skipped: not enough room to unpack; nothing was changed', r.stderr)
+        self.assertEqual(self.release(), 'old')
+        self.assertIsNone(self.get('inplace.pending'))
+
+        rootfs(self.tar, 'new')
+        self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)
+        lines = [l for l in self.get('inplace.pending').splitlines() if not l.startswith('unpacked=')]
+        self.put('inplace.pending', '\n'.join(lines))
+        self.fake_df(16000)
+        r = self.run_ctl('inplace-apply')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.release(), 'new')
+        self.assertEqual(self.get('slots/a.state'), 'trial 2')
+
+    def test_a_cut_retry_is_not_refused_by_the_room_recheck(self):
+        # A cut attempt leaves the slot "installing" and half emptied: free space + half a tree then reads
+        # smaller than it did before the first attempt (UBIFS compresses), so a recheck would strand the
+        # unit in rescue (Dot 4 bench 12-14). The room was checked before anything was emptied; the retry
+        # goes on, and tar itself fails if it truly no longer fits.
+        self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)
+        self.put('slots/a.state', 'installing')
+        self.put('inplace.attempts', '1')
+        self.fake_df(1000)
+        r = self.run_ctl('inplace-apply')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('not enough room', r.stderr + r.stdout)
+        self.assertIn('try 2 of', r.stdout)
+        self.assertEqual(self.release(), 'new')
+        self.assertEqual(self.get('slots/a.state'), 'trial 2')
+        self.assertIsNone(self.get('inplace.pending'))
+
+    def test_staging_refuses_multimember_gzip_with_small_isize(self):
+        with open(self.tar, 'ab') as f:
+            f.write(gzip.compress(b''))
+        r = self.run_ctl('inplace', self.tar)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('unpacked size', r.stderr)
+        self.assertIsNone(self.get('inplace.pending'))
+        self.assertTrue(os.path.exists(self.tar))
+
+    def test_apply_uses_bbx_fallback_when_tools_are_missing_from_path(self):
+        # Stage normally, then drop unpacked= so inplace-apply exercises gzip_unpacked, store_free_bytes
+        # and slot_bytes (including find -exec "$BBX" stat -c %s {} +) without those tools on PATH.
+        pad = os.path.join(self.store, 'slots', 'a', 'pad.bin')
+        with open(pad, 'wb') as f:
+            f.write(b'\x00' * (4 << 20))
+        self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)
+        lines = [l for l in self.get('inplace.pending').splitlines() if not l.startswith('unpacked=')]
+        self.put('inplace.pending', '\n'.join(lines))
+
+        min_bin = os.path.join(self.d.name, 'min-bin')
+        os.makedirs(min_bin)
+        for tool in ('sh', 'cat', 'rm', 'mv', 'mkdir', 'tar', 'gzip', 'sync', 'sed', 'grep', 'cut', 'sha256sum'):
+            real = shutil.which(tool)
+            if not real:
+                self.skipTest('missing %s on host PATH' % tool)
+            os.symlink(real, os.path.join(min_bin, tool))
+
+        bbx_log = os.path.join(self.d.name, 'bbx.log')
+        bbx = os.path.join(self.d.name, 'busybox.static')
+        host_path = os.environ['PATH']
+        with open(bbx, 'w') as f:
+            f.write('#!/bin/sh\n'
+                    'cmd=$1; shift\n'
+                    'echo "$cmd" >> %s\n'
+                    'if [ "$cmd" = df ]; then\n'
+                    '  echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+                    '  echo "fake 184320 100000 5000 50%% /store"\n'
+                    '  exit 0\n'
+                    'fi\n'
+                    'PATH=%s\n'
+                    'export PATH\n'
+                    'exec "$cmd" "$@"\n' % (shlex.quote(bbx_log), shlex.quote(host_path)))
+        os.chmod(bbx, 0o755)
+
+        self.extra_env = {'PATH': min_bin, 'BBX': bbx}
+        r = self.run_ctl('inplace-apply')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.release(), 'new')
+        self.assertEqual(self.get('slots/a.state'), 'trial 2')
+        self.assertIsNone(self.get('inplace.pending'))
+        used = set(open(bbx_log).read().splitlines())
+        for applet in ('wc', 'awk', 'head', 'od', 'tail', 'df', 'find', 'stat', 'tr'):
+            self.assertIn(applet, used, 'expected %s to run via BBX' % applet)
+
 
 BOOT = os.path.join(HERE, 'linux', 'rootfs-cannoli', 'etc', 'techo5', 'boot.sh')
+BOOT_BROWNIE = os.path.join(HERE, 'linux', 'rootfs-brownie', 'etc', 'techo5', 'boot.sh')
+INIT_BROWNIE = os.path.join(HERE, 'linux', 'init-brownie')
 
 
 class Ramdisk(unittest.TestCase):
     def test_boot_sh_carries_the_inplace_flag_over_the_run_tmpfs(self):
-        s = open(BOOT).read()
-        read = s.index('cat /run/techo5/inplace')
-        self.assertLess(read, s.index('mount -t tmpfs -o mode=0755 tmpfs /run'))
-        self.assertGreater(s.index('> /run/techo5/inplace'), s.index('mount -t tmpfs -o mode=0755 tmpfs /run'))
-        # The on-disk flag is removed before the tmpfs hides it, so an older ramdisk never inherits it.
-        self.assertLess(read, s.index('rm -f /run/techo5/inplace'))
-        self.assertLess(s.index('rm -f /run/techo5/inplace'), s.index('mount -t tmpfs -o mode=0755 tmpfs /run'))
+        for path in (BOOT, BOOT_BROWNIE):
+            s = open(path).read()
+            read = s.index('cat /run/techo5/inplace')
+            mount = s.index('mount -t tmpfs -o mode=0755 tmpfs /run')
+            self.assertLess(read, mount, path)
+            self.assertGreater(s.index('> /run/techo5/inplace'), mount, path)
+            # The on-disk flag is removed before the tmpfs hides it, so an older ramdisk never inherits it.
+            self.assertLess(read, s.index('rm -f /run/techo5/inplace'), path)
+            self.assertLess(s.index('rm -f /run/techo5/inplace'), mount, path)
 
-    def test_brownie_ramdisk_does_not_flag_inplace(self):
-        brownie = os.path.join(HERE, 'linux', 'init-brownie')
-        self.assertNotIn('inplace', open(brownie).read())
+    def test_brownie_ramdisk_applies_and_flags_inplace_without_slot_volumes(self):
+        s = open(INIT_BROWNIE).read()
+        self.assertLess(s.index('inplace-apply'), s.index('slotctl next 2>'))
+        self.assertLess(s.index('inplace-apply'), s.index('$S/rescue ]'))
+        self.assertIn('[ ! -e $S/slot-volumes ] && [ -e $S/inplace.pending ]', s)
+        self.assertIn('[ -e $S/slot-volumes ] || echo 1 > /newroot/run/techo5/inplace', s)
+        # Updating boot_b alone leaves an older system_b payload in place; payload() must keep boot_b's slotctl.
+        overlay = s.index('cp -a /payload/. /')
+        self.assertLess(s.index('/tmp/slotctl.ramdisk'), overlay)
+        self.assertGreater(s.rindex('/tmp/slotctl.ramdisk'), overlay)
 
     def test_init_applies_before_the_slot_is_chosen_and_flags_the_daemon(self):
         s = open(INIT).read()

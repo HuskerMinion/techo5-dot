@@ -454,11 +454,10 @@ pads, once per unit), every step, and `--select-a`, which sends the unit back to
 
 The latest techo5-dot release carries the brownie root filesystem (`techo5-brownie-rootfs-<version>.tar.gz`)
 and its `echod-arm-brownie` daemon, so the commands above install straight from the downloaded file, and
-afterwards updates come from Home Assistant like the other Dots' on a Dot running TECHO5 only. Known limits:
-Bluetooth is not working yet, the 3.5 mm jack is not wired, and a Dot that keeps Fire OS has room for one
-slot only, so its Home Assistant updates stop with "no room for the new slot" (updating in place, as on the
-Dot 5th gen, will follow in an upcoming release; until then, run the installer again with the new root
-filesystem). Tested on two units so far.
+afterwards updates come from Home Assistant like the other Dots': A/B with rollback on a Dot running TECHO5
+only, or in place with Fire OS kept (replacing the one slot on userdata; existing installs update `boot_b`
+once over SSH — see [docs/install-brownie.md](docs/install-brownie.md)). Known limits: Bluetooth is not
+working yet and the 3.5 mm jack is not wired. Tested on two units so far.
 
 - **Works:** the wake word and Assist, the speaker (TAS5805M) with Fire OS's own tuning, the four
   microphones with the wake word's direction and the beam, the LED ring, the buttons, the light sensor

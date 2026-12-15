@@ -34,6 +34,10 @@ BOARD_TYPE_IDS = {
 # The Echo Dot 5th gen (cannoli): NAND and UBI volumes, not eMMC, so it is not in BOARD_TYPE_IDS above;
 # update-boot.py hands it to update_boot_cannoli.py.
 CANNOLI_TYPE_ID = 'A4ZXE0RM7LQ7A'
+# The Echo Dot 4th gen (brownie): NAND and UBI volumes, not eMMC, so it is not in BOARD_TYPE_IDS above;
+# update-boot.py hands it to update_boot_brownie.py. Its /proc/idme/device_type_id was read off a unit
+# (2026-12-14); a unit reporting another id is still recognized by /etc/techo5-release.
+BROWNIE_TYPE_IDS = ('A2U21SRK4QGSE1',)
 # What each board is called in what the tools say.
 BOARD_NAMES = {
     'biscuit': 'Echo Dot 2nd gen (biscuit)',

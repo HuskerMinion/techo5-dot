@@ -295,6 +295,10 @@ place** instead, and the update card says "installing" as before:
    reboot is what switches; nothing runs from the slot while it is replaced.
 4. The new slot boots on trial (two tries); once the daemon has stayed up 90 s it is committed.
 
+Updating in place keeps no older copy to fall back to: if a new release fails to boot twice, the unit stops
+in the rescue system (SSH works there) and the way back is to run `install-cannoli.py` again with a root
+filesystem, or go back to Fire OS.
+
 **If the power goes out:**
 - before step 2 finishes: the old slot is whole and boots as usual (a leftover tarball is swept at the next
   update);
@@ -326,28 +330,45 @@ Fire OS is untouched throughout: power on with Volume-Up (or without it, on a un
 by default) to reach it. There is no previous version to roll back to with one slot, since the old tree
 is gone once the unpack starts.
 
-This needs a `boot_b` whose ramdisk knows `inplace-apply` (this release or later; the update card says so
-if it is older). Update it once from a computer, with the unit running TECHO5 and its SSH switch on. It
-needs the installer's backup of the unit (`backups/<serial>/m0`) and the build inputs (`tools/fetch-inputs.py
+This needs both a `boot_b` whose ramdisk knows `inplace-apply` and a running release whose daemon and
+`slotctl` know in-place updates (this release or later). A unit already in the field runs a release that
+predates in-place updates: Home Assistant's updater runs the daemon and `slotctl` already on the unit, so
+updating `boot_b` alone still leaves the next Home Assistant update trying A/B and failing with "no room for
+the new slot". Update `boot_b` and stage the new release once from a computer, with the unit running TECHO5
+and its SSH switch on. It needs the release's root filesystem (`techo5-cannoli-rootfs-<version>.tar.gz`),
+the installer's backup of the unit (`backups/<serial>/m0`) and the build inputs (`tools/fetch-inputs.py
 --device dot` in TECHO5); the rescue keeps the Wi-Fi program it has today unless you pass one of your own.
 
 1. A dry run first, which changes nothing on the unit or the computer:
-   `python3 tools/update-boot.py --serial <serial> --address <address> --dry-run`. It builds the new image,
-   checks it fits, and lists how its ramdisk differs from the one the unit boots. The rescue's programs,
-   drivers and firmware must not differ at all (it stops if they do); other differences, such as a newer
-   library from a package update, are listed under a short digest.
-2. If the list looks right, the same command without `--dry-run`, plus `--accept-ramdisk-changes <digest>`
-   with the digest from step 1. It keeps the old image as `boot_b-prev.img` in the store and on the
-   computer, writes boot_b with `ubiblock update`, reads it back by sha256 (and writes the old one back if
-   the readback differs) and leaves the reboot to you. Do not unplug the unit while it writes.
-3. Reboot the unit. Updates from Home Assistant then go in place.
+   `python3 tools/update-boot.py --serial <serial> --address <address> --stage techo5-cannoli-rootfs-<version>.tar.gz --dry-run`.
+   It builds the new `boot_b`, checks it fits, checks the tarball's board, that the store is one volume (not
+   TECHO5 only) and that the store has room, and lists how the ramdisk differs from the one the unit boots.
+   The rescue's programs, drivers and firmware must not differ at all (it stops if they do); other
+   differences, such as a newer library from a package update, are listed under a short digest.
+2. If the list looks right, run the same command without `--dry-run`, plus `--accept-ramdisk-changes <digest>`
+   with the digest from step 1 (if one was printed) and `--stage techo5-cannoli-rootfs-<version>.tar.gz`. It
+   keeps the old image as `boot_b-prev.img` in the store and on the computer, writes `boot_b` with
+   `ubiblock update`, reads it back by sha256 (and writes the old one back if the readback differs), then
+   copies the release tarball into the store, stages it with this checkout's `slotctl inplace`, checks the
+   marker and leaves the reboot to you. Do not unplug the unit while it writes: a power cut during the
+   `boot_b` write itself can leave `boot_b` unreadable, and the way back is to boot Fire OS in slot A (power
+   on without Volume-Up, or holding Volume-Up if TECHO5 is the default) and re-run `install-cannoli.py` (or
+   write `backups/<serial>/boot_b-prev.img` with `ubiupdatevol`, as "Going back" does for `twrp-boot_b.img`),
+   or firebreak's BL2 route over the soldered USB pads (`firebreak restore` or `uv run firebreak unlock
+   --device cannoli`, in "Going back") if Fire OS cannot be reached.
+3. Restart the Dot. The new `boot_b` unpacks the staged release at the next boot, and Home Assistant handles
+   every update after that in place.
 
-Re-running the installer does the same. After the new boot_b has booted healthy,
+Re-running the installer does the same. If `boot_b` already holds an in-place-capable ramdisk, `--stage-only
+--stage techo5-cannoli-rootfs-<version>.tar.gz` stages the release without rewriting `boot_b`. After the new
+`boot_b` and release have booted healthy,
 `python3 tools/update-boot.py --serial <serial> --address <address> --forget-previous` removes
-`boot_b-prev.img` from the unit's store (it checks that boot_b still holds what was written, that the unit
-rebooted since, and that the booted slot is good); the copy on the computer stays. The TECHO5-only step
-below stays optional: it gives each slot a volume of its own and so keeps A/B updates with a rollback, at
-the cost of Fire OS.
+`boot_b-prev.img` from the unit's store (it checks that `boot_b` still holds what was written, that the unit
+rebooted since, and that the booted slot is good) and frees the ~12 MB the previous image holds, which
+updates need; the copy on the computer stays. (If a tight store cannot hold both `boot_b-prev.img` and the
+tarball at once, update `boot_b` without `--stage`, reboot, run `--forget-previous`, and then run
+`--stage-only --stage <rootfs.tar.gz>`.) The TECHO5-only step below stays optional: it gives each slot a
+volume of its own and so keeps A/B updates with a rollback, at the cost of Fire OS.
 
 ## TECHO5 only: no Fire OS, and the slots on its volumes (optional)
 

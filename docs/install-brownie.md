@@ -143,11 +143,112 @@ Known limits:
 
 - Bluetooth is not working yet (the stack needs building for the 4.9 kernel).
 - The 3.5 mm jack is not wired.
-- With Fire OS kept, userdata holds one slot, so a Home Assistant update stops with "no room for the new
-  slot". Updating in place, as the Echo Dot 5th gen does, will follow in an upcoming release. Until then,
-  run the installer again with the new release's root filesystem: it replaces the slot and keeps the Home
-  Assistant key. A Dot running TECHO5 only (below) updates from Home Assistant as usual.
+- With Fire OS kept, userdata holds one slot, so Home Assistant updates replace the running slot in place
+  instead of A/B (no automatic rollback to the old version; see "Updates with Fire OS kept (in place)"
+  below). A Dot running TECHO5 only (below) updates A/B with rollback as usual.
 - Tested on two units so far.
+
+## Updates with Fire OS kept (in place)
+
+On a unit installed the default way, Fire OS stays in slot A and TECHO5's store shares the ~180 MB userdata
+volume with it: room for one root filesystem slot (about 80 MB free beside it). The A/B update that other
+Dots use cannot unpack a second one there. This build updates the running slot **in place** instead, and the
+update card says "installing" as before:
+
+1. The tarball is downloaded and checked (size and SHA-256) into the store's own `incoming` folder on
+   userdata (the store is a separate mount, so a download anywhere else would be copied, not moved, and need
+   room twice). It needs its own size plus 8 MB free, and the new tree, once unpacked, must fit in the room
+   the running slot gives up: free space + the slot's size - the tarball >= the tree + 10% + 8 MB. Nothing
+   has been touched yet if either check fails.
+2. `slotctl inplace` checks the tarball is a TECHO5 Dot rootfs, renames it into the store as `inplace.tar.gz`
+   (it refuses a tarball from outside the store rather than copy it) and writes the marker `inplace.pending`
+   last. The running slot is not changed while it runs.
+3. The device reboots. The ramdisk (`boot_b`), before it picks a slot, finds the marker, sets the slot's
+   state to `installing`, unpacks the tarball over it, puts it on trial and removes the marker and tarball.
+   The reboot is what switches; nothing runs from the slot while it is replaced.
+4. The new slot boots on trial (two tries); once the daemon has stayed up 90 s it is committed.
+
+Updating in place keeps no older copy to fall back to: if a new release fails to boot twice, the unit stops
+in the rescue system (SSH works there) and the way back is to run `install-brownie.py` again with a root
+filesystem, or go back to Fire OS (`--select-a`).
+
+**If the power goes out:**
+- before step 2 finishes: the old slot is whole and boots as usual (a leftover tarball is swept at the next
+  update);
+- during the unpack: the slot is `installing`, which the ramdisk never boots. The next boot unpacks the
+  staged tarball again (up to three tries; a power cut during an unpack uses one of them, because the try is
+  counted before the unpack starts). A tarball that cannot be unpacked empties the half-written slot, so
+  the store is not left full. If the tarball is gone or three tries failed, the unit stays in the rescue
+  environment (Wi-Fi/SSH or USB console), where `slotctl -s $S status` shows `installing`
+  (`S=/data/techo5-store/techo5` in the rescue environment). Then:
+  - to **try again** with the tarball still in the store (`ls $S` shows `inplace.tar.gz` and
+    `inplace.pending`): `rm $S/inplace.attempts` and reboot. Do not run `slotctl inplace-cancel`: it deletes
+    the only copy of the tarball;
+  - to **install something else**: first empty the half slot (`rm -rf $S/slots/<x>/*`, with `<x>` the slot
+    `slotctl -s $S status` shows as `installing`) and `slotctl -s $S inplace-cancel`, then
+    `slotctl -s $S install` a new rootfs. `slotctl install` unpacks into the *other* slot, so while the half
+    tree is still there the store has no room for it;
+- on trial: **there is no old slot to fall back to.** If the new version does not stay up (it never reaches
+  90 s with the daemon running), its two tries run out, the slot is marked bad and the unit ends in the
+  rescue environment, with Wi-Fi/SSH and USB console but no TECHO5 system. To recover from rescue
+  (`ssh root@<address>` or USB console; `S=/data/techo5-store/techo5`):
+  1. `slotctl -s $S status` shows which slot is bad. Copy a known good rootfs tarball into the store, for
+     example `scp techo5-brownie-rootfs.tar.gz root@<address>:$S/incoming/` (make the folder first).
+  2. Empty the bad slot and forget it, so the install goes into it: `rm -rf $S/slots/<x>/*;
+     rm -f $S/slots/<x>.state $S/active`.
+  3. `slotctl -s $S install $S/incoming/techo5-brownie-rootfs.tar.gz`, then `reboot`.
+  In-place updates only run on the Fire-OS-kept layout (one filesystem on userdata, no `slot-volumes` marker);
+  a unit running TECHO5 only (below, with `system_a` mounted on `slots/b`) updates A/B with rollback instead.
+
+Fire OS is untouched throughout: `install-brownie.py --select-a` (in "Going back" below) reaches it. There
+is no previous TECHO5 version to roll back to with one slot, since the old tree is gone once the unpack starts.
+
+This needs both a `boot_b` whose ramdisk knows `inplace-apply` and a running release whose daemon and
+`slotctl` know in-place updates (this release or later). A unit already in the field runs a release that
+predates in-place updates: Home Assistant's updater runs the daemon and `slotctl` already on the unit, so
+updating `boot_b` alone still leaves the next Home Assistant update trying A/B and failing with "no room for
+the new slot". Update `boot_b` and stage the new release once from a computer, with the unit running TECHO5
+and its SSH switch on. It needs the release's root filesystem (`techo5-brownie-rootfs-<version>.tar.gz`),
+Fire OS 8349's stock `boot.img` (found in `backups/<serial>/` or `brownie-work/unit/boot.img` from
+`install-brownie.py`, or passed with `--boot`) and the build inputs (`tools/fetch-inputs.py --device dot` in
+TECHO5). No patched `wpa_supplicant` build is needed: `boot_b` holds the shell-only ramdisk while Wi-Fi, SSH
+and the DSP firmware remain in `system_b`'s payload.
+
+1. A dry run first, which changes nothing on the unit or the computer:
+   `python3 tools/update-boot.py --serial <serial> --address <address> --stage techo5-brownie-rootfs-<version>.tar.gz --dry-run`.
+   It builds the new `boot_b`, checks it fits, checks the tarball's board, that the store is one volume (not
+   TECHO5 only) and that the store has room, and lists how the ramdisk differs from the one the unit boots.
+   Critical rescue files must not differ at all (it stops if they do); other differences, such as a newer
+   library from a package update, are listed under a short digest.
+2. If the list looks right, run the same command without `--dry-run`, plus `--accept-ramdisk-changes <digest>`
+   if step 1 printed a digest and `--stage techo5-brownie-rootfs-<version>.tar.gz`. It keeps the old image as
+   `boot_b-prev.img` in the store and on the computer, writes `boot_b` with `ubiupdatevol`, reads it back by
+   sha256 (and writes the old one back if the readback differs), then copies the release tarball into the
+   store, stages it with this checkout's `slotctl inplace`, checks the marker and leaves the reboot to you.
+   Before it writes `boot_b`, it puts slot B on trial (`techo5-bootslot trial`: 3 tries, good bit cleared),
+   so if the new image, or a `boot_b` cut off mid-write, never comes up healthy, the bootloader falls back to
+   slot A (Fire OS) on the fourth start; a healthy boot marks slot B good again. Slot A must be bootable in
+   `misc` for this fallback (non-zero priority and either marked good or tries left); otherwise nothing is
+   written and the reason is shown. It also waits until the Dot has been up four minutes (or has said it is
+   healthy), so the running boot's own check cannot undo the trial; run it again then if it says so. Let
+   the first boot of the new image run for four minutes before you reboot or cut power: each start before
+   it is marked good uses up a try.
+   Do not unplug the unit while it writes. If a power cut leaves `boot_b` unreadable anyway, the trial above
+   brings Fire OS up after three starts; the preloader USB route (`install-brownie.py --select-a` to boot
+   Fire OS, or re-running `install-brownie.py` to rewrite `boot_b`) stays the way back if it does not.
+3. Restart the Dot. The new `boot_b` unpacks the staged release at the next boot, and Home Assistant handles
+   every update after that in place.
+
+Re-running `install-brownie.py` does the same. If `boot_b` already holds an in-place-capable ramdisk,
+`--stage-only --stage techo5-brownie-rootfs-<version>.tar.gz` stages the release without rewriting `boot_b`.
+After the new `boot_b` and release have booted healthy,
+`python3 tools/update-boot.py --serial <serial> --address <address> --forget-previous` removes
+`boot_b-prev.img` from the unit's store (it checks that `boot_b` still holds what was written, that the unit
+rebooted since, and that the booted slot is good) and frees the ~12 MB the previous image holds, which
+updates need; the copy on the computer stays. (If a tight store cannot hold both `boot_b-prev.img` and the
+tarball at once, update `boot_b` without `--stage`, reboot, run `--forget-previous`, and then run
+`--stage-only --stage <rootfs.tar.gz>`.) The TECHO5-only step below stays optional: it puts slot b on
+`system_a` and so keeps A/B updates with a rollback, at the cost of Fire OS.
 
 ## TECHO5 only (optional)
 

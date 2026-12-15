@@ -5,6 +5,7 @@
 #   techo5-bootslot mark-good               the booted slot is good (boot.sh, once the boot is healthy)
 #   techo5-bootslot install <boot> [<uboot>] a boot image (and loader) into the slot not booted, to be tried
 #   techo5-bootslot select a|b              that slot first from the next boot, the other its fallback
+#   techo5-bootslot trial                   put booted slot b on trial (3 tries), with slot a as fallback
 #
 # misc holds the boot control block at 0x360: magic 00 41 42 42, then one byte a slot, A at 0x365 and B at
 # 0x366: bits 0-3 its priority, 4-6 its tries left, 7 set once it has booted well. The Dot's LK reads it
@@ -26,38 +27,41 @@ A_AT=869            # 0x365
 B_AT=870            # 0x366
 TRIES=3
 
+SYS_UBI=${SYS_UBI:-/sys/class/ubi}
+DEV_DIR=${DEV_DIR:-/dev}
+WORK=${WORK:-/run/techo5/bootslot}
+
 die() { echo "techo5-bootslot: $*" >&2; exit 1; }
 
 vol() {
 	local v
-	for v in /sys/class/ubi/ubi0_*; do
-		[ "$(cat "$v/name" 2>/dev/null)" = "$1" ] && { echo "/dev/${v##*/}"; return 0; }
+	for v in "$SYS_UBI"/ubi0_*; do
+		[ "$(cat "$v/name" 2>/dev/null)" = "$1" ] && { echo "$DEV_DIR/${v##*/}"; return 0; }
 	done
 	return 1
 }
 
 command -v ubiupdatevol > /dev/null || die "no ubiupdatevol (mtd-utils-ubi) in this image"
 MISC=$(vol misc) || die "no misc volume"
-WORK=/run/techo5/bootslot
-mkdir -p -m 0700 $WORK
+mkdir -p -m 0700 "$WORK"
 # One at a time (boot.sh's mark-good, an install, techo5-only): each reads misc, changes two bytes and
 # writes it back whole. Each run's copies are its own.
-exec 9> $WORK/lock
+exec 9> "$WORK/lock"
 flock 9
 COPY=$WORK/misc.$$
-trap 'rm -f $COPY $COPY.new' EXIT
+trap 'rm -f "$COPY" "$COPY.new"' EXIT
 
 byte() { od -An -tu1 -j "$1" -N 1 "$2" | tr -d ' '; }
 
-SIZE=$(cat /sys/class/ubi/${MISC#/dev/}/data_bytes)
+SIZE=$(cat "$SYS_UBI/${MISC#$DEV_DIR/}/data_bytes")
 magic_ok() { [ "$(od -An -tx1 -j $MAGIC_AT -N 4 "$1" | tr -d ' ')" = 00414242 ]; }
 
 read_misc() {
-	cat $MISC > $COPY
-	[ "$(stat -c %s $COPY)" = "$SIZE" ] || die "misc read short"
-	magic_ok $COPY || die "misc has no boot control block (magic at 0x360)"
-	A=$(byte $A_AT $COPY)
-	B=$(byte $B_AT $COPY)
+	cat "$MISC" > "$COPY"
+	[ "$(stat -c %s "$COPY")" = "$SIZE" ] || die "misc read short"
+	magic_ok "$COPY" || die "misc has no boot control block (magic at 0x360)"
+	A=$(byte $A_AT "$COPY")
+	B=$(byte $B_AT "$COPY")
 }
 
 # booted: the slot the LK started. At boot that is the one of higher priority (the LK has already counted
@@ -66,9 +70,9 @@ read_misc() {
 # can write misc. Equal priorities are never written here.
 booted() {
 	local pa=$((A & 15)) pb=$((B & 15)) s
-	[ -s $WORK/booted ] && { cat $WORK/booted; return; }
+	[ -s "$WORK/booted" ] && { cat "$WORK/booted"; return; }
 	if [ $pa -gt $pb ]; then s=a; elif [ $pb -gt $pa ]; then s=b; else s=tie; fi
-	[ $s = tie ] || echo $s > $WORK/booted
+	[ $s = tie ] || echo $s > "$WORK/booted"
 	echo $s
 }
 
@@ -78,14 +82,14 @@ describe() { echo "priority $(($1 & 15)), $((($1 >> 4) & 7)) tries left, $([ $((
 # into misc, and read back. Nothing is written when nothing changes.
 write_misc() {
 	[ "$1" = "$A" ] && [ "$2" = "$B" ] && return 0
-	cp $COPY $COPY.new
-	printf "$(printf '\\%03o\\%03o' "$1" "$2")" | dd of=$COPY.new bs=1 seek=$A_AT conv=notrunc 2>/dev/null
-	[ "$(stat -c %s $COPY.new)" = "$SIZE" ] && magic_ok $COPY.new &&
-		[ "$(byte $A_AT $COPY.new)" = "$1" ] && [ "$(byte $B_AT $COPY.new)" = "$2" ] ||
+	cp "$COPY" "$COPY.new"
+	printf "$(printf '\\%03o\\%03o' "$1" "$2")" | dd of="$COPY.new" bs=1 seek=$A_AT conv=notrunc 2>/dev/null
+	[ "$(stat -c %s "$COPY.new")" = "$SIZE" ] && magic_ok "$COPY.new" &&
+		[ "$(byte $A_AT "$COPY.new")" = "$1" ] && [ "$(byte $B_AT "$COPY.new")" = "$2" ] ||
 		die "the new misc did not come out right; misc is unchanged"
-	ubiupdatevol $MISC $COPY.new
+	ubiupdatevol "$MISC" "$COPY.new"
 	sync
-	cmp -s $COPY.new $MISC || die "misc did not read back as written"
+	cmp -s "$COPY.new" "$MISC" || die "misc did not read back as written"
 	A=$1
 	B=$2
 }
@@ -93,6 +97,10 @@ write_misc() {
 # runnable <slot byte>: a slot not marked good with no tries left would be given up at once; it gets
 # its tries back.
 runnable() { if [ $(($1 & 128)) -eq 0 ] && [ $((($1 >> 4) & 7)) -eq 0 ]; then echo $(($1 | (TRIES << 4))); else echo $1; fi; }
+
+# is_runnable <slot byte>: true when the LK will try this slot (non-zero priority, and either marked
+# good or still holding tries).
+is_runnable() { [ $(($1 & 15)) -ne 0 ] && { [ $(($1 & 128)) -ne 0 ] || [ $((($1 >> 4) & 7)) -ne 0 ]; }; }
 
 # fit <file>: a FIT (a flattened device tree), as both the boot image and the loader are.
 fit() { [ "$(od -An -tx1 -N 4 "$1" | tr -d ' ')" = d00dfeed ]; }
@@ -102,8 +110,8 @@ put() {
 	local f="$1" v n d
 	v=$(vol "$2") || die "no $2 volume"
 	n=$(stat -c %s "$f")
-	d=/sys/class/ubi/${v#/dev/}
-	[ "$n" -le $(($(cat $d/reserved_ebs) * $(cat $d/usable_eb_size))) ] || die "$f is larger than $2"
+	d="$SYS_UBI/${v#$DEV_DIR/}"
+	[ "$n" -le $(($(cat "$d/reserved_ebs") * $(cat "$d/usable_eb_size"))) ] || die "$f is larger than $2"
 	ubiupdatevol "$v" "$f"
 	sync
 	[ "$(head -c "$n" "$v" | sha256sum | cut -d' ' -f1)" = "$(sha256sum < "$f" | cut -d' ' -f1)" ] ||
@@ -159,8 +167,18 @@ select)
 	else write_misc $(((a & ~15 & 255) | 14)) $(((b & ~15 & 255) | 15)); fi
 	echo "slot $2 first from the next boot"
 	;;
+trial)
+	s=$(booted)
+	[ "$s" = b ] || die "booted slot is $s, not b: refusing to put slot b on trial"
+	is_runnable $A || die "warning: slot a is not runnable as a fallback ($(describe $A)); misc is unchanged"
+	new_a=$A
+	if [ $((A & 15)) -ge 15 ]; then new_a=$(((A & ~15 & 255) | 14)); fi
+	new_b=$((15 | (TRIES << 4)))
+	write_misc $new_a $new_b
+	echo "slot b is on trial ($TRIES tries); slot a is its fallback"
+	;;
 *)
-	sed -n '2,8s/^# \{0,1\}//p' "$0"
+	sed -n '2,9s/^# \{0,1\}//p' "$0"
 	exit 2
 	;;
 esac

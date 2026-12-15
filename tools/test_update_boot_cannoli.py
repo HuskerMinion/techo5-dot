@@ -1,14 +1,19 @@
 """Tests for update-boot.py's Echo Dot 5th gen (cannoli) path (tools/update_boot_cannoli.py), against a fake
 unit: nothing here touches a device. Run: python3 -m unittest tools/test_update_boot_cannoli.py"""
+import gzip
 import hashlib
 import importlib.util
+import io
 import os
 import re
 import shutil
+import struct
+import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
-import tempfile
+from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest import mock
 
@@ -47,6 +52,29 @@ def fake_fit(label, techo5=True):
     return FIT + (8 + len(body)).to_bytes(4, 'big') + body
 
 
+def make_rootfs_tar(path, release='techo5-cannoli v1.0.99 (test)', extra_bytes=0):
+    with tarfile.open(path, 'w:gz') as t:
+        entries = {
+            'etc/techo5-release': (release + '\n').encode(),
+            'sbin/init': b'#!/bin/sh\n',
+            'usr/local/bin/echod': b'ELF',
+            'etc/techo5/boot.sh': b'#!/bin/sh\n',
+            'etc/inittab': b'::sysinit:/etc/techo5/boot.sh\n',
+        }
+        if extra_bytes:
+            entries['usr/share/pad.bin'] = b'\x00' * extra_bytes
+        for name, data in entries.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+
+
+def inplace_ramdisk(capable=True):
+    init = b'slotctl inplace-apply\n' if capable else b'slotctl next\n'
+    slotctl = b'inplace-apply) cmd_inplace_apply;;\n' if capable else b'install) cmd_install;;\n'
+    return newc({'init': init, 'usr/local/sbin/slotctl': slotctl})
+
+
 class FakeUnit:
     def __init__(self, room=64 * 1024, serial='G0X', boot_b_num=8, store_kb=50000, stage_kb=50000):
         self.serial, self.num, self.room = serial, boot_b_num, room
@@ -63,6 +91,20 @@ class FakeUnit:
         self.ubiblock = True
         self.fail_update = False
         self.uboot = b'%d' % (60 * 1024)
+        self.store_ok = True
+        self.inplace_pending = False
+        self.slot_volumes = False
+        self.dev_store = '20'
+        self.dev_a = '20'
+        self.dev_b = '20'
+        self.mnt_a = False
+        self.mnt_b = False
+        self.booted_rootfs_slot = 'a'
+        self.running_bytes = 87 << 20
+        self.corrupt_prev = False
+        self.corrupt_stage_tar = False
+        self.fail_stage_inplace = False
+        self.bad_stage_marker = False
 
     def remote(self, cmd):
         self.sent.append(cmd)
@@ -92,16 +134,62 @@ class FakeUnit:
         if m:
             assert m.group(2) == '/dev/ubi0_%d' % self.num
             return 0, sha(self.volume[:int(m.group(1))]) + '  -'
+        if cmd == ubc.STAGE_PROBE:
+            pending = 1 if (self.inplace_pending or ubc.INPLACE_MARK in self.files) else 0
+            return 0, '\n'.join([
+                'store=%s' % ('ok' if self.store_ok else 'missing'),
+                'pending=%d' % pending,
+                'slot_volumes=%d' % (1 if self.slot_volumes else 0),
+                'booted=%s' % self.booted_rootfs_slot,
+                'state=%s' % self.slot_state,
+                'dev_store=%s' % self.dev_store,
+                'dev_a=%s' % self.dev_a,
+                'dev_b=%s' % self.dev_b,
+                'mnt_a=%d' % (1 if self.mnt_a else 0),
+                'mnt_b=%d' % (1 if self.mnt_b else 0),
+                'free_kb=%d' % self.store_kb,
+                'prev_bytes=%d' % len(self.files.get(ubc.PREV, b'')),
+                'running_bytes=%d' % self.running_bytes,
+            ])
         if 'df -Pk' in cmd:
             return 0, str(self.store_kb if ubc.STORE in cmd else self.stage_kb)
         m = re.match(r'sha256sum < (\S+)', cmd)
         if m:
             return 0, sha(self.files[m.group(1)]) + '  -'
+        if cmd.startswith('mkdir -p '):
+            if 'rm -f ' in cmd:
+                for p in cmd.split('rm -f ', 1)[1].split():
+                    self.files.pop(p, None)
+            return 0, ''
+        if cmd.startswith('chmod 700 '):
+            return 0, ''
+        if cmd.startswith(ubc.STAGE_SLOTCTL + ' -s '):
+            assert ubc.STAGE_SLOTCTL in self.files
+            assert ubc.INCOMING_TAR in self.files
+            if self.fail_stage_inplace:
+                return 1, 'slotctl: simulated inplace failure'
+            data = self.files.pop(ubc.INCOMING_TAR)
+            self.files[ubc.INPLACE_TAR] = data
+            digest = '0' * 64 if self.bad_stage_marker else sha(data)
+            self.files[ubc.INPLACE_MARK] = ('slot=%s\nsha256=%s\nsize=%d\n' % (
+                self.booted_rootfs_slot, digest, len(data))).encode()
+            return 0, 'slotctl: slot %s is replaced in place at the next boot (%d bytes staged)' % (
+                self.booted_rootfs_slot, len(data))
+        if cmd.startswith('cat ' + ubc.INPLACE_MARK):
+            mark = self.files.get(ubc.INPLACE_MARK, b'').decode()
+            tar_ok = 'tar=ok' if ubc.INPLACE_TAR in self.files else 'tar=missing'
+            return 0, (mark + '\n' + tar_ok).strip()
         if 'nohup setsid sh' in cmd:
             self.files.pop(ubc.RESULT, None)
             self.run_script()
             return 0, ''
+        if cmd.startswith('mv -f '):
+            parts = cmd.split()
+            self.files[parts[3]] = self.files.pop(parts[2])
+            return 0, ''
         if cmd.startswith('rm -f'):
+            for p in cmd.split()[2:]:
+                self.files.pop(p, None)
             return 0, ''
         if False:
             pass
@@ -146,7 +234,11 @@ class FakeUnit:
         elif cmd.startswith('cat > '):
             data = kw['input'] if 'input' in kw else kw['stdin'].read()
             target = cmd[6:].split()[0]
-            self.files[target[:-4] if target.endswith('.tmp') else target] = data
+            if target == ubc.PREV + '.tmp' and self.corrupt_prev and data:
+                data = bytes([data[0] ^ 1]) + data[1:]
+            if target == ubc.INCOMING_TAR and self.corrupt_stage_tar and data:
+                data = bytes([data[0] ^ 1]) + data[1:]
+            self.files[target] = data
         else:
             raise AssertionError('unexpected ssh: %r' % cmd)
         return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
@@ -497,6 +589,30 @@ class Update(unittest.TestCase):
         self.refused('sending the old image')
         self.assertIn('rm -f %s.tmp' % ubc.PREV, self.unit.sent)
 
+    def test_old_image_hash_mismatch_removes_tmp_without_touching_prev(self):
+        self.unit.files[ubc.PREV] = b'earlier-prev'
+        self.unit.corrupt_prev = True
+        self.refused('old image in the store does not match')
+        self.assertIn('rm -f %s.tmp' % ubc.PREV, self.unit.sent)
+        self.assertNotIn(ubc.PREV + '.tmp', self.unit.files)
+        self.assertEqual(self.unit.files[ubc.PREV], b'earlier-prev')
+        self.assertFalse(any(c.startswith('mv -f ') for c in self.unit.sent))
+
+    def test_failed_send_of_next_or_script_removes_partial_file(self):
+        for target, err in ((ubc.NEXT, 'sending the new image failed'),
+                            (ubc.SCRIPT, 'could not send the write script')):
+            self.unit = FakeUnit()
+            real = self.unit.run
+            def run(argv, _real=real, _target=target, **kw):
+                if argv[-1] == 'cat > ' + _target:
+                    self.unit.files[_target] = b'partial'
+                    return SimpleNamespace(returncode=1, stdout=b'', stderr=b'')
+                return _real(argv, **kw)
+            self.unit.run = run
+            self.refused(err)
+            self.assertIn('rm -f %s' % target, self.unit.sent)
+            self.assertNotIn(target, self.unit.files)
+
     def forget(self):
         with mock.patch.object(ubc.subprocess, 'run', self.unit.run):
             ubc.forget_previous(self.args, self.unit.remote)
@@ -529,6 +645,243 @@ class Update(unittest.TestCase):
         self.assertIn('restored', str(e.exception))
         self.assertEqual(self.unit.writes, [self.new, self.unit.old])
         self.assertEqual(self.unit.volume[:len(self.unit.old)], self.unit.old)
+
+    def _stage_tar(self, release='techo5-cannoli v1.0.99 (test)', extra_bytes=0, name='rootfs.tar.gz'):
+        path = os.path.join(self.d, name)
+        make_rootfs_tar(path, release=release, extra_bytes=extra_bytes)
+        return path
+
+    def go_stage(self, old_capable=False, new_capable=True):
+        def rd_of(tool, fit):
+            return inplace_ramdisk(old_capable if b'old' in fit else new_capable)
+        buf = io.StringIO()
+        with mock.patch.object(ubc, 'ramdisk_of', rd_of), redirect_stdout(buf):
+            self.go()
+        return buf.getvalue()
+
+    def test_stage_with_boot_b_update_succeeds(self):
+        tar = self._stage_tar()
+        self.args.stage = tar
+        out = self.go_stage(old_capable=False, new_capable=True)
+        self.assertEqual(self.unit.writes, [self.new])
+        self.assertEqual(self.unit.files[ubc.INPLACE_TAR], open(tar, 'rb').read())
+        mark = self.unit.files[ubc.INPLACE_MARK].decode()
+        self.assertIn('slot=a', mark)
+        self.assertIn('sha256=' + sha(open(tar, 'rb').read()), mark)
+        self.assertNotIn(ubc.INCOMING_TAR, self.unit.files)
+        self.assertNotIn(ubc.STAGE_SLOTCTL, self.unit.files)
+        self.assertIn('Restart the Dot; it unpacks the new release at the next boot, then updates come from Home Assistant.', out)
+
+    def test_stage_only_succeeds_when_boot_b_supports_inplace_and_refuses_otherwise(self):
+        tar = self._stage_tar()
+        self.args.stage = tar
+        self.args.stage_only = True
+        # Old boot_b without inplace-apply is refused without touching anything.
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage(old_capable=False)
+        self.assertIn('in-place-capable ramdisk', str(e.exception))
+        self.assertEqual(self.unit.writes, [])
+        self.assertEqual(self.unit.files, {})
+        # Capable boot_b stages without rewriting boot_b or needing local m0 backups.
+        shutil.rmtree(self.m0)
+        self.unit = FakeUnit()
+        out = self.go_stage(old_capable=True)
+        self.assertEqual(self.unit.writes, [])
+        self.assertEqual(self.unit.files[ubc.INPLACE_TAR], open(tar, 'rb').read())
+        self.assertIn(ubc.INPLACE_MARK, self.unit.files)
+        self.assertNotIn(ubc.STAGE_SLOTCTL, self.unit.files)
+        self.assertIn('Restart the Dot; it unpacks the new release at the next boot', out)
+
+    def test_stage_dry_run_sends_nothing_that_writes(self):
+        tar = self._stage_tar()
+        self.args.stage = tar
+        self.args.dry_run = True
+        for stage_only in (False, True):
+            self.unit = FakeUnit()
+            self.args.stage_only = stage_only
+            out = self.go_stage(old_capable=stage_only, new_capable=True)
+            self.assertIn('stage rootfs:', out)
+            mutating = ('cat >', 'mkdir', 'rm ', 'nohup', 'ubiblock update /dev', 'mv ', 'sync', 'chmod', 'inplace ')
+            for c in [c for c in self.unit.sent if 'grep -c' not in c]:
+                self.assertFalse(any(m in c for m in mutating), c)
+            self.assertEqual(self.unit.writes, [])
+            self.assertEqual(self.unit.files, {})
+            self.assertEqual([f for f in os.listdir(self.unit_dir) if f != 'm0'], [])
+
+    def test_stage_refuses_wrong_board_and_non_gzip(self):
+        self.args.stage = self._stage_tar(release='techo5-brownie v1.0.99 (test)', name='brownie.tar.gz')
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('not an Echo Dot 5th gen', str(e.exception))
+        self.assertEqual(self.unit.writes, [])
+
+        bad_xz = os.path.join(self.d, 'rootfs.tar.xz')
+        open(bad_xz, 'wb').write(b'not gzip')
+        self.args.stage = bad_xz
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('gzip', str(e.exception))
+        self.assertEqual(self.unit.writes, [])
+
+        fake_gz = os.path.join(self.d, 'fake.tar.gz')
+        open(fake_gz, 'wb').write(b'not really gzip data at all')
+        self.args.stage = fake_gz
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('gzip', str(e.exception))
+        self.assertEqual(self.unit.writes, [])
+
+    def test_stage_refuses_gzip_with_isize_smaller_than_compressed_size(self):
+        # Multi-member gzip: appending a tiny member leaves ISIZE smaller than the file.
+        multi = self._stage_tar(name='multi.tar.gz')
+        with open(multi, 'ab') as f:
+            f.write(gzip.compress(b''))
+        self.args.stage = multi
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('smaller than its compressed size', str(e.exception))
+        self.assertIn('nothing was written', str(e.exception))
+        self.assertEqual(self.unit.writes, [])
+
+        # Wrapped >4 GiB ISIZE trailer: ISIZE smaller than compressed size is refused directly.
+        wrapped = self._stage_tar(name='wrapped.tar.gz')
+        data = bytearray(open(wrapped, 'rb').read())
+        data[-4:] = struct.pack('<I', 16)
+        open(wrapped, 'wb').write(data)
+        with self.assertRaises(techo5lib.Fail) as e:
+            ubc.gzip_unpacked_size(wrapped)
+        self.assertIn('smaller than its compressed size', str(e.exception))
+        self.assertIn('nothing was written', str(e.exception))
+
+    def test_stage_refuses_techo5_only_layouts(self):
+        self.args.stage = self._stage_tar()
+        for mutate, msg in ((lambda u: setattr(u, 'slot_volumes', True), 'TECHO5 only'),
+                            (lambda u: setattr(u, 'dev_b', '21'), 'not on one volume'),
+                            (lambda u: setattr(u, 'mnt_b', True), 'not on one volume')):
+            self.unit = FakeUnit()
+            mutate(self.unit)
+            with self.assertRaises(techo5lib.Fail) as e:
+                self.go_stage()
+            self.assertIn(msg, str(e.exception))
+            self.assertEqual(self.unit.writes, [])
+
+    def test_stage_refuses_no_room_for_tarball_or_unpacked_tree(self):
+        # Not enough free space for tarball + 8 MiB margin.
+        self.args.stage = self._stage_tar()
+        self.unit.store_kb = 4000
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('bytes free', str(e.exception))
+        self.assertEqual(self.unit.writes, [])
+
+        # Tarball fits, but unpacked tree does not fit even with the running slot emptied.
+        self.unit = FakeUnit(store_kb=12000)
+        self.unit.running_bytes = 2 << 20
+        self.args.stage = self._stage_tar(extra_bytes=10 << 20, name='big.tar.gz')
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('once unpacked', str(e.exception))
+        self.assertEqual(self.unit.writes, [])
+
+    def test_stage_copy_hash_mismatch_removes_partial_tarball(self):
+        self.args.stage = self._stage_tar()
+        self.unit.corrupt_stage_tar = True
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('does not match sha256', str(e.exception))
+        self.assertNotIn(ubc.INCOMING_TAR, self.unit.files)
+        self.assertNotIn(ubc.INPLACE_TAR, self.unit.files)
+        self.assertNotIn(ubc.INPLACE_MARK, self.unit.files)
+        self.assertNotIn(ubc.STAGE_SLOTCTL, self.unit.files)
+
+    def test_stage_slotctl_inplace_failure_and_bad_marker_clean_up(self):
+        self.args.stage = self._stage_tar()
+        self.unit.fail_stage_inplace = True
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('slotctl inplace failed', str(e.exception))
+        for p in (ubc.INCOMING_TAR, ubc.INPLACE_TAR, ubc.INPLACE_MARK, ubc.STAGE_SLOTCTL):
+            self.assertNotIn(p, self.unit.files)
+
+        self.unit = FakeUnit()
+        self.unit.bad_stage_marker = True
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('marker', str(e.exception))
+        for p in (ubc.INCOMING_TAR, ubc.INPLACE_TAR, ubc.INPLACE_MARK, ubc.STAGE_SLOTCTL):
+            self.assertNotIn(p, self.unit.files)
+
+    def test_stage_interrupt_or_ssh_drop_after_inplace_keeps_staged_and_prints_hint(self):
+        hint = 'the update may be staged on the unit: check with `slotctl status` there, and `slotctl inplace-cancel` drops it'
+        tar = self._stage_tar()
+        self.args.stage = tar
+        self.args.stage_only = True
+
+        # Ctrl-C before `slotctl inplace` keeps cleanup and does not print the staged hint.
+        self.unit = FakeUnit()
+        real_remote = self.unit.remote
+        def interrupt_before(cmd):
+            if cmd.startswith('chmod 700 '):
+                raise KeyboardInterrupt()
+            return real_remote(cmd)
+        self.unit.remote = interrupt_before
+        buf = io.StringIO()
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: inplace_ramdisk(True)), redirect_stdout(buf):
+            with self.assertRaises(KeyboardInterrupt):
+                self.go()
+        self.assertNotIn(hint, buf.getvalue())
+        self.assertNotIn(ubc.INCOMING_TAR, self.unit.files)
+        self.assertNotIn(ubc.STAGE_SLOTCTL, self.unit.files)
+
+        # Ctrl-C during `slotctl inplace` after the unit staged it keeps staged files and prints the hint.
+        self.unit = FakeUnit()
+        real_remote = self.unit.remote
+        def interrupt_during_inplace(cmd):
+            if cmd.startswith(ubc.STAGE_SLOTCTL + ' -s '):
+                real_remote(cmd)
+                raise KeyboardInterrupt()
+            return real_remote(cmd)
+        self.unit.remote = interrupt_during_inplace
+        buf = io.StringIO()
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: inplace_ramdisk(True)), redirect_stdout(buf):
+            with self.assertRaises(KeyboardInterrupt):
+                self.go()
+        self.assertIn(hint, buf.getvalue())
+        self.assertIn(ubc.INPLACE_TAR, self.unit.files)
+        self.assertIn(ubc.INPLACE_MARK, self.unit.files)
+
+        # SSH drop (rc 255) during `slotctl inplace` keeps staged files and prints the hint.
+        self.unit = FakeUnit()
+        real_remote = self.unit.remote
+        def ssh_drop_inplace(cmd):
+            if cmd.startswith(ubc.STAGE_SLOTCTL + ' -s '):
+                real_remote(cmd)
+                return 255, 'ssh: connection closed'
+            return real_remote(cmd)
+        self.unit.remote = ssh_drop_inplace
+        buf = io.StringIO()
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: inplace_ramdisk(True)), redirect_stdout(buf):
+            with self.assertRaises(techo5lib.Fail):
+                self.go()
+        self.assertIn(hint, buf.getvalue())
+        self.assertIn(ubc.INPLACE_TAR, self.unit.files)
+        self.assertIn(ubc.INPLACE_MARK, self.unit.files)
+
+        # SSH drop during marker verification keeps staged files and prints the hint.
+        self.unit = FakeUnit()
+        real_remote = self.unit.remote
+        def ssh_drop_verify(cmd):
+            if cmd.startswith('cat ' + ubc.INPLACE_MARK):
+                return 255, 'ssh: connection reset'
+            return real_remote(cmd)
+        self.unit.remote = ssh_drop_verify
+        buf = io.StringIO()
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: inplace_ramdisk(True)), redirect_stdout(buf):
+            with self.assertRaises(techo5lib.Fail):
+                self.go()
+        self.assertIn(hint, buf.getvalue())
+        self.assertIn(ubc.INPLACE_TAR, self.unit.files)
+        self.assertIn(ubc.INPLACE_MARK, self.unit.files)
 
 
 def newc_mode(files):
@@ -581,6 +934,50 @@ class Parts(unittest.TestCase):
         src = open(os.path.join(HERE, 'update-boot.py')).read()
         self.assertIn('CANNOLI_TYPE_ID', src)
         self.assertLess(src.index('update_boot_cannoli.update'), src.index('BOARD_TYPE_IDS.get'))
+
+    def test_update_boot_stage_dispatch_for_cannoli_and_emmc(self):
+        spec = importlib.util.spec_from_file_location('update_boot_cli_c', os.path.join(HERE, 'update-boot.py'))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        staged = []
+
+        def fake_cannoli(args, **kwargs):
+            return subprocess.CompletedProcess(
+                args, 0, stdout=('type=%s\nslot=\nrelease=5.4.0\ntecho5=techo5-cannoli v1.0\n' % ubc.CANNOLI_TYPE_ID).encode())
+
+        def fake_biscuit(args, **kwargs):
+            return subprocess.CompletedProcess(
+                args, 0, stdout=b'type=A3S5BH2HU6VAYF\nslot=\nrelease=3.18.19\ntecho5=techo5-dot v1.0\n')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old = sys.argv
+            try:
+                sys.argv = ['update-boot.py', '--serial', 'G0X', '--address', '198.51.100.7',
+                            '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable,
+                            '--stage-only', '--stage', 'r.tar.gz', '--dry-run']
+                with mock.patch.object(mod.subprocess, 'run', side_effect=fake_cannoli), \
+                        mock.patch.object(ubc, 'stage_only', lambda a, ssh, remote, root: staged.append(a.stage)):
+                    mod.main()
+                self.assertEqual(staged, ['r.tar.gz'])
+
+                for extra in (['--stage-only'], ['--forget-previous', '--stage', 'r.tar.gz'],
+                              ['--stage-only', '--stage', 'r.tar.gz', '--hwfixup', 'h.ko']):
+                    sys.argv = ['update-boot.py', '--serial', 'G0X', '--address', '198.51.100.7',
+                                '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable] + extra
+                    with mock.patch.object(mod.subprocess, 'run', side_effect=fake_cannoli):
+                        with self.assertRaises(techo5lib.Fail):
+                            mod.main()
+
+                # eMMC boards refuse --stage.
+                sys.argv = ['update-boot.py', '--serial', 'G090LF0000000001', '--address', '198.51.100.7',
+                            '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable,
+                            '--stage', 'r.tar.gz']
+                with mock.patch.object(mod.subprocess, 'run', side_effect=fake_biscuit):
+                    with self.assertRaises(techo5lib.Fail) as ctx:
+                        mod.main()
+                self.assertIn('in-place updates', str(ctx.exception))
+            finally:
+                sys.argv = old
 
 
 if __name__ == '__main__':

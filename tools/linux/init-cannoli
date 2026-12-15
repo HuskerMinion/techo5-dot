@@ -174,7 +174,7 @@ boot_slot() {
 	# with no slot mounted this is the one moment the slot can be replaced. The slot is "installing" until
 	# it is whole, which `slotctl next` never boots, so a failure here ends in rescue below, and a power cut
 	# repeats the unpack at the next boot. It is told apart from the one-boot rescue marker on purpose.
-	if [ -e $S/inplace.pending ]; then
+	if [ ! -e $S/slot-volumes ] && [ -e $S/inplace.pending ]; then
 		applied=$(STORE=$S /usr/local/sbin/slotctl inplace-apply 2>&1 | $BB tr '\n' ' ')
 		say "in-place update staged: $applied"
 		# A new slot starts with a clean count, only when one was installed: a refused or damaged tarball

@@ -352,7 +352,13 @@ cmd_inplace_apply() {
 	finished=
 	# A slot on trial after an attempt was made: the install finished and the power went before the clean-up.
 	# (State "good" with a marker and no attempts is the ordinary staged case, so the state alone says nothing.)
-	[ $n -ge 1 ] && case "$st" in trial*) finished=1;; esac
+	# ...and only if the tree is whole: one that is not (cut before an older slotctl synced it) goes back
+	# to "installing" and is unpacked again from the tarball still staged.
+	if [ $n -ge 1 ]; then
+		case "$st" in trial*)
+			if rootfs_ok "$STORE/slots/$t"; then finished=1; else set_state $t installing; st=installing; sync; fi;;
+		esac
+	fi
 	[ $n -ge $INPLACE_MAX ] && [ "$st" != installing ] && finished=1
 	if [ -n "$finished" ]; then
 		# The install finished (the slot is on trial or good) and the power went before the clean-up.
@@ -403,6 +409,11 @@ cmd_inplace_apply() {
 	case "$INPLACE_TAR" in *.gz|*.tgz) z=-z;; *.xz) z=-J;; *) z=;; esac
 	tar $z -xf "$INPLACE_TAR" -C "$STORE/slots/$t" || { empty_slot "$STORE/slots/$t"; sync; die "unpacking failed; slot $t stays \"installing\", emptied"; }
 	rootfs_ok "$STORE/slots/$t" || { empty_slot "$STORE/slots/$t"; sync; die "the unpacked rootfs is incomplete; slot $t stays \"installing\""; }
+	# The tree on flash before the state that says it is whole: a power cut before this sync leaves the
+	# slot "installing" and the unpack is redone; one after it finds the tree complete. Without it the
+	# small state file could reach flash first, and a cut then would leave a half-written slot marked on
+	# trial, with the tarball dropped as "finished" at the next boot.
+	sync
 	set_state $t "trial $TRIES"
 	set_active $t
 	sync

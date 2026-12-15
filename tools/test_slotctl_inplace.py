@@ -258,6 +258,20 @@ class InPlace(unittest.TestCase):
         self.assertEqual(self.release(), 'old', 'the slot is not unpacked again')
         self.assertEqual(self.get('slots/a.state'), 'trial 2')
 
+    def test_a_slot_on_trial_with_an_incomplete_tree_is_unpacked_again(self):
+        # A cut that let the state reach flash before the tree: "trial" with half a tree. It is not taken
+        # as finished (which would drop the only tarball); it goes back to installing and is redone.
+        self.run_ctl('inplace', self.tar)
+        self.put('inplace.attempts', '1')
+        self.put('slots/a.state', 'trial 2')
+        os.remove(os.path.join(self.store, 'slots', 'a', 'usr', 'local', 'bin', 'echod'))
+        r = self.run_ctl('inplace-apply')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('try 2 of', r.stdout)
+        self.assertEqual(self.release(), 'new')
+        self.assertEqual(self.get('slots/a.state'), 'trial 2')
+        self.assertIsNone(self.get('inplace.pending'))
+
     def test_three_failures_still_stop_while_the_slot_is_installing(self):
         self.run_ctl('inplace', self.tar)
         self.put('inplace.attempts', '3')

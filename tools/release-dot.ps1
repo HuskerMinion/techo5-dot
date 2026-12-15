@@ -140,6 +140,12 @@ foreach ($k in @(
     if (-not $board) { throw "$($k.Name) $($k.Path) carries no kernel config (CONFIG_IKCONFIG) to tell its board by" }
     if ($board -ne $k.Board) { throw "$($k.Name) $($k.Path) was built for $board, not $($k.Board)" }
 }
+# Amazon's wake engine runs in a seccomp sandbox (vendorwake-exec), and fails closed without it (#866): a
+# 6.1 kernel left over from before kernel-61-radar.fragment turned it on would ship with no error.
+foreach ($opt in 'CONFIG_SECCOMP', 'CONFIG_SECCOMP_FILTER') {
+    $v = (& $py (Join-Path (Join-Path $root 'tools') 'dotimage.py') config $KernelRadar61 $opt) -join ''
+    if ($LASTEXITCODE -ne 0 -or $v -ne 'y') { throw "-KernelRadar61 $KernelRadar61 has no $opt=y: rebuild it with tools/linux/build-kernel-61.sh" }
+}
 if (-not (Test-Path (Join-Path $Techo5 'echod'))) { throw "no TECHO5 checkout at ${Techo5}: set TECHO5 or pass -Techo5" }
 if (-not (Test-Path $WpaSupplicant)) { throw "no Echo Dot 3 wpa_supplicant at ${WpaSupplicant}: build it (tools/linux/build-wpa-supplicant.sh) or pass -WpaSupplicant" }
 foreach ($m in 'cmac', 'bluetooth', 'hci_vhci', 'rfcomm') {

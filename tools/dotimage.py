@@ -257,7 +257,14 @@ def build_boot_image(recovery, out, alpine_tgz, busybox, wmtup, apks, kernel=Non
 if __name__ == '__main__':
     # release-dot.ps1 checks each kernel it publishes is the board's: python tools/dotimage.py board <file>
     # prints the board, with " 6.1" after it for a Linux 6.1 kernel.
+    # python tools/dotimage.py config <file> CONFIG_X prints the value the kernel was built with
+    # (y, m, a string), or nothing when it is not set.
+    if len(sys.argv) == 4 and sys.argv[1] == 'config':
+        config = kernel_config(sys.argv[2]) or b''
+        m = re.search(rb'^%s=(.*)$' % re.escape(sys.argv[3].encode()), config, re.M)
+        print(m.group(1).decode() if m else '')
+        sys.exit(0)
     if len(sys.argv) != 3 or sys.argv[1] != 'board':
-        sys.exit('usage: dotimage.py board <zImage-dtb>')
+        sys.exit('usage: dotimage.py board <zImage-dtb> | config <zImage-dtb> CONFIG_X')
     b = kernel_board(sys.argv[2])
     print((b + (' 6.1' if kernel_is_61(sys.argv[2], b) else '')) if b else '')

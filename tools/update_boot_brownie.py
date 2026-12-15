@@ -118,7 +118,9 @@ def find_uboot_b(unit, m0, repo_root):
 def check_booted_boot_slot(remote, tail='nothing was written'):
     """Confirm the Dot 4 booted slot b (boot_b), refusing if techo5-bootslot is missing, has no
     'booted:' line, or reports another slot."""
-    rc, bs_out = remote('[ -x /usr/local/sbin/techo5-bootslot ] && /usr/local/sbin/techo5-bootslot status')
+    # techo5-bootslot looks for ubiupdatevol before any command, and an ssh session's PATH may omit
+    # /usr/sbin and /sbin, where it lives.
+    rc, bs_out = remote('[ -x /usr/local/sbin/techo5-bootslot ] && PATH="$PATH:/usr/sbin:/sbin" /usr/local/sbin/techo5-bootslot status')
     m = re.search(r'^booted:\s*(\S+)', bs_out, re.M)
     if rc != 0 or not m:
         fail('could not verify the booted boot slot with /usr/local/sbin/techo5-bootslot status (%s); '

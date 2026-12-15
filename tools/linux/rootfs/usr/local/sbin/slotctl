@@ -217,8 +217,8 @@ store_free_bytes() {
 # sha256 of a file, or "-" when nothing here can compute one.
 have_sha() { command -v sha256sum >/dev/null 2>&1 || { [ -x "$BBX" ] && "$BBX" sha256sum /dev/null >/dev/null 2>&1; }; }
 sum_of() {
-	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
-	elif have_sha; then "$BBX" sha256sum "$1" | cut -d' ' -f1
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | bx cut -d' ' -f1
+	elif have_sha; then "$BBX" sha256sum "$1" | bx cut -d' ' -f1
 	else echo -; fi
 }
 # inside_store <file>: the file's folder is the store itself or a folder in it, on the same mount (same

@@ -172,6 +172,8 @@ def main():
              "Echo Dot 3rd gen (donut), an Echo Input (cupcake), an Echo Dot 4th gen (brownie) or an Echo Dot 5th gen (cannoli); nothing was flashed" % (a.address, type_id))
     if a.stage or a.stage_only:
         fail('--stage is for the Echo Dot 4th / 5th gen (in-place updates); the %s updates A/B from Home Assistant' % BOARD_NAMES[board])
+    if a.dry_run or a.forget_previous:
+        fail('--dry-run and --forget-previous are for the Echo Dot 4th / 5th gen; nothing was flashed on the %s' % BOARD_NAMES[board])
     # The Echo Input (cupcake) is the Dot 3's board, and takes the Dot 3's image (dotimage.DONUT_BOARDS).
     donut = donut_platform(board)
     if donut and (a.kernel or a.no_bluetooth_kernel):

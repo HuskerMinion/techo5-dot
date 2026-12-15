@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -385,7 +386,7 @@ def inspect_rootfs_tarball(path, board_prefix, board_name):
                     release = (raw.splitlines() or [''])[0].strip()
                 if name in REQUIRED_ROOTFS:
                     found.add(name)
-    except (tarfile.TarError, EOFError, OSError) as e:
+    except (tarfile.TarError, EOFError, OSError, zlib.error) as e:
         fail('%s is not a readable gzip tarball (%s); nothing was written' % (path, e))
     if release is None:
         fail('%s has no etc/techo5-release: not a TECHO5 root filesystem; nothing was written' % path)
@@ -776,7 +777,11 @@ def _stage_and_write(a, ssh, remote, dev, writer_cmd, cur, new, want, image, pre
         remote('rm -f %s' % sh_path)
         fail('could not send the write script; nothing was written')
     launched.append(1)
-    remote('rm -f %s; nohup setsid sh %s >/dev/null 2>&1 </dev/null &' % (RESULT, sh_path))
+    # The old answer must be gone before polling, or an earlier run's answer could be read as this one's.
+    rc, _ = remote('rm -f %s && nohup setsid sh %s >/dev/null 2>&1 </dev/null &' % (RESULT, sh_path))
+    if rc != 0:
+        fail('could not start the write script on the unit (ssh exit %d); check that %s is not held and %s is '
+             'not there, then run this tool again; the previous image is %s here' % (rc, LOCK, RESULT, prev_local))
     result = ''
     deadline = time.time() + 180
     while time.time() < deadline:
@@ -837,5 +842,7 @@ def forget_previous(a, remote, check_boot_slot=None):
     m = re.search(r'^booted: (\w)$', out, re.M)
     if not m or not re.search(r'^slot %s: good\b' % m.group(1), out, re.M):
         fail('the booted slot is not good yet (it commits after 90 s up); the previous image stays')
-    remote('rm -f %s' % PREV)
+    rc, _ = remote('rm -f %s' % PREV)
+    if rc != 0:
+        fail('could not remove %s from the unit (ssh exit %d); nothing else was changed' % (PREV, rc))
     note('removed %s from the unit; the copy on this computer stays' % PREV)

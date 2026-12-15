@@ -34,3 +34,7 @@ CONFIG_CRYPTO_LZO=y
 # The privacy and LED lines, through sysfs.
 CONFIG_EXPERT=y
 CONFIG_GPIO_SYSFS=y
+# Amazon's wake word engine runs under vendorwake-exec, which installs a seccomp filter before it starts
+# the engine and stops when it cannot (techo5#866): without these "Alexa (Amazon's engine)" never loads.
+CONFIG_SECCOMP=y
+CONFIG_SECCOMP_FILTER=y

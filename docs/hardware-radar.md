@@ -105,7 +105,7 @@ with an older release a radar keeps its own kernel.
 Echo 2nd gen too. `tools/linux/build-kernel-61.sh` builds it at a pinned commit with its
 `mt8163_arm32_defconfig` and `tools/linux/kernel-61-radar.fragment` (what TECHO5 needs on top: 32 MMC
 minors so the partition numbers match, eventfd and friends for Go, the firewall's netfilter matches,
-`hci_vhci`, `uhid`, zram). Releases carry it as `techo5-dot-kernel-61-radar.zImage-dtb`. It's opt-in:
+`hci_vhci`, `uhid`, zram, and seccomp for the sandbox "Alexa (Amazon's engine)" runs in). Releases carry it as `techo5-dot-kernel-61-radar.zImage-dtb`. It's opt-in:
 
 ```
 python3 tools/install-dot.py --linux-61                                  # a new install

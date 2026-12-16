@@ -33,6 +33,28 @@ The Dot 5 has two boot slots and keeps both:
 Amazon's kernel, drivers and firmware are never downloaded from here or published. The installer builds
 the slot-B image on your computer from the backup it takes of the unit it runs on.
 
+## The Echo Dot 5th gen with clock (cheesecake)
+
+The Echo Dot 5th gen with clock (`cheesecake`, AEOCZ) is the same MT8519 board family with a 5×21 LED
+display. `install-cannoli.py` takes it too: it reads `ro.product.device` and switches to cheesecake's own
+8349 images (its OTA, boot FIT, BL2 and the TEE, SCP and MCUPM it checks), builds slot B with the
+`cheesecake-pvt-recovery` configuration (`build-cannoli-image.py --board cheesecake`) and names the
+display's three AW21036 (I2C 0, 0x34, 0x35 and 0x37) and its codec alternatives to `cannoli_hwfixup`, since
+U-Boot skips them on a recovery boot as it does the ring. Slot A is rooted by firebreak's cheesecake route
+(`uv run firebreak unlock --device cheesecake`).
+
+What is known, from one unit:
+
+- The install ran from rooted 8349 to TECHO5 in slot B; Wi-Fi, Bluetooth, the speaker, the microphones,
+  the ring and the light sensor work as on a cannoli. The display comes up as `aw21036:frame_0..2`; nothing
+  in TECHO5 draws on it yet.
+- On that unit Volume-Up at power-on did not reach slot B: its slot A had been rooted before firebreak's
+  cheesecake tables gave U-Boot the pins of the button's I2C bus. Slot B was selected by writing `misc`,
+  and the unit then went [TECHO5 only](#techo5-only-no-fire-os-and-the-slots-on-its-volumes-optional).
+  A unit rooted by firebreak's current cheesecake route should take Volume-Up as a cannoli does; that has
+  not been tried with TECHO5.
+- `update-boot.py` and `backup-dot.py` do not know cheesecake's device type id (`A2DS1Q2TPDJ48U`) yet.
+
 ## What you need
 
 - USB on the board: D+, D- and GND soldered from the 3×3 test pads under the rubber foot to a USB cable,

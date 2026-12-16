@@ -110,6 +110,37 @@ STOCK_BOOT_SHA256 = '548dd73848cfcc76cb921ec5d8c68438c95886f4fc7187da9fa5f4b7efb
 BRHGPTLK_SHA256 = '86e7da8927151fd5fd93ca00e03eeee6fe487233a8f1336db0d2713c6f19b13f'
 BRHGPTLK_LEN = 249856
 BRHGPTLK = ['brhgptlk_%d' % n for n in range(4)]
+
+# The Echo Dot 5th gen with clock (cheesecake, AEOCZ) is the same board family (cannoli-cheesecake.dtsi):
+# its own 8349 images (firebreak/devices/cheesecake.py STOCK_HASHES; every cheesecake build from 6562 to
+# 8888 ships the same TEE, SCP, MCUPM and BL2, so nothing there is one-way) and its own FIT. Slot B needs
+# its display's three AW21036 too, which U-Boot skips on a recovery boot as it does the ring: they are
+# named to cannoli_hwfixup with the ring (a ring path in nodes= turns its probe off) and the codecs.
+BOARD = 'cannoli'
+CHEESECAKE = {
+    'OTA_NAME': 'update-kindle-cheesecake-NS6575_user_8349_0013323246980.bin',
+    'PREREQUISITES': {
+        'mcupm_a': (122880, '5e64b982dcf3f9bcbcd85092d522866afb09271e8bf507afb18a396590852f46'),
+        'scp_a': (1028096, '963103885f72eb6e3938f2726adb12aa54e0a085273d78268ce5e977c812937c'),
+        'tee1': (647168, 'bbf5c171464eed2f8ed2639f4c562a3c6bf9151a70bf4cc83240baddb7e114a5'),
+        'tee2': (647168, 'bbf5c171464eed2f8ed2639f4c562a3c6bf9151a70bf4cc83240baddb7e114a5'),
+    },
+    'STOCK_BOOT_SHA256': 'f58b26e7625c2302f120ec6c0f00bc6823cc5a29392bd6ef3bf611122881b8fd',
+    'BRHGPTLK_SHA256': '8185fe001317a7504d7afcdbf5ddb12b236c6eaec50a0d7717bd66c0b6320af6',
+    'BRHGPTLK_LEN': 245760,
+}
+CHEESECAKE_HWFIXUP = ('nodes=/soc/i2c@11007000/max98396@38|/soc/i2c@11007000/tas2764@3e,'
+                      '/soc/i2c@11008000/tlv320adc5140@4c|/soc/i2c@11008000/ak5704@10,'
+                      '/soc/i2c@10019100/lp5036@31,/soc/i2c@10019100/aw21036@34,'
+                      '/soc/i2c@10019100/aw21036@35,/soc/i2c@10019100/aw21036@37')
+
+
+def use_board(product):
+    """Switches the pinned images to the board adb reports; cannoli's stay as they are."""
+    global BOARD
+    BOARD = product
+    if product == 'cheesecake':
+        globals().update(CHEESECAKE)
 UPGRADE_PARTS = ('tee1.img', 'tee2.img', 'scp.img', 'mcupm.img', 'boot.img', 'uboot.img', 'system.img',
                  'brhgptlk_0.img')
 
@@ -637,8 +668,14 @@ def check_bl2_image(path):
 
 
 def check_cannoli(serial, props):
-    if 'cannoli' not in (props.get('ro.product.device', ''), props.get('ro.build.product', '')):
-        fail('%s is %r, not an Echo Dot 5th gen (cannoli); nothing more was written' % (serial, props.get('ro.product.device')))
+    for product in ('cannoli', 'cheesecake'):
+        if product in (props.get('ro.product.device', ''), props.get('ro.build.product', '')):
+            if BOARD != 'cannoli' and BOARD != product:
+                fail('%s is now %r, not the %s it was; nothing more was written' % (serial, product, BOARD))
+            use_board(product)
+            return
+    fail('%s is %r, not an Echo Dot 5th gen (cannoli or cheesecake); nothing more was written'
+         % (serial, props.get('ro.product.device')))
 
 
 def check_ota(path):
@@ -1083,7 +1120,7 @@ def main():
     if is_techo5_fit(boot_b):
         note('boot_b already holds a TECHO5 image')
         twrp_src = first_file(os.path.join(bundle, 'boot_b.img'),
-                              os.path.join(firebreak_cache(), 'cannoli-made', 'boot_b.img'))
+                              os.path.join(firebreak_cache(), BOARD + '-made', 'boot_b.img'))
         if not os.path.exists(twrp_copy) and twrp_src:
             with open(twrp_src, 'rb') as f:
                 write_bytes(twrp_copy, f.read())
@@ -1092,11 +1129,11 @@ def main():
     if os.path.exists(twrp_copy):
         note('TWRP, the way back to slot B recovery: %s' % twrp_copy)
     else:
-        note('no copy of TWRP to go back with (%s)' % os.path.join(firebreak_cache(), 'cannoli-made', 'boot_b.img'))
+        note('no copy of TWRP to go back with (%s)' % os.path.join(firebreak_cache(), BOARD + '-made', 'boot_b.img'))
     techo5_in_b = is_techo5_fit(boot_b)
     bl2_image = (first_file(os.path.join(ota_parts, 'brhgptlk_0.img'),
-                            os.path.join(firebreak_cache(), 'cannoli-parts', 'brhgptlk.img'),
-                            os.path.join(firebreak_cache(), 'cannoli-parts', 'brhgptlk_0.img'))
+                            os.path.join(firebreak_cache(), BOARD + '-parts', 'brhgptlk.img'),
+                            os.path.join(firebreak_cache(), BOARD + '-parts', 'brhgptlk_0.img'))
                  or os.path.join(ota_parts, 'brhgptlk_0.img'))
     if not all(bl2.values()):
         flash_brhgptlk_needed = [n for n, ok in bl2.items() if not ok]
@@ -1127,11 +1164,12 @@ def main():
     hwfixup = a.hwfixup or first_file(os.path.join(repo_root(), 'build', 'cannoli-hwfixup', 'cannoli_hwfixup.ko'),
                                       os.path.join(a.unit, 'builds', 'cannoli_hwfixup.ko'))
     cmd = [sys.executable, os.path.join(HERE, 'linux', 'build-cannoli-image.py'), '--unit', root, '--inputs', a.inputs,
-           '--boot', files['boot_a'], '--uboot', files['uboot_b'], '-o', image]
+           '--boot', files['boot_a'], '--uboot', files['uboot_b'], '-o', image, '--board', BOARD]
     if hwfixup:
         cmd += ['--hwfixup', hwfixup]
-        if a.hwfixup_args:
-            cmd += ['--hwfixup-args', a.hwfixup_args]
+        hwfixup_args = a.hwfixup_args or (CHEESECAKE_HWFIXUP if BOARD == 'cheesecake' else '')
+        if hwfixup_args:
+            cmd += ['--hwfixup-args', hwfixup_args]
     run_tool(cmd, 'the slot-B image')
     with open(image, 'rb') as f:
         if not is_techo5_fit(f.read()):

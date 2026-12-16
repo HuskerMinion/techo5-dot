@@ -215,7 +215,7 @@ class FakeUnit:
                 'running_bytes=%d' % self.running_bytes,
                 'spare_bytes=%d' % self.spare_bytes,
             ])
-        if 'rm -rf "$S/slots/$t" "$S/slots/$t.state"' in cmd:
+        if 'echo "dropped $t"' in cmd:
             tm = re.search(r'; t=([ab]);', cmd)
             assert tm, cmd
             target = tm.group(1)

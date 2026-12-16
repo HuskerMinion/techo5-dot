@@ -11,6 +11,7 @@ import lzma
 import os
 import posixpath
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -40,6 +41,8 @@ INCOMING_DIR = STORE + '/incoming'
 INCOMING_TAR = INCOMING_DIR + '/techo5-stage.tar.gz'
 INPLACE_TAR = STORE + '/inplace.tar.gz'
 INPLACE_MARK = STORE + '/inplace.pending'
+BOOTED_SLOT_FILE = STAGE + '/slot'
+PROC_MOUNTS = '/proc/mounts'
 STAGE_SLOTCTL = STAGE + '/slotctl-stage'
 SLOTCTL_SRC = os.path.join(HERE, 'linux', 'rootfs', 'usr', 'local', 'sbin', 'slotctl')
 REQUIRED_ROOTFS = ('sbin/init', 'usr/local/bin/echod', 'etc/techo5/boot.sh', 'etc/inittab')
@@ -674,18 +677,68 @@ def _probe_stage_unit(remote, tail='nothing was written'):
     }
 
 
-def remove_spare_slot(remote, expected_spare):
-    """Remove only the non-booted, non-active spare slot on a one-volume store, re-checking every
-    invariant over SSH on the unit right before deleting."""
-    if expected_spare not in ('a', 'b'):
-        fail('invalid spare slot %r; nothing was removed' % (expected_spare,))
-    step('removing spare slot %s from %s' % (expected_spare, STORE))
-    cmd = (
-        'S=%(store)s; t=%(spare)s; '
+# POSIX/BusyBox awk mount-table check for remove_spare_slot: decodes /proc/mounts octal escapes
+# (\040 space, \011 tab, \012 newline, \134 backslash, etc.) in a single left-to-right pass and
+# exits 10 if any mount target equals T5_ROOT or is a descendant under T5_ROOT + "/". Exits 11
+# on any read error, malformed line or empty mount table (fail closed); exits 0 only when the
+# mount table was read cleanly and no matching mount was found.
+_MOUNT_CHECK_AWK = (
+    'BEGIN { '
+    'root = ENVIRON["T5_ROOT"]; mf = ENVIRON["T5_MOUNTS"]; '
+    'gsub("/+", "/", root); '
+    'while (length(root) > 1 && substr(root, length(root), 1) == "/") '
+    'root = substr(root, 1, length(root) - 1); '
+    'if (root == "" || root == "/") exit 11; '
+    'seen = 0; '
+    'while ((rc = (getline line < mf)) > 0) { '
+    'n = split(line, f, " "); if (n < 2) { close(mf); exit 11; } '
+    'seen++; raw = f[2]; mp = ""; i = 1; L = length(raw); '
+    'while (i <= L) { '
+    'c = substr(raw, i, 1); '
+    'if (c == "\\\\" && i + 3 <= L) { '
+    'o = substr(raw, i + 1, 3); '
+    'if (o ~ /^[0-3][0-7][0-7]$/) { '
+    'v = substr(o, 1, 1) * 64 + substr(o, 2, 1) * 8 + substr(o, 3, 1); '
+    'if (v == 0) { close(mf); exit 11; } '
+    'mp = mp sprintf("%c", v); i += 4; continue; '
+    '} '
+    '} '
+    'mp = mp c; i++; '
+    '} '
+    'gsub("/+", "/", mp); '
+    'while (length(mp) > 1 && substr(mp, length(mp), 1) == "/") '
+    'mp = substr(mp, 1, length(mp) - 1); '
+    'if (mp == root || substr(mp, 1, length(root) + 1) == root "/") { '
+    'print raw; close(mf); exit 10; '
+    '} '
+    '} '
+    'if (rc < 0) exit 11; '
+    'close(mf); '
+    'if (seen == 0) exit 11; '
+    'exit 0; '
+    '}'
+)
+
+
+def _remove_spare_slot_cmd(expected_spare, store=STORE, mark=INPLACE_MARK,
+                           slot_file=BOOTED_SLOT_FILE, mounts_file=PROC_MOUNTS):
+    """Build the on-unit POSIX sh command that validates invariants and removes the spare slot.
+
+    The unit runs Alpine minirootfs / BusyBox without GNU coreutils, so rm does not support
+    --one-file-system. As a second guard after the fail-closed /proc/mounts check (which catches
+    both cross-device mounts and same-filesystem bind mounts), deletion uses two-pass find -xdev
+    (already relied on in STAGE_PROBE and slotctl) so it never crosses onto another filesystem.
+    """
+    return (
+        'S=' + shlex.quote(store) + '; '
+        't=' + shlex.quote(expected_spare) + '; '
+        'K=' + shlex.quote(mark) + '; '
+        'B=' + shlex.quote(slot_file) + '; '
+        'M=' + shlex.quote(mounts_file) + '; '
         '[ -e "$S/.techo5-store" ] || { echo "refused: missing .techo5-store"; exit 1; }; '
-        '[ ! -e "%(mark)s" ] || { echo "refused: inplace.pending exists"; exit 1; }; '
+        '[ ! -e "$K" ] || { echo "refused: inplace.pending exists"; exit 1; }; '
         '[ ! -e "$S/slot-volumes" ] || { echo "refused: slot-volumes exists"; exit 1; }; '
-        'b=$(cat /run/techo5/slot 2>/dev/null); '
+        'b=$(cat "$B" 2>/dev/null); '
         '[ "$b" = a ] || [ "$b" = b ] || { echo "refused: booted=$b"; exit 1; }; '
         'a=$(cat "$S/active" 2>/dev/null); '
         '[ "$a" = "$b" ] || { echo "refused: active=$a booted=$b"; exit 1; }; '
@@ -693,13 +746,31 @@ def remove_spare_slot(remote, expected_spare):
         'st=$(cat "$S/slots/$b.state" 2>/dev/null); '
         '[ "$st" = good ] || { echo "refused: booted state=$st"; exit 1; }; '
         'devof() { p=$1; while [ ! -e "$p" ] && [ "$p" != / ] && [ "$p" != . ]; do p=$(dirname "$p"); done; '
-        'stat -c %%d "$p" 2>/dev/null; }; '
+        'stat -c %d "$p" 2>/dev/null; }; '
         'ds=$(devof "$S"); dt=$(devof "$S/slots/$t"); '
         '[ -n "$ds" ] && [ "$dt" = "$ds" ] || { echo "refused: dev_store=$ds dev_target=$dt"; exit 1; }; '
-        'if grep -q " $S/slots/$t " /proc/mounts 2>/dev/null; then echo "refused: slot $t is mounted"; exit 1; fi; '
+        '[ -r "$M" ] && [ -f "$M" ] || { echo "refused: cannot read $M"; exit 1; }; '
+        'mnt=$(LC_ALL=C T5_ROOT="$S/slots/$t" T5_MOUNTS="$M" awk \'' + _MOUNT_CHECK_AWK + '\' 2>/dev/null); '
+        'rc=$?; '
+        'if [ "$rc" -eq 10 ]; then echo "refused: mount point under $S/slots/$t ($mnt)"; exit 1; fi; '
+        'if [ "$rc" -ne 0 ]; then echo "refused: cannot read $M"; exit 1; fi; '
         '[ -d "$S/slots/$t" ] && [ ! -L "$S/slots/$t" ] || { echo "refused: $S/slots/$t is not a directory"; exit 1; }; '
-        'rm -rf "$S/slots/$t" "$S/slots/$t.state" && sync && echo "dropped $t"'
-    ) % {'store': STORE, 'mark': INPLACE_MARK, 'spare': expected_spare}
+        'find "$S/slots/$t" -xdev ! -type d -exec rm -f {} + && '
+        'find "$S/slots/$t" -xdev -depth -type d -exec rmdir {} + && '
+        'rm -f "$S/slots/$t.state" && sync && echo "dropped $t"'
+    )
+
+
+def remove_spare_slot(remote, expected_spare):
+    """Remove only the non-booted, non-active spare slot on a one-volume store, re-checking every
+    invariant over SSH on the unit right before deleting."""
+    if expected_spare not in ('a', 'b'):
+        fail('invalid spare slot %r; nothing was removed' % (expected_spare,))
+    step('removing spare slot %s from %s' % (expected_spare, STORE))
+    cmd = _remove_spare_slot_cmd(
+        expected_spare, store=STORE, mark=INPLACE_MARK,
+        slot_file=BOOTED_SLOT_FILE, mounts_file=PROC_MOUNTS,
+    )
     rc, out = remote(cmd)
     if rc != 0 or out.strip() != 'dropped ' + expected_spare:
         fail('could not remove spare slot %s on the unit (%s); nothing else was written'

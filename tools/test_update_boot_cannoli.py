@@ -167,7 +167,7 @@ class FakeUnit:
                 'running_bytes=%d' % self.running_bytes,
                 'spare_bytes=%d' % self.spare_bytes,
             ])
-        if 'rm -rf "$S/slots/$t" "$S/slots/$t.state"' in cmd:
+        if 'echo "dropped $t"' in cmd:
             tm = re.search(r'; t=([ab]);', cmd)
             assert tm, cmd
             target = tm.group(1)
@@ -1353,6 +1353,204 @@ class Parts(unittest.TestCase):
                     self.assertIn('in-place updates', str(ctx.exception))
             finally:
                 sys.argv = old
+
+
+class DropSpareSlotGuard(unittest.TestCase):
+    """Run remove_spare_slot's actual shell guard against temp directories and fake /proc/mounts."""
+
+    def setUp(self):
+        if os.name != 'posix' or not all(shutil.which(t) for t in ('sh', 'awk', 'find', 'stat', 'rm', 'rmdir')):
+            self.skipTest('POSIX shell tools required')
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        self.root = os.path.realpath(self.d.name)
+        self.bin_dir = os.path.join(self.root, 'bin')
+        os.makedirs(self.bin_dir)
+        fake_sync = os.path.join(self.bin_dir, 'sync')
+        with open(fake_sync, 'w') as f:
+            f.write('#!/bin/sh\nexit 0\n')
+        os.chmod(fake_sync, 0o755)
+
+    @staticmethod
+    def _esc(path):
+        return path.replace('\\', '\\134').replace(' ', '\\040')
+
+    def _make_store(self, store_rel='store'):
+        store = os.path.join(self.root, store_rel)
+        slots = os.path.join(store, 'slots')
+        for p in (os.path.join(slots, 'a'), os.path.join(slots, 'b', 'data'), os.path.join(slots, 'b', 'etc')):
+            os.makedirs(p)
+        for path, text in (
+            (os.path.join(store, '.techo5-store'), '1\n'),
+            (os.path.join(store, 'active'), 'a\n'),
+            (os.path.join(slots, 'a.state'), 'good\n'),
+            (os.path.join(slots, 'a', 'keep'), 'booted\n'),
+            (os.path.join(slots, 'b.state'), 'good\n'),
+            (os.path.join(slots, 'b', 'file.txt'), 'spare\n'),
+            (os.path.join(slots, 'b', 'data', 'keep'), 'nested\n'),
+            (os.path.join(slots, 'b', 'etc', 'hosts'), '127.0.0.1 localhost\n'),
+        ):
+            with open(path, 'w') as f:
+                f.write(text)
+        slot_file = os.path.join(self.root, 'booted-slot-' + store_rel.replace(os.sep, '_').replace(' ', '_'))
+        with open(slot_file, 'w') as f:
+            f.write('a\n')
+        return store, os.path.join(store, 'inplace.pending'), slot_file
+
+    def _write_mounts(self, name, lines):
+        path = os.path.join(self.root, name)
+        with open(path, 'w') as f:
+            f.write('\n'.join(lines) + ('\n' if lines else ''))
+        return path
+
+    def _run_drop(self, store, mark, slot_file, mounts_file, spare='b'):
+        env = dict(os.environ, PATH=self.bin_dir + ':' + os.environ['PATH'])
+
+        def run_remote(cmd):
+            r = subprocess.run(['sh', '-c', cmd], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            return r.returncode, r.stdout.decode('utf-8', 'replace').strip()
+
+        buf = io.StringIO()
+        with mock.patch.multiple(
+            ubc.ubi,
+            STORE=store,
+            INPLACE_MARK=mark,
+            BOOTED_SLOT_FILE=slot_file,
+            PROC_MOUNTS=mounts_file,
+        ), redirect_stdout(buf):
+            ubc.remove_spare_slot(run_remote, spare)
+        return buf.getvalue()
+
+    def test_nested_mount_refused(self):
+        store, mark, slot_file = self._make_store()
+        for idx, target in enumerate((
+            os.path.join(store, 'slots', 'b', 'data'),
+            os.path.join(store, 'slots', 'b', 'data', 'deeper', 'leaf'),
+            os.path.join(store, 'slots', 'b'),
+        )):
+            mounts = self._write_mounts('mounts-nested-%d' % idx, [
+                '/dev/root / ubifs rw 0 0',
+                'ubi0:store %s ubifs rw 0 0' % self._esc(store),
+                'tmpfs %s tmpfs rw,relatime 0 0' % self._esc(target),
+            ])
+            with self.assertRaises(techo5lib.Fail) as e:
+                self._run_drop(store, mark, slot_file, mounts)
+            self.assertIn('mount point under', str(e.exception))
+            self.assertIn('nothing else was written', str(e.exception))
+            self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b', 'data', 'keep')))
+            self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b', 'file.txt')))
+            self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b.state')))
+
+    def test_bind_mount_refused(self):
+        store, mark, slot_file = self._make_store()
+        # Same-filesystem bind mounts (directory, file and slot root) share st_dev with the store
+        # and are caught by the mount-table check.
+        for idx, target in enumerate((
+            os.path.join(store, 'slots', 'b', 'data'),
+            os.path.join(store, 'slots', 'b', 'etc', 'hosts'),
+            os.path.join(store, 'slots', 'b'),
+        )):
+            mounts = self._write_mounts('mounts-bind-%d' % idx, [
+                '/dev/root / ubifs rw 0 0',
+                '/dev/ubi0_2 %s ubifs rw,relatime 0 0' % self._esc(store),
+                '/dev/ubi0_2 %s ubifs rw,relatime 0 0' % self._esc(target),
+            ])
+            with self.assertRaises(techo5lib.Fail) as e:
+                self._run_drop(store, mark, slot_file, mounts)
+            self.assertIn('mount point under', str(e.exception))
+            self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b', 'data', 'keep')))
+            self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b', 'etc', 'hosts')))
+            self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b.state')))
+
+    def test_escaped_path_refused(self):
+        # Put a real space in the store path so only decoding \040 matches the mount entry.
+        store, mark, slot_file = self._make_store(store_rel='my store')
+        esc_store = self._esc(store)
+        for idx, esc_target in enumerate((
+            esc_store + '/slots/b/my\\040data',
+            esc_store + '/slots/b',
+            esc_store + '/slots/b/sub\\011dir\\134leaf',
+        )):
+            mounts = self._write_mounts('mounts-esc-%d' % idx, [
+                '/dev/root / ubifs rw 0 0',
+                'ubi0:store %s ubifs rw 0 0' % esc_store,
+                'tmpfs %s tmpfs rw 0 0' % esc_target,
+            ])
+            with self.assertRaises(techo5lib.Fail) as e:
+                self._run_drop(store, mark, slot_file, mounts)
+            self.assertIn('mount point under', str(e.exception))
+            self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b', 'file.txt')))
+            self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b.state')))
+
+        # Single-pass octal decoding: \134040 decodes to literal "\040" (not a space), so a mount at
+        # my\040store/slots/b does not match "my store/slots/b" and the clean spare slot is removed.
+        esc_root = self._esc(self.root)
+        mounts = self._write_mounts('mounts-esc-literal', [
+            '/dev/root / ubifs rw 0 0',
+            'ubi0:store %s ubifs rw 0 0' % esc_store,
+            'tmpfs %s/my\\134040store/slots/b tmpfs rw 0 0' % esc_root,
+        ])
+        self._run_drop(store, mark, slot_file, mounts)
+        self.assertFalse(os.path.exists(os.path.join(store, 'slots', 'b')))
+        self.assertFalse(os.path.exists(os.path.join(store, 'slots', 'b.state')))
+        self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'a', 'keep')))
+
+    def test_unreadable_mount_table_refused(self):
+        store, mark, slot_file = self._make_store()
+        missing = os.path.join(self.root, 'no-such-mounts')
+        as_dir = os.path.join(self.root, 'mounts-dir')
+        os.makedirs(as_dir)
+        empty = self._write_mounts('mounts-empty', [])
+        malformed = self._write_mounts('mounts-bad', ['corrupt'])
+        cases = [missing, as_dir, empty, malformed]
+        no_perm = None
+        if os.geteuid() != 0:
+            no_perm = self._write_mounts('mounts-noperm', ['/dev/root / ubifs rw 0 0'])
+            os.chmod(no_perm, 0o000)
+            cases.append(no_perm)
+        try:
+            for mounts in cases:
+                with self.assertRaises(techo5lib.Fail) as e:
+                    self._run_drop(store, mark, slot_file, mounts)
+                self.assertIn('cannot read', str(e.exception))
+                self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b', 'file.txt')))
+                self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b.state')))
+        finally:
+            if no_perm is not None:
+                os.chmod(no_perm, 0o600)
+
+    def test_clean_slot_deleted(self):
+        store, mark, slot_file = self._make_store()
+        os.makedirs(os.path.join(store, 'slots', 'b', 'empty', 'deep'))
+        with open(os.path.join(store, 'slots', 'b', 'data', 'with space.txt'), 'w') as f:
+            f.write('spaced\n')
+        outside = os.path.join(self.root, 'outside')
+        os.makedirs(outside)
+        outside_keep = os.path.join(outside, 'keep')
+        with open(outside_keep, 'w') as f:
+            f.write('stay\n')
+        os.symlink(outside, os.path.join(store, 'slots', 'b', 'escape_dir'))
+        os.symlink('/nonexistent/target', os.path.join(store, 'slots', 'b', 'dangling'))
+
+        esc_store = self._esc(store)
+        mounts = self._write_mounts('mounts-clean', [
+            '/dev/root / ubifs rw 0 0',
+            'ubi0:store %s ubifs rw 0 0' % esc_store,
+            'tmpfs %s/slots/b2 tmpfs rw 0 0' % esc_store,
+            'tmpfs %s/slots/b\\040other tmpfs rw 0 0' % esc_store,
+            'tmpfs %s/slots/a/sub tmpfs rw 0 0' % esc_store,
+        ])
+        out = self._run_drop(store, mark, slot_file, mounts)
+        self.assertIn('removed spare slot b', out)
+        self.assertFalse(os.path.exists(os.path.join(store, 'slots', 'b')))
+        self.assertFalse(os.path.exists(os.path.join(store, 'slots', 'b.state')))
+        self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'a', 'keep')))
+        self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'a.state')))
+        self.assertTrue(os.path.isfile(outside_keep))
+
+        cmd = ubc.ubi._remove_spare_slot_cmd('b')
+        self.assertIn('-xdev', cmd)
+        self.assertNotIn('rm -rf', cmd)
 
 
 if __name__ == '__main__':

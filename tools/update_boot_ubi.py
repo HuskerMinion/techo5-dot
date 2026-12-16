@@ -54,7 +54,10 @@ STAGE_PROBE = (
     '[ -e %(mark)s ] && echo pending=1 || echo pending=0; '
     '[ -e $S/slot-volumes ] && echo slot_volumes=1 || echo slot_volumes=0; '
     'b=$(cat /run/techo5/slot 2>/dev/null); echo booted=$b; '
+    'a=$(cat $S/active 2>/dev/null); echo active=$a; '
     '[ -n "$b" ] && echo state=$(cat $S/slots/$b.state 2>/dev/null || echo none) || echo state=none; '
+    't=; [ "$b" = a ] && t=b; [ "$b" = b ] && t=a; echo spare=$t; '
+    '[ -n "$t" ] && echo spare_state=$(cat $S/slots/$t.state 2>/dev/null || echo none) || echo spare_state=none; '
     'devof() { p=$1; while [ ! -e "$p" ] && [ "$p" != / ] && [ "$p" != . ]; do p=$(dirname "$p"); done; '
     'stat -c %%d "$p" 2>/dev/null; }; '
     'echo dev_store=$(devof $S); echo dev_a=$(devof $S/slots/a); echo dev_b=$(devof $S/slots/b); '
@@ -64,7 +67,10 @@ STAGE_PROBE = (
     'echo prev_bytes=$(stat -c %%s %(prev)s 2>/dev/null || echo 0); '
     'if [ -n "$b" ] && [ -d "$S/slots/$b" ]; then '
     'echo running_bytes=$(find $S/slots/$b -xdev -type f -exec stat -c %%s {} + 2>/dev/null | '
-    'awk \'{s+=$1} END {printf "%%.0f\\n", s}\'); else echo running_bytes=0; fi'
+    'awk \'{s+=$1} END {printf "%%.0f\\n", s}\'); else echo running_bytes=0; fi; '
+    'if [ -n "$t" ] && [ -d "$S/slots/$t" ]; then '
+    'echo spare_bytes=$(find $S/slots/$t -xdev -type f -exec stat -c %%s {} + 2>/dev/null | '
+    'awk \'{s+=$1} END {printf "%%.0f\\n", s}\'); else echo spare_bytes=0; fi'
 ) % {'store': STORE, 'mark': INPLACE_MARK, 'prev': PREV}
 
 VOLUMES = ('for d in /sys/class/ubi/ubi0_*; do [ -e $d/name ] && '
@@ -177,11 +183,11 @@ def library(name, extra=()):
     return name in extra or any(name.startswith(c) for c in LIBRARIES)
 
 
-def elf_needed(data):
-    """The DT_NEEDED names of a 32-bit little-endian ELF (the unit is ARM), or []."""
+def _elf_dyn_strings(data):
+    """(DT_NEEDED list, DT_SONAME or None) of a 32-bit little-endian ELF (the unit is ARM)."""
     try:
         if data[:4] != b'\x7fELF' or data[4] != 1 or data[5] != 1:
-            return []
+            return [], None
         phoff, = struct.unpack_from('<I', data, 28)
         phentsize, phnum = struct.unpack_from('<HH', data, 42)
         loads, dyn = [], None
@@ -192,8 +198,8 @@ def elf_needed(data):
             elif t == 2:
                 dyn = (off, filesz)
         if not dyn:
-            return []
-        needed, strtab = [], None
+            return [], None
+        needed, soname_off, strtab = [], None, None
         for at in range(dyn[0], dyn[0] + dyn[1], 8):
             tag, val = struct.unpack_from('<II', data, at)
             if tag == 0:
@@ -202,18 +208,91 @@ def elf_needed(data):
                 needed.append(val)
             elif tag == 5:
                 strtab = val
+            elif tag == 14:
+                soname_off = val
         if strtab is None:
-            return []
+            return [], None
         base = next((o + strtab - v for v, o, sz in loads if v <= strtab < v + sz), None)
         if base is None:
-            return []
-        out = []
-        for n in needed:
-            end = data.index(b'\0', base + n)
-            out.append(data[base + n:end].decode('ascii', 'replace'))
-        return out
+            return [], None
+
+        def read_str(off):
+            end = data.index(b'\0', base + off)
+            return data[base + off:end].decode('ascii', 'replace')
+
+        soname = read_str(soname_off) if soname_off is not None else None
+        return [read_str(n) for n in needed], soname
     except (struct.error, ValueError, IndexError):
-        return []
+        return [], None
+
+
+def elf_needed(data):
+    """The DT_NEEDED names of a 32-bit little-endian ELF (the unit is ARM), or []."""
+    return _elf_dyn_strings(data)[0]
+
+
+def elf_soname(data):
+    """The DT_SONAME of a 32-bit little-endian ELF (the unit is ARM), or None."""
+    return _elf_dyn_strings(data)[1]
+
+
+def write_cpio(entries):
+    """Build a newc cpio archive from an iterable of (name, mode, body_bytes)."""
+    out = bytearray()
+    ino = 1
+    for name, mode, body in entries:
+        nameb = name.encode('utf-8') + b'\0'
+        hdr = b'070701' + b''.join(
+            b'%08X' % v for v in (
+                ino, mode, 0, 0, 1, 0, len(body), 0, 0, 0, 0, len(nameb), 0,
+            )
+        )
+        ino += 1
+        out += hdr + nameb
+        if len(out) % 4:
+            out += b'\0' * (4 - len(out) % 4)
+        out += body
+        if len(out) % 4:
+            out += b'\0' * (4 - len(out) % 4)
+    trailer = b'TRAILER!!!\0'
+    out += b'070701' + b''.join(
+        b'%08X' % v for v in (ino, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(trailer), 0)
+    ) + trailer
+    if len(out) % 4:
+        out += b'\0' * (4 - len(out) % 4)
+    return bytes(out)
+
+
+def extract_current_rescue(old_rd, out_dir):
+    """Extract bin/busybox.static and the libraries critical_deps() finds from the unit's current
+    boot_b ramdisk into out_dir, returning (busybox_path_or_None, libs_cpio_path_or_None, lib_count)."""
+    if not old_rd:
+        return None, None, 0
+    entries = cpio_entries(old_rd)
+    busybox_path = None
+    bb = entries.get('bin/busybox.static')
+    if bb and (bb[0] & 0o170000) == 0o100000 and bb[1]:
+        busybox_path = os.path.join(out_dir, 'busybox.static.from-boot_b')
+        with open(busybox_path, 'wb') as f:
+            f.write(bb[1])
+        os.chmod(busybox_path, 0o755)
+    deps = critical_deps(old_rd)
+    lib_items = []
+    for name in sorted(deps):
+        if not name.startswith(LIBDIRS) or critical(name):
+            continue
+        ent = entries.get(name)
+        if not ent:
+            continue
+        ftype = ent[0] & 0o170000
+        if ftype in (0o100000, 0o120000):
+            lib_items.append((name, ent[0], ent[1]))
+    libs_cpio = None
+    if lib_items:
+        libs_cpio = os.path.join(out_dir, 'libs.from-boot_b.cpio')
+        with open(libs_cpio, 'wb') as f:
+            f.write(write_cpio(lib_items))
+    return busybox_path, libs_cpio, len(lib_items)
 
 
 def critical_deps(ramdisk):
@@ -277,10 +356,148 @@ def short(line):
     return re.sub(r'([0-9a-f]{12})[0-9a-f]{52}', r'\1', line)
 
 
-def split_problems(problems, extra=()):
+def _follow_in(entries, name):
+    """Resolve symlinks starting at name inside a cpio_entries dict.
+    Returns (final_name, chain_set) if final_name is a regular file in entries, else (None, set())."""
+    if name not in entries:
+        return None, set()
+    chain = {name}
+    cur = name
+    hops = 0
+    while cur in entries and (entries[cur][0] & 0o170000) == 0o120000:
+        hops += 1
+        if hops > 16:
+            return None, set()
+        cur = resolve_link(cur, entries[cur][1])
+        if cur not in entries:
+            return None, set()
+        chain.add(cur)
+    if (entries[cur][0] & 0o170000) != 0o100000:
+        return None, set()
+    return cur, chain
+
+
+def _resolve_lib_in(entries, soname, preferred=None):
+    """Find the regular library file backing soname in LIBDIRS of entries, preferring preferred path."""
+    candidates = []
+    if preferred:
+        candidates.append(preferred)
+    for d in LIBDIRS:
+        p = d + soname
+        if p not in candidates:
+            candidates.append(p)
+    for p in candidates:
+        final, _ = _follow_in(entries, p)
+        if final and final.startswith(LIBDIRS):
+            return final
+    return None
+
+
+def _all_needed_present(entries, start_file):
+    """True when every transitive DT_NEEDED of start_file resolves to a regular file in LIBDIRS."""
+    todo = [start_file]
+    seen = set()
+    while todo:
+        cur = todo.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        for lib in elf_needed(entries[cur][1]):
+            dep = _resolve_lib_in(entries, lib)
+            if dep is None:
+                return False
+            if dep not in seen:
+                todo.append(dep)
+    return True
+
+
+def _critical_direct_needed(entries):
+    """Set of DT_NEEDED basenames referenced by BINARIES and their transitive libraries in entries."""
+    needed = set()
+    todo = []
+    seen = set()
+    for b in BINARIES:
+        final, _ = _follow_in(entries, b)
+        if final:
+            todo.append(final)
+    while todo:
+        cur = todo.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        for lib in elf_needed(entries[cur][1]):
+            needed.add(lib)
+            dep = _resolve_lib_in(entries, lib)
+            if dep and dep not in seen:
+                todo.append(dep)
+    return needed
+
+
+def replaced_libraries(old_ramdisk, new_ramdisk):
+    """Library entries missing from new_ramdisk that are replaced by another file providing the
+    same soname in new_ramdisk (e.g. libdbus-1.so.3.38.3 -> libdbus-1.so.3.38.5 behind
+    libdbus-1.so.3). Returns a set of entry names from old_ramdisk safe to treat as an accepted
+    change rather than a critical loss."""
+    if not old_ramdisk or not new_ramdisk:
+        return set()
+    old_e = cpio_entries(old_ramdisk)
+    new_e = cpio_entries(new_ramdisk)
+    missing = set(old_e) - set(new_e)
+    if not missing:
+        return set()
+
+    providers = {}
+    for name, (mode, _) in old_e.items():
+        if not name.startswith(LIBDIRS) or (mode & 0o170000) != 0o120000:
+            continue
+        final, chain = _follow_in(old_e, name)
+        if not final or not final.startswith(LIBDIRS):
+            continue
+        for member in chain:
+            if member != name and member.startswith(LIBDIRS):
+                providers.setdefault(member, []).append((name, final))
+
+    direct_needed = _critical_direct_needed(old_e) | _critical_direct_needed(new_e)
+    replaced = set()
+    for member in missing:
+        if not member.startswith(LIBDIRS) or critical(member):
+            continue
+        if member.startswith('lib/ld-musl'):
+            continue
+        base = posixpath.basename(member)
+        if base in direct_needed and _resolve_lib_in(new_e, base) is None:
+            continue
+        for sym_path, old_final in providers.get(member, ()):
+            soname = posixpath.basename(sym_path)
+            new_final = _resolve_lib_in(new_e, soname, preferred=sym_path)
+            if not new_final:
+                continue
+            old_body = old_e[old_final][1]
+            new_body = new_e[new_final][1]
+            if not new_body:
+                continue
+            if old_body[:4] == b'\x7fELF':
+                if len(new_body) < 6 or new_body[:4] != b'\x7fELF' or new_body[4] != 1 or new_body[5] != 1:
+                    continue
+                old_so = elf_soname(old_body)
+                new_so = elf_soname(new_body)
+                if old_so is not None:
+                    if new_so != old_so:
+                        continue
+                elif new_so is not None and new_so != soname:
+                    continue
+                if not _all_needed_present(new_e, new_final):
+                    continue
+            replaced.add(member)
+            break
+    return replaced
+
+
+def split_problems(problems, extra=(), replaced=()):
     """(critical lines, other lines): the first always stop an update, the second only until accepted."""
     crit = [p for p in problems
-            if critical(line_name(p)) or (p.startswith('missing: ') and library(line_name(p), extra))]
+            if critical(line_name(p))
+            or (p.startswith('missing: ') and library(line_name(p), extra) and line_name(p) not in replaced)]
     return crit, [p for p in problems if p not in crit]
 
 
@@ -405,63 +622,149 @@ def inspect_rootfs_tarball(path, board_prefix, board_name):
     }
 
 
-def check_stage_unit(remote, tar_info, reserve_prev=0):
-    """Verify the unit's store is one volume (not TECHO5 only), has a good booted slot, has no
-    pending in-place install, and has room for the tarball and unpacked tree."""
+def _probe_stage_unit(remote, tail='nothing was written'):
+    """Run STAGE_PROBE on the unit and verify store layout, booted slot and space readings."""
     rc, out = remote(STAGE_PROBE)
     if rc != 0 or not out:
-        fail('could not inspect the store on the unit (%s); nothing was written' % (out or 'no output'))
+        fail('could not inspect the store on the unit (%s); %s' % (out or 'no output', tail))
     info = {}
     for line in out.splitlines():
         if '=' in line:
             k, v = line.split('=', 1)
             info[k.strip()] = v.strip()
     if info.get('store') != 'ok':
-        fail('%s is not a TECHO5 store on the unit; nothing was written' % STORE)
+        fail('%s is not a TECHO5 store on the unit; %s' % (STORE, tail))
     if info.get('pending') == '1':
         fail('an in-place install is already staged on the unit (%s exists; run slotctl inplace-cancel '
-             'on the unit first to drop it); nothing was written' % INPLACE_MARK)
+             'on the unit first to drop it); %s' % (INPLACE_MARK, tail))
     if info.get('slot_volumes') == '1':
         fail('this unit has slot volumes (%s/slot-volumes, TECHO5 only): updates go A/B from Home '
-             'Assistant, not in place; nothing was written' % STORE)
+             'Assistant, not in place; %s' % (STORE, tail))
     ds, da, db = info.get('dev_store', ''), info.get('dev_a', ''), info.get('dev_b', '')
     ma, mb = info.get('mnt_a', ''), info.get('mnt_b', '')
     if not ds or da != ds or db != ds or ma != '0' or mb != '0':
         fail('the store and slots are not on one volume (a slot has a volume of its own, as on a '
-             'TECHO5-only unit): updates go A/B from Home Assistant, not in place; nothing was written')
+             'TECHO5-only unit): updates go A/B from Home Assistant, not in place; %s' % tail)
     booted = info.get('booted', '')
     if booted not in ('a', 'b'):
-        fail('the unit is not booted from a root filesystem slot (booted=%r); nothing was written' % booted)
+        fail('the unit is not booted from a root filesystem slot (booted=%r); %s' % (booted, tail))
     state = info.get('state', '')
     if state != 'good':
         fail('slot %s is %s, not good: wait for a healthy boot (90 s up) before staging an in-place '
-             'update; nothing was written' % (booted, state or 'unknown'))
+             'update; %s' % (booted, state or 'unknown', tail))
     free_kb = info.get('free_kb', '')
     running_s = info.get('running_bytes', '')
     if not free_kb.isdigit() or not running_s.isdigit():
-        fail('could not read store free space or running slot size (%s); nothing was written' % out)
-    free_bytes = int(free_kb) * 1024
-    running_bytes = int(running_s)
-    prev_bytes = int(info['prev_bytes']) if info.get('prev_bytes', '').isdigit() else 0
-    extra_prev = max(0, reserve_prev - prev_bytes)
-    eff_free = free_bytes - extra_prev
-    err = in_place_room(eff_free, running_bytes, tar_info['size'], tar_info['unpacked'])
-    if err:
-        if extra_prev > 0 and in_place_room(free_bytes, running_bytes, tar_info['size'], tar_info['unpacked']) is None:
-            fail('%s (boot_b-prev.img takes %d bytes; update boot_b alone first, reboot, run '
-                 '--forget-previous to free it, then run --stage with --stage-only); nothing was written'
-                 % (err, extra_prev))
-        if extra_prev == 0 and prev_bytes > 0 and in_place_room(
-                free_bytes + prev_bytes, running_bytes, tar_info['size'], tar_info['unpacked']) is None:
-            fail('%s (run --forget-previous to free the %d bytes boot_b-prev.img holds); nothing was written'
-                 % (err, prev_bytes))
-        fail('%s; nothing was written' % err)
+        fail('could not read store free space or running slot size (%s); %s' % (out, tail))
+    active = info.get('active', '')
+    spare = info.get('spare', '')
+    if spare not in ('a', 'b'):
+        spare = 'b' if booted == 'a' else 'a'
+    spare_state = info.get('spare_state', '')
+    spare_bytes = int(info['spare_bytes']) if info.get('spare_bytes', '').isdigit() else 0
     return {
         'booted': booted,
-        'free': free_bytes,
+        'active': active,
+        'spare': spare,
+        'spare_state': spare_state,
+        'spare_bytes': spare_bytes,
+        'free': int(free_kb) * 1024,
+        'running': int(running_s),
+        'prev_bytes': int(info['prev_bytes']) if info.get('prev_bytes', '').isdigit() else 0,
+    }
+
+
+def remove_spare_slot(remote, expected_spare):
+    """Remove only the non-booted, non-active spare slot on a one-volume store, re-checking every
+    invariant over SSH on the unit right before deleting."""
+    if expected_spare not in ('a', 'b'):
+        fail('invalid spare slot %r; nothing was removed' % (expected_spare,))
+    step('removing spare slot %s from %s' % (expected_spare, STORE))
+    cmd = (
+        'S=%(store)s; t=%(spare)s; '
+        '[ -e "$S/.techo5-store" ] || { echo "refused: missing .techo5-store"; exit 1; }; '
+        '[ ! -e "%(mark)s" ] || { echo "refused: inplace.pending exists"; exit 1; }; '
+        '[ ! -e "$S/slot-volumes" ] || { echo "refused: slot-volumes exists"; exit 1; }; '
+        'b=$(cat /run/techo5/slot 2>/dev/null); '
+        '[ "$b" = a ] || [ "$b" = b ] || { echo "refused: booted=$b"; exit 1; }; '
+        'a=$(cat "$S/active" 2>/dev/null); '
+        '[ "$a" = "$b" ] || { echo "refused: active=$a booted=$b"; exit 1; }; '
+        '[ "$t" != "$b" ] && [ "$t" != "$a" ] || { echo "refused: target=$t booted=$b active=$a"; exit 1; }; '
+        'st=$(cat "$S/slots/$b.state" 2>/dev/null); '
+        '[ "$st" = good ] || { echo "refused: booted state=$st"; exit 1; }; '
+        'devof() { p=$1; while [ ! -e "$p" ] && [ "$p" != / ] && [ "$p" != . ]; do p=$(dirname "$p"); done; '
+        'stat -c %%d "$p" 2>/dev/null; }; '
+        'ds=$(devof "$S"); dt=$(devof "$S/slots/$t"); '
+        '[ -n "$ds" ] && [ "$dt" = "$ds" ] || { echo "refused: dev_store=$ds dev_target=$dt"; exit 1; }; '
+        'if grep -q " $S/slots/$t " /proc/mounts 2>/dev/null; then echo "refused: slot $t is mounted"; exit 1; fi; '
+        '[ -d "$S/slots/$t" ] && [ ! -L "$S/slots/$t" ] || { echo "refused: $S/slots/$t is not a directory"; exit 1; }; '
+        'rm -rf "$S/slots/$t" "$S/slots/$t.state" && sync && echo "dropped $t"'
+    ) % {'store': STORE, 'mark': INPLACE_MARK, 'spare': expected_spare}
+    rc, out = remote(cmd)
+    if rc != 0 or out.strip() != 'dropped ' + expected_spare:
+        fail('could not remove spare slot %s on the unit (%s); nothing else was written'
+             % (expected_spare, out.strip() or 'exit %d' % rc))
+    note('removed spare slot %s (%s/slots/%s); re-checking free space' % (expected_spare, STORE, expected_spare))
+
+
+def check_stage_unit(remote, tar_info, reserve_prev=0, drop_spare_slot=False, dry=False):
+    """Verify the unit's store is one volume (not TECHO5 only), has a good booted slot, has no
+    pending in-place install, and has room for the tarball and unpacked tree.
+
+    When the store is short and a spare slot exists that is neither active nor booted, refuse with
+    a message offering --drop-spare-slot; with drop_spare_slot=True (never in --dry-run), remove
+    only that slot after re-checking over SSH, then re-probe and re-check free space.
+    """
+    if drop_spare_slot and dry:
+        fail('--drop-spare-slot removes a slot on the unit and cannot be a dry run; nothing was written')
+    u = _probe_stage_unit(remote)
+
+    def room_err(probe):
+        extra_prev = max(0, reserve_prev - probe['prev_bytes'])
+        eff_free = probe['free'] - extra_prev
+        return extra_prev, eff_free, in_place_room(eff_free, probe['running'], tar_info['size'], tar_info['unpacked'])
+
+    extra_prev, eff_free, err = room_err(u)
+    dropped_spare = None
+    if err:
+        spare = u['spare']
+        spare_droppable = (u['active'] == u['booted'] and spare in ('a', 'b')
+                           and spare != u['booted'] and spare != u['active'] and u['spare_bytes'] > 0)
+        if spare_droppable:
+            if not drop_spare_slot:
+                fail('%s; spare slot %s (%s, neither active nor booted) holds %d bytes in %s/slots/%s '
+                     '(re-run with --drop-spare-slot to remove only slot %s and re-check free space); '
+                     'nothing was written'
+                     % (err, spare, u['spare_state'] or 'unknown', u['spare_bytes'], STORE, spare, spare))
+            remove_spare_slot(remote, spare)
+            dropped_spare = spare
+            u = _probe_stage_unit(remote, tail='spare slot %s was removed; nothing else was written' % spare)
+            extra_prev, eff_free, err = room_err(u)
+        elif drop_spare_slot and u['spare_bytes'] > 0 and u['active'] != u['booted']:
+            fail('%s; slot %s holds %d bytes, but active slot is %r while booted is %r, so slot %s '
+                 'cannot be dropped; nothing was written'
+                 % (err, spare, u['spare_bytes'], u['active'], u['booted'], spare))
+    elif drop_spare_slot:
+        note('store already has room; spare slot was kept')
+
+    if err:
+        tail = ('spare slot %s was removed; nothing else was written' % dropped_spare
+                if dropped_spare else 'nothing was written')
+        if extra_prev > 0 and in_place_room(u['free'], u['running'], tar_info['size'], tar_info['unpacked']) is None:
+            fail('%s (boot_b-prev.img takes %d bytes; update boot_b alone first, reboot, run '
+                 '--forget-previous to free it, then run --stage with --stage-only); %s'
+                 % (err, extra_prev, tail))
+        if extra_prev == 0 and u['prev_bytes'] > 0 and in_place_room(
+                u['free'] + u['prev_bytes'], u['running'], tar_info['size'], tar_info['unpacked']) is None:
+            fail('%s (run --forget-previous to free the %d bytes boot_b-prev.img holds); %s'
+                 % (err, u['prev_bytes'], tail))
+        fail('%s; %s' % (err, tail))
+    return {
+        'booted': u['booted'],
+        'free': u['free'],
         'eff_free': eff_free,
-        'running': running_bytes,
-        'prev_bytes': prev_bytes,
+        'running': u['running'],
+        'prev_bytes': u['prev_bytes'],
     }
 
 
@@ -599,10 +902,24 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
           % (os.path.basename(tar_info['path']), tar_info['release'], unit_info['booted']))
 
 
-def manifest_file(m0, volume, installer='install-cannoli.py', optional=False):
+def live_volume_sha256(volumes, name, remote):
+    """Sha256 of the unit's current volume <name> (data_bytes bytes), or None if unreadable."""
+    found = [(n, b) for n, nm, b in volumes if nm == name]
+    if len(found) != 1:
+        return None
+    n, room = found[0]
+    rc, out = remote('head -c %d /dev/ubi0_%d | sha256sum' % (room, n))
+    have = out.split()[0] if out.split() else ''
+    return have if rc == 0 and re.fullmatch(r'[0-9a-f]{64}', have) else None
+
+
+def manifest_file(m0, volume, installer='install-cannoli.py', optional=False,
+                  live_sha256=None, bundle_hint=False):
     """The backup file of a volume, from m0's ubi-sha256.txt, whose hash is checked.
     With optional=True, returns None if the manifest or a row for volume is absent (tampered or
-    duplicate rows still fail)."""
+    duplicate rows still fail). When several copies of volume exist (e.g. a time-stamped copy
+    kept beside an earlier one after a Fire OS upgrade) and live_sha256 is given (a callable or
+    64-hex string for the unit's current volume), picks the copy whose sha256 matches it."""
     path = os.path.join(m0, 'ubi-sha256.txt')
     if not os.path.exists(path):
         if optional:
@@ -616,13 +933,31 @@ def manifest_file(m0, volume, installer='install-cannoli.py', optional=False):
                 rows.append(p)
     if not rows and optional:
         return None
-    if len(rows) != 1:
-        fail('the backup in %s has %d copies of %s (a changed one is kept beside the first, with a time stamp); '
-             'sort out which is the unit\'s stock one first; nothing was written' % (m0, len(rows), volume))
-    file = os.path.join(m0, rows[0][0] + '.bin')
-    if not os.path.exists(file) or hash_file(file) != rows[0][3]:
-        fail('%s does not match the manifest; nothing was written' % file)
-    return file
+    if len(rows) == 1:
+        file = os.path.join(m0, rows[0][0] + '.bin')
+        if not os.path.exists(file) or hash_file(file) != rows[0][3]:
+            fail('%s does not match the manifest; nothing was written' % file)
+        return file
+    live = None
+    if len(rows) > 1 and live_sha256 is not None:
+        live = live_sha256() if callable(live_sha256) else live_sha256
+        if live:
+            matched = [r for r in rows if r[3] == live]
+            if matched:
+                for r in matched:
+                    cand = os.path.join(m0, r[0] + '.bin')
+                    if os.path.exists(cand):
+                        if hash_file(cand) != r[3]:
+                            fail('%s does not match the manifest; nothing was written' % cand)
+                        note('%s: picked %s from %d copies in %s (matches the unit\'s current volume, sha256 %s)'
+                             % (volume, os.path.basename(cand), len(rows), m0, live[:12]))
+                        return cand
+                fail('none of the matching %s backup files in %s exist on disk; nothing was written' % (volume, m0))
+    mismatch = ' and none matches the unit\'s current volume' if len(rows) > 1 and live else ''
+    hint = ' (or pass --bundle <firebreak bundle>)' if bundle_hint else ''
+    fail('the backup in %s has %d copies of %s (a changed one is kept beside the first, with a time stamp)%s; '
+         'sort out which is the unit\'s stock one first%s; nothing was written'
+         % (m0, len(rows), volume, mismatch, hint))
 
 
 def check_unit_serial(a, remote, unit):
@@ -671,7 +1006,8 @@ def read_current_boot_b(ssh, remote, tool, dev, read_bytes, out_dir, is_techo5_f
 def check_ramdisk_diff(a, old_idx, new_idx, old_rd, new_rd, dry):
     """Enforce the critical-file guard and the --accept-ramdisk-changes digest against the old ramdisk."""
     extra = critical_deps(old_rd) | critical_deps(new_rd)
-    crit, other = split_problems(ramdisk_problems(old_idx, new_idx), extra)
+    replaced = replaced_libraries(old_rd, new_rd)
+    crit, other = split_problems(ramdisk_problems(old_idx, new_idx), extra, replaced)
     if crit:
         fail('the new ramdisk loses or changes what the rescue environment needs (Wi-Fi, SSH, the shell, the '
              "unit's drivers); nothing was written:\n   " + '\n   '.join(short(l) for l in crit + other))

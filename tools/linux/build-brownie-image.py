@@ -195,7 +195,8 @@ def initramfs(a, unit_m0):
     alpine = sorted(glob.glob(os.path.join(a.inputs, "alpine-minirootfs-*-armv7.tar.gz")))
     if len(alpine) != 1:
         sys.exit("need exactly one Alpine armv7 minirootfs in %s (tools/fetch-inputs.py in TECHO5)" % a.inputs)
-    c.add_tar(alpine[0])
+    preserved = c.add_cpio(a.keep_cpio) if getattr(a, "keep_cpio", None) else set()
+    c.add_tar(alpine[0], preserved=preserved)
     # The patched wpa_supplicant (build-wpa-supplicant.sh) before Alpine's packages: the first entry of a
     # name is the one the cpio keeps. Alpine's 2.11 advertises 16 PTKSA replay counters, Amazon's MediaTek
     # driver puts its own RSNE into the association request, and the AP drops the station after EAPOL
@@ -218,8 +219,8 @@ def initramfs(a, unit_m0):
     if problem:
         sys.exit(problem)
     for f in ([] if a.shell_only else rootfs_build.apk_list(os.path.join(HERE, "packages-rescue.txt"))):
-        c.add_tar(os.path.join(apkdir, f), skip_dotfiles=True)
-    busybox = os.path.join(a.inputs, "busybox.static")
+        c.add_tar(os.path.join(apkdir, f), skip_dotfiles=True, preserved=preserved)
+    busybox = getattr(a, "busybox_static", None) or os.path.join(a.inputs, "busybox.static")
     if not os.path.exists(busybox):
         sys.exit("missing %s" % busybox)
     c.add_parents("bin/busybox.static")
@@ -331,6 +332,10 @@ def main():
     ap.add_argument("--release", default="first", help="what /etc/techo5-release says")
     ap.add_argument("--wpa-supplicant", default=j(REPO, "build", "wpa_supplicant", "wpa_supplicant"),
                     help="build-wpa-supplicant.sh's, in place of Alpine's")
+    ap.add_argument("--busybox-static", default=None,
+                    help="static busybox for /bin/busybox.static (default <inputs>/busybox.static)")
+    ap.add_argument("--keep-cpio", default=None,
+                    help="newc cpio of rescue libraries to keep verbatim ahead of Alpine and rescue apks")
     ap.add_argument("--full-ramdisk", dest="shell_only", action="store_false",
                     help="put the whole rescue tree in the ramdisk (too large for brownie's boot volume; the "
                          "default is the shell alone, with the rest as the --payload image in system_b)")

@@ -139,7 +139,13 @@ class FakeUnit:
         self.mnt_a = False
         self.mnt_b = False
         self.booted_rootfs_slot = 'a'
+        self.active_rootfs_slot = None
         self.running_bytes = 87 << 20
+        self.spare_bytes = 0
+        self.spare_state = 'none'
+        self.spare_free_kb = None
+        self.dropped_slots = []
+        self.fail_drop_spare = None
         self.corrupt_prev = False
         self.corrupt_stage_tar = False
         self.fail_stage_inplace = False
@@ -188,12 +194,17 @@ class FakeUnit:
             return 0, sha(self.volume[:int(m.group(1))]) + '  -'
         if cmd == ubb.STAGE_PROBE:
             pending = 1 if (self.inplace_pending or ubb.INPLACE_MARK in self.files) else 0
+            active = self.booted_rootfs_slot if self.active_rootfs_slot is None else self.active_rootfs_slot
+            spare = 'b' if self.booted_rootfs_slot == 'a' else ('a' if self.booted_rootfs_slot == 'b' else '')
             return 0, '\n'.join([
                 'store=%s' % ('ok' if self.store_ok else 'missing'),
                 'pending=%d' % pending,
                 'slot_volumes=%d' % (1 if self.slot_volumes else 0),
                 'booted=%s' % self.booted_rootfs_slot,
+                'active=%s' % active,
                 'state=%s' % self.slot_state,
+                'spare=%s' % spare,
+                'spare_state=%s' % self.spare_state,
                 'dev_store=%s' % self.dev_store,
                 'dev_a=%s' % self.dev_a,
                 'dev_b=%s' % self.dev_b,
@@ -202,7 +213,39 @@ class FakeUnit:
                 'free_kb=%d' % self.store_kb,
                 'prev_bytes=%d' % len(self.files.get(ubb.PREV, b'')),
                 'running_bytes=%d' % self.running_bytes,
+                'spare_bytes=%d' % self.spare_bytes,
             ])
+        if 'rm -rf "$S/slots/$t" "$S/slots/$t.state"' in cmd:
+            tm = re.search(r'; t=([ab]);', cmd)
+            assert tm, cmd
+            target = tm.group(1)
+            if self.fail_drop_spare:
+                return 1, self.fail_drop_spare
+            active = self.booted_rootfs_slot if self.active_rootfs_slot is None else self.active_rootfs_slot
+            dev_t = self.dev_a if target == 'a' else self.dev_b
+            mnt_t = self.mnt_a if target == 'a' else self.mnt_b
+            if not self.store_ok:
+                return 1, 'refused: missing .techo5-store'
+            if self.inplace_pending or ubb.INPLACE_MARK in self.files:
+                return 1, 'refused: inplace.pending exists'
+            if self.slot_volumes:
+                return 1, 'refused: slot-volumes exists'
+            if self.booted_rootfs_slot not in ('a', 'b') or active != self.booted_rootfs_slot:
+                return 1, 'refused: active=%s booted=%s' % (active, self.booted_rootfs_slot)
+            if target in (self.booted_rootfs_slot, active):
+                return 1, 'refused: target=%s booted=%s active=%s' % (target, self.booted_rootfs_slot, active)
+            if self.slot_state != 'good':
+                return 1, 'refused: booted state=%s' % self.slot_state
+            if dev_t != self.dev_store or mnt_t:
+                return 1, 'refused: slot %s is separate or mounted' % target
+            if self.spare_bytes <= 0:
+                return 1, 'refused: slot %s is not present' % target
+            freed_kb = self.spare_bytes // 1024 if self.spare_free_kb is None else self.spare_free_kb
+            self.dropped_slots.append(target)
+            self.store_kb += freed_kb
+            self.spare_bytes = 0
+            self.spare_state = 'none'
+            return 0, 'dropped ' + target
         if 'df -Pk' in cmd:
             return 0, str(self.store_kb if ubb.STORE in cmd else self.stage_kb)
         m = re.match(r'sha256sum < (\S+)', cmd)
@@ -955,6 +998,36 @@ class Update(unittest.TestCase):
         self.assertIn(ubb.INPLACE_TAR, self.unit.files)
         self.assertIn(ubb.INPLACE_MARK, self.unit.files)
 
+    def test_current_busybox_static_is_passed_to_build(self):
+        rd = newc_mode({'bin/busybox.static': (0o100755, b'BROWNIE-BUSYBOX-STATIC')})
+        with mock.patch.object(ubb, 'ramdisk_of', lambda tool, fit: rd):
+            self.go()
+        cmd = self.built[0]
+        bb_path = cmd[cmd.index('--busybox-static') + 1]
+        self.assertEqual(open(bb_path, 'rb').read(), b'BROWNIE-BUSYBOX-STATIC')
+        self.assertNotIn('--keep-cpio', cmd)
+
+    def test_stage_short_store_with_spare_slot_offers_and_runs_drop_spare_slot(self):
+        tar = self._stage_tar()
+        self.args.stage = tar
+        self.unit.store_kb = 4000
+        self.unit.booted_rootfs_slot = 'b'
+        self.unit.active_rootfs_slot = 'b'
+        self.unit.spare_bytes = 107 << 20
+        self.unit.spare_state = 'good'
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('spare slot a', str(e.exception))
+        self.assertIn('--drop-spare-slot', str(e.exception))
+        self.assertEqual(self.unit.dropped_slots, [])
+        self.assertEqual(self.unit.writes, [])
+
+        self.args.drop_spare_slot = True
+        self.go_stage()
+        self.assertEqual(self.unit.dropped_slots, ['a'])
+        self.assertEqual(self.unit.writes, [self.new])
+        self.assertIn(ubb.INPLACE_MARK, self.unit.files)
+
     def test_bootslot_trial_runs_before_the_write_with_sha256_chmod_and_cleanup(self):
         # Slot b goes on trial before boot_b is written: a boot_b left unreadable mid-write while b is
         # good and first would loop with no fallback.
@@ -1265,7 +1338,12 @@ class Dispatch(unittest.TestCase):
 
                 # Cannoli-only, eMMC-only and conflicting stage flags are refused for brownie.
                 for extra_flag in (['--hwfixup', 'h.ko'], ['--kernel', 'z'], ['--forget-previous', '--dry-run'],
-                                   ['--forget-previous', '--stage', 'r.tar.gz'], ['--stage-only'],
+                                   ['--forget-previous', '--stage', 'r.tar.gz'],
+                                   ['--forget-previous', '--drop-spare-slot'],
+                                   ['--drop-spare-slot'],
+                                   ['--stage', 'r.tar.gz', '--drop-spare-slot', '--dry-run'],
+                                   ['--stage-only', '--stage', 'r.tar.gz', '--drop-spare-slot', '--dry-run'],
+                                   ['--stage-only'],
                                    ['--stage-only', '--stage', 'r.tar.gz', '--boot', 'b.img']):
                     sys.argv = ['update-boot.py', '--serial', 'G0B', '--address', '198.51.100.8',
                                 '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable] + extra_flag
@@ -1273,15 +1351,21 @@ class Dispatch(unittest.TestCase):
                         with self.assertRaises(techo5lib.Fail):
                             mod.main()
 
-                # --stage-only with --stage dispatches to stage_only.
+                # --stage-only with --stage (and optional --drop-spare-slot) dispatches to stage_only.
                 staged = []
                 sys.argv = ['update-boot.py', '--serial', 'G0B', '--address', '198.51.100.8',
                             '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable,
                             '--stage-only', '--stage', 'r.tar.gz', '--dry-run']
                 with mock.patch.object(mod.subprocess, 'run', side_effect=fake_ssh), \
-                        mock.patch.object(ubb, 'stage_only', lambda a, ssh, remote, root: staged.append(a.stage)):
+                        mock.patch.object(ubb, 'stage_only', lambda a, ssh, remote, root: staged.append((a.stage, a.drop_spare_slot))):
                     mod.main()
-                self.assertEqual(staged, ['r.tar.gz'])
+                sys.argv = ['update-boot.py', '--serial', 'G0B', '--address', '198.51.100.8',
+                            '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable,
+                            '--stage-only', '--stage', 'r.tar.gz', '--drop-spare-slot']
+                with mock.patch.object(mod.subprocess, 'run', side_effect=fake_ssh), \
+                        mock.patch.object(ubb, 'stage_only', lambda a, ssh, remote, root: staged.append((a.stage, a.drop_spare_slot))):
+                    mod.main()
+                self.assertEqual(staged, [('r.tar.gz', False), ('r.tar.gz', True)])
             finally:
                 sys.argv = old
 

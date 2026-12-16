@@ -337,7 +337,8 @@ updating `boot_b` alone still leaves the next Home Assistant update trying A/B a
 the new slot". Update `boot_b` and stage the new release once from a computer, with the unit running TECHO5
 and its SSH switch on. It needs the release's root filesystem (`techo5-cannoli-rootfs-<version>.tar.gz`),
 the installer's backup of the unit (`backups/<serial>/m0`) and the build inputs (`tools/fetch-inputs.py
---device dot` in TECHO5); the rescue keeps the Wi-Fi program it has today unless you pass one of your own.
+--device dot` in TECHO5); the rescue keeps the `wpa_supplicant`, `busybox.static` and shared libraries the
+unit already runs from its current `boot_b` unless you pass your own `wpa_supplicant`.
 
 1. A dry run first, which changes nothing on the unit or the computer:
    `python3 tools/update-boot.py --serial <serial> --address <address> --stage techo5-cannoli-rootfs-<version>.tar.gz --dry-run`.
@@ -367,7 +368,22 @@ Re-running the installer does the same. If `boot_b` already holds an in-place-ca
 rebooted since, and that the booted slot is good) and frees the ~12 MB the previous image holds, which
 updates need; the copy on the computer stays. (If a tight store cannot hold both `boot_b-prev.img` and the
 tarball at once, update `boot_b` without `--stage`, reboot, run `--forget-previous`, and then run
-`--stage-only --stage <rootfs.tar.gz>`.) The TECHO5-only step below stays optional: it gives each slot a
+`--stage-only --stage <rootfs.tar.gz>`.)
+
+If the store is still short of room because an earlier A/B update left an older second slot beside the
+running one (along with `vendor-wake/`), `update-boot.py --stage` reports the non-booted, non-active spare
+slot and offers `--drop-spare-slot`. Re-running without `--dry-run` and with `--drop-spare-slot` removes
+only that spare slot (after re-checking over SSH that the booted slot is active and good, and that the
+target is neither active nor booted) and then re-checks free space before writing `boot_b` or staging the
+tarball.
+
+**Do not delete `/data/davs` to free space.** On the Echo Dot 5th gen, `/data/davs` (under
+`/data/davs/resources`) holds the only copy of the non-`en-US` wake word models preinstalled on the unit;
+they are not on the read-only system partition and cannot be recovered once deleted without a backup. If
+you need to free space on `/data` by hand, remove the unused spare slot (with `--drop-spare-slot`) or clear
+Fire OS's logs under `/data/acedropbox` instead—both are safe to free.
+
+The TECHO5-only step below stays optional: it gives each slot a
 volume of its own and so keeps A/B updates with a rollback, at the cost of Fire OS.
 
 ## TECHO5 only: no Fire OS, and the slots on its volumes (optional)

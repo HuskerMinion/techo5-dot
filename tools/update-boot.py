@@ -84,6 +84,10 @@ def main():
     ap.add_argument('--stage-only', action='store_true',
                     help="Echo Dot 4th / 5th gen, with --stage: stage the rootfs without rebuilding or writing boot_b "
                          "(requires boot_b to already hold an in-place-capable ramdisk)")
+    ap.add_argument('--drop-spare-slot', action='store_true',
+                    help="Echo Dot 4th / 5th gen, with --stage: when the store is short of room and a spare slot "
+                         "exists that is neither active nor booted, remove only that slot (checked again over SSH) "
+                         "and re-check free space")
     ap.add_argument('--keep', action='store_true', help="Echo Dot 4th / 5th gen, with --dry-run: keep the temporary folder with the built image")
     ap.add_argument('--bundle', help="Echo Dot 5th gen: firebreak's bundle (boot_a.img, uboot_b.img), when the backup's manifest lacks them")
     ap.add_argument('--hwfixup-args', default=None,
@@ -126,10 +130,15 @@ def main():
         if a.forget_previous:
             if a.dry_run:
                 fail('--forget-previous removes a file and cannot be combined with --dry-run')
-            if a.stage or a.stage_only:
-                fail('--forget-previous cannot be combined with --stage')
+            if a.stage or a.stage_only or a.drop_spare_slot:
+                fail('--forget-previous cannot be combined with --stage or --drop-spare-slot')
             update_boot_cannoli.forget_previous(a, remote)
             return
+        if a.drop_spare_slot:
+            if not a.stage:
+                fail('--drop-spare-slot requires --stage <rootfs.tar.gz>')
+            if a.dry_run:
+                fail('--drop-spare-slot removes a slot on the unit and cannot be combined with --dry-run')
         if a.stage_only:
             if not a.stage:
                 fail('--stage-only requires --stage <rootfs.tar.gz>')
@@ -153,10 +162,15 @@ def main():
         if a.forget_previous:
             if a.dry_run:
                 fail('--forget-previous removes a file and cannot be combined with --dry-run')
-            if a.stage or a.stage_only:
-                fail('--forget-previous cannot be combined with --stage')
+            if a.stage or a.stage_only or a.drop_spare_slot:
+                fail('--forget-previous cannot be combined with --stage or --drop-spare-slot')
             update_boot_brownie.forget_previous(a, remote)
             return
+        if a.drop_spare_slot:
+            if not a.stage:
+                fail('--drop-spare-slot requires --stage <rootfs.tar.gz>')
+            if a.dry_run:
+                fail('--drop-spare-slot removes a slot on the unit and cannot be combined with --dry-run')
         if a.stage_only:
             if not a.stage:
                 fail('--stage-only requires --stage <rootfs.tar.gz>')
@@ -170,7 +184,7 @@ def main():
     if not board:
         fail("%s reports device type id '%s', not an Echo Dot 2nd gen (biscuit), an Echo 2nd gen (radar), an "
              "Echo Dot 3rd gen (donut), an Echo Input (cupcake), an Echo Dot 4th gen (brownie) or an Echo Dot 5th gen (cannoli); nothing was flashed" % (a.address, type_id))
-    if a.stage or a.stage_only:
+    if a.stage or a.stage_only or a.drop_spare_slot:
         fail('--stage is for the Echo Dot 4th / 5th gen (in-place updates); the %s updates A/B from Home Assistant' % BOARD_NAMES[board])
     if a.dry_run or a.forget_previous:
         fail('--dry-run and --forget-previous are for the Echo Dot 4th / 5th gen; nothing was flashed on the %s' % BOARD_NAMES[board])

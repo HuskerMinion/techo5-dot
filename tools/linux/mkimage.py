@@ -17,6 +17,7 @@ import gzip
 import hashlib
 import lzma
 import io
+import posixpath
 import stat
 import struct
 import sys
@@ -74,14 +75,77 @@ class Cpio:
         for i in range(1, len(parts) + 1):
             self.dir("/".join(parts[:i]))
 
-    def add_tar(self, path, skip_dotfiles=False):
+    def add_cpio(self, path):
+        """Copy regular files and symlinks from a newc cpio archive into this archive.
+        Returns the set of entry names present in that archive."""
+        with open(path, "rb") as f:
+            data = f.read()
+        added = set()
+        at = 0
+        while at + 110 <= len(data) and data[at : at + 6] == NEWC:
+            f = [int(data[at + 6 + 8 * i : at + 14 + 8 * i], 16) for i in range(13)]
+            mode, size, namesize = f[1], f[6], f[11]
+            name = data[at + 110 : at + 110 + namesize - 1].decode("utf-8", "replace")
+            body = (at + 110 + namesize + 3) & ~3
+            at = (body + size + 3) & ~3
+            if name == "TRAILER!!!":
+                break
+            entry_data = data[body : body + size]
+            ftype = mode & 0o170000
+            if ftype == stat.S_IFREG:
+                self.add_parents(name)
+                self.file(name, entry_data, mode & 0o7777)
+                added.add(name)
+            elif ftype == stat.S_IFLNK:
+                self.add_parents(name)
+                self._entry(name, stat.S_IFLNK | (mode & 0o7777), entry_data)
+                added.add(name)
+        return added
+
+    def add_tar(self, path, skip_dotfiles=False, preserved=()):
         with tarfile.open(path, "r:*") as tf:
-            for m in tf:
+            members = tf.getmembers()
+            superseded = set()
+            if preserved:
+                def resolve(nm, link):
+                    return posixpath.normpath(
+                        link.lstrip("/") if link.startswith("/") else posixpath.join(posixpath.dirname(nm), link)
+                    )
+                sym_map = {}
+                for m in members:
+                    nm = m.name.lstrip("./").strip("/")
+                    if nm and m.issym():
+                        sym_map[nm] = resolve(nm, m.linkname)
+                other_targets = set()
+                for nm, target in sym_map.items():
+                    if nm in preserved:
+                        continue
+                    cur, hops = target, 0
+                    while hops < 16:
+                        other_targets.add(cur)
+                        if cur not in sym_map:
+                            break
+                        cur = sym_map[cur]
+                        hops += 1
+                for nm, target in sym_map.items():
+                    if nm not in preserved:
+                        continue
+                    cur, hops = target, 0
+                    while hops < 16:
+                        if cur not in preserved and cur not in other_targets:
+                            superseded.add(cur)
+                        if cur not in sym_map:
+                            break
+                        cur = sym_map[cur]
+                        hops += 1
+            for m in members:
                 name = m.name.lstrip("./").strip("/")
                 if not name:
                     continue
                 if skip_dotfiles and name.startswith("."):
                     continue  # apk metadata: .PKGINFO, .SIGN.*, .post-install
+                if name in superseded:
+                    continue
                 # apk archives may repeat a directory the rootfs already has
                 if m.isdir() and name in self.seen:
                     continue

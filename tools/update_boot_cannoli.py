@@ -26,9 +26,11 @@ from update_boot_ubi import (  # noqa: E402, F401
     LIBDIRS, LIBRARIES, LOCK, MARGIN, MAY_DIFFER, NEXT, PREV, RESULT, SCRIPT,
     SERIAL, SLOT_MARGIN, STAGE, STAGE_PROBE, STAGE_SLOTCTL, STORE, VOLUMES,
     changes_digest, cpio_entries, cpio_files, cpio_index, critical, critical_deps,
-    elf_needed, forget_previous, gzip_unpacked_size, in_place_need, in_place_room,
-    library, line_name, manifest_file, parse_volumes, ramdisk_of, ramdisk_problems,
-    ramdisk_supports_inplace, resolve_link, short, split_problems, volume_named,
+    elf_needed, elf_soname, extract_current_rescue, forget_previous,
+    gzip_unpacked_size, in_place_need, in_place_room, library, line_name,
+    live_volume_sha256, manifest_file, parse_volumes, ramdisk_of, ramdisk_problems,
+    ramdisk_supports_inplace, remove_spare_slot, replaced_libraries, resolve_link,
+    short, split_problems, volume_named, write_cpio,
 )
 
 CANNOLI_TYPE_ID = 'A4ZXE0RM7LQ7A'
@@ -71,7 +73,8 @@ def stage_only(a, ssh, remote, repo_root):
     step('the unit')
     ubi.check_unit_serial(a, remote, unit)
     rc, vols_text = remote(VOLUMES)
-    n, room = volume_named(parse_volumes(vols_text), 'boot_b')
+    vols = parse_volumes(vols_text)
+    n, room = volume_named(vols, 'boot_b')
     dev = '/dev/ubi0_%d' % n
     ubi.check_write_lock(remote)
 
@@ -81,7 +84,11 @@ def stage_only(a, ssh, remote, repo_root):
     if not ubi.ramdisk_supports_inplace(ramdisk_of(tool, cur) or b''):
         fail('boot_b on the unit does not hold an in-place-capable ramdisk yet; update boot_b first '
              '(run without --stage-only); nothing was written')
-    stage_unit = ubi.check_stage_unit(remote, tar_info, reserve_prev=0)
+    stage_unit = ubi.check_stage_unit(
+        remote, tar_info, reserve_prev=0,
+        drop_spare_slot=getattr(a, 'drop_spare_slot', False),
+        dry=getattr(a, 'dry_run', False),
+    )
 
     if getattr(a, 'dry_run', False):
         step('dry run: nothing was written (unit or here)')
@@ -109,7 +116,8 @@ def update(a, ssh, remote, repo_root):
     step('the unit')
     ubi.check_unit_serial(a, remote, unit)
     rc, vols_text = remote(VOLUMES)
-    n, room = volume_named(parse_volumes(vols_text), 'boot_b')
+    vols = parse_volumes(vols_text)
+    n, room = volume_named(vols, 'boot_b')
     dev = '/dev/ubi0_%d' % n
     note('boot_b is %s, %d bytes' % (dev, room))
     # By full path first: a TECHO5 slot keeps it in /usr/local/bin, which an ssh session's PATH may not have.
@@ -128,6 +136,7 @@ def update(a, ssh, remote, repo_root):
     out_dir = scratch or unit  # a dry run writes its local files under a temp folder only
     cur, prev_local = ubi.read_current_boot_b(
         ssh, remote, tool, dev, room, out_dir, is_techo5_fit, 'tools/install-cannoli.py')
+    old_rd = ramdisk_of(tool, cur) or b''
     has_hw, hw_args = current_hwfixup(tool, cur)
 
     step('the new image')
@@ -135,7 +144,16 @@ def update(a, ssh, remote, repo_root):
     os.makedirs(os.path.dirname(image), exist_ok=True)
     bundle = getattr(a, 'bundle', None)
     try:
-        boot_a, uboot_b = manifest_file(m0, 'boot_a'), manifest_file(m0, 'uboot_b')
+        boot_a = manifest_file(
+            m0, 'boot_a',
+            live_sha256=lambda: ubi.live_volume_sha256(vols, 'boot_a', remote),
+            bundle_hint=True,
+        )
+        uboot_b = manifest_file(
+            m0, 'uboot_b',
+            live_sha256=lambda: ubi.live_volume_sha256(vols, 'uboot_b', remote),
+            bundle_hint=True,
+        )
     except techo5lib.Fail:
         if not bundle:
             raise
@@ -143,7 +161,7 @@ def update(a, ssh, remote, repo_root):
         if not (os.path.exists(boot_a) and os.path.exists(uboot_b)):
             fail('no boot_a.img and uboot_b.img in %s; nothing was written' % bundle)
     # U-Boot's read length comes from uboot_b; the copy here must be the unit's live one.
-    un, uroom = volume_named(parse_volumes(vols_text), 'uboot_b')
+    un, uroom = volume_named(vols, 'uboot_b')
     size_b = os.path.getsize(uboot_b)
     rc, out = remote('head -c %d /dev/ubi0_%d | sha256sum' % (size_b, un))
     if size_b > uroom or out.split()[:1] != [hash_file(uboot_b)]:
@@ -153,7 +171,7 @@ def update(a, ssh, remote, repo_root):
         # Without a build of its own, the new image carries the wpa_supplicant the unit's rescue joins Wi-Fi
         # with today, byte for byte: the one in the image it boots now (the ramdisk check then finds it
         # unchanged). Most people updating a unit have no build of it, and should not need one.
-        old_wpa = cpio_files(ramdisk_of(tool, cur) or b'', {'sbin/wpa_supplicant'}).get('sbin/wpa_supplicant')
+        old_wpa = cpio_files(old_rd, {'sbin/wpa_supplicant'}).get('sbin/wpa_supplicant')
         if old_wpa:
             wpa = os.path.join(out_dir, 'wpa_supplicant.from-boot_b')
             with open(wpa, 'wb') as f:
@@ -164,6 +182,13 @@ def update(a, ssh, remote, repo_root):
         fail('no patched wpa_supplicant at %s (tools/linux/build-wpa-supplicant.sh, or --wpa-supplicant), and none '
              'in the image the unit boots now: without it the rescue environment could not join Wi-Fi; nothing '
              'was written' % wpa)
+    # Keep busybox.static and the rescue libraries from the image the unit boots now so freshly fetched
+    # Alpine inputs cannot break or replace the binaries and libraries the rescue already runs.
+    kept_busybox, kept_libs, kept_lib_count = ubi.extract_current_rescue(old_rd, out_dir)
+    if kept_busybox:
+        note('busybox.static: the one in the image the unit boots now (%s)' % hash_file(kept_busybox)[:12])
+    if kept_libs:
+        note('rescue libraries: %d entries kept from the image the unit boots now' % kept_lib_count)
     hwfixup = a.hwfixup
     if not hwfixup and has_hw:
         # Only when the unit's image has the module is one picked up from build/; never added to one without.
@@ -180,6 +205,10 @@ def update(a, ssh, remote, repo_root):
     args = a.hwfixup_args if a.hwfixup_args is not None else hw_args
     cmd = [sys.executable, os.path.join(HERE, 'linux', 'build-cannoli-image.py'), '--unit', unit, '--inputs', a.inputs,
            '--boot', boot_a, '--uboot', uboot_b, '--wpa-supplicant', wpa, '-o', image]
+    if kept_busybox:
+        cmd += ['--busybox-static', kept_busybox]
+    if kept_libs:
+        cmd += ['--keep-cpio', kept_libs]
     if not hwfixup:
         # build-cannoli-image.py would add build/cannoli-hwfixup/ by itself: point it at nothing.
         cmd += ['--hwfixup', os.path.join(out_dir, 'no-hwfixup.ko')]
@@ -201,14 +230,18 @@ def update(a, ssh, remote, repo_root):
     if len(new) > limit:
         fail('the new image is %d bytes; U-Boot reads only %d of boot_b; nothing was written' % (len(new), limit))
     old_idx, new_idx = ramdisk_index(tool, cur), ramdisk_index(tool, new)
-    old_rd, new_rd = ramdisk_of(tool, cur) or b'', ramdisk_of(tool, new) or b''
+    new_rd = ramdisk_of(tool, new) or b''
     ubi.check_ramdisk_diff(a, old_idx, new_idx, old_rd, new_rd, dry)
     stage_unit = None
     if stage_path:
         if not ubi.ramdisk_supports_inplace(new_rd):
             fail('the newly built boot_b ramdisk does not carry inplace-apply; refusing to stage %s; nothing was written'
                  % stage_path)
-        stage_unit = ubi.check_stage_unit(remote, tar_info, reserve_prev=len(cur))
+        stage_unit = ubi.check_stage_unit(
+            remote, tar_info, reserve_prev=len(cur),
+            drop_spare_slot=getattr(a, 'drop_spare_slot', False),
+            dry=dry,
+        )
     want = hashlib.sha256(new).hexdigest()
     note('%d bytes of %d (volume) and %d (U-Boot), sha256 %s' % (len(new), room, limit, want))
 

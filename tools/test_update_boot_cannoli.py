@@ -91,6 +91,7 @@ class FakeUnit:
         self.ubiblock = True
         self.fail_update = False
         self.uboot = b'%d' % (60 * 1024)
+        self.boot_a = b'boot-a'
         self.store_ok = True
         self.inplace_pending = False
         self.slot_volumes = False
@@ -100,7 +101,13 @@ class FakeUnit:
         self.mnt_a = False
         self.mnt_b = False
         self.booted_rootfs_slot = 'a'
+        self.active_rootfs_slot = None
         self.running_bytes = 87 << 20
+        self.spare_bytes = 0
+        self.spare_state = 'none'
+        self.spare_free_kb = None
+        self.dropped_slots = []
+        self.fail_drop_spare = None
         self.corrupt_prev = False
         self.corrupt_stage_tar = False
         self.fail_stage_inplace = False
@@ -125,23 +132,31 @@ class FakeUnit:
         if cmd == ubc.SERIAL:
             return 0, self.serial
         if cmd == ubc.VOLUMES:
-            return 0, 'ubi0_2 userdata 999\nubi0_%d boot_b %d\nubi0_9 system_a 5\nubi0_4 uboot_b %d' % (self.num, self.room, len(self.uboot))
+            return 0, 'ubi0_2 userdata 999\nubi0_%d boot_b %d\nubi0_5 boot_a %d\nubi0_9 system_a 5\nubi0_4 uboot_b %d' % (
+                self.num, self.room, len(self.boot_a), len(self.uboot))
         if cmd.startswith(('ubiblock 2>&1', '/usr/local/bin/ubiblock 2>&1')):
             return 0, '1' if self.ubiblock else '0'
         m = re.match(r'head -c (\d+) (\S+) \| sha256sum', cmd)
         if m and m.group(2) == '/dev/ubi0_4':
             return 0, sha(self.uboot[:int(m.group(1))]) + '  -'
+        if m and m.group(2) == '/dev/ubi0_5':
+            return 0, sha(self.boot_a[:int(m.group(1))]) + '  -'
         if m:
             assert m.group(2) == '/dev/ubi0_%d' % self.num
             return 0, sha(self.volume[:int(m.group(1))]) + '  -'
         if cmd == ubc.STAGE_PROBE:
             pending = 1 if (self.inplace_pending or ubc.INPLACE_MARK in self.files) else 0
+            active = self.booted_rootfs_slot if self.active_rootfs_slot is None else self.active_rootfs_slot
+            spare = 'b' if self.booted_rootfs_slot == 'a' else ('a' if self.booted_rootfs_slot == 'b' else '')
             return 0, '\n'.join([
                 'store=%s' % ('ok' if self.store_ok else 'missing'),
                 'pending=%d' % pending,
                 'slot_volumes=%d' % (1 if self.slot_volumes else 0),
                 'booted=%s' % self.booted_rootfs_slot,
+                'active=%s' % active,
                 'state=%s' % self.slot_state,
+                'spare=%s' % spare,
+                'spare_state=%s' % self.spare_state,
                 'dev_store=%s' % self.dev_store,
                 'dev_a=%s' % self.dev_a,
                 'dev_b=%s' % self.dev_b,
@@ -150,7 +165,39 @@ class FakeUnit:
                 'free_kb=%d' % self.store_kb,
                 'prev_bytes=%d' % len(self.files.get(ubc.PREV, b'')),
                 'running_bytes=%d' % self.running_bytes,
+                'spare_bytes=%d' % self.spare_bytes,
             ])
+        if 'rm -rf "$S/slots/$t" "$S/slots/$t.state"' in cmd:
+            tm = re.search(r'; t=([ab]);', cmd)
+            assert tm, cmd
+            target = tm.group(1)
+            if self.fail_drop_spare:
+                return 1, self.fail_drop_spare
+            active = self.booted_rootfs_slot if self.active_rootfs_slot is None else self.active_rootfs_slot
+            dev_t = self.dev_a if target == 'a' else self.dev_b
+            mnt_t = self.mnt_a if target == 'a' else self.mnt_b
+            if not self.store_ok:
+                return 1, 'refused: missing .techo5-store'
+            if self.inplace_pending or ubc.INPLACE_MARK in self.files:
+                return 1, 'refused: inplace.pending exists'
+            if self.slot_volumes:
+                return 1, 'refused: slot-volumes exists'
+            if self.booted_rootfs_slot not in ('a', 'b') or active != self.booted_rootfs_slot:
+                return 1, 'refused: active=%s booted=%s' % (active, self.booted_rootfs_slot)
+            if target in (self.booted_rootfs_slot, active):
+                return 1, 'refused: target=%s booted=%s active=%s' % (target, self.booted_rootfs_slot, active)
+            if self.slot_state != 'good':
+                return 1, 'refused: booted state=%s' % self.slot_state
+            if dev_t != self.dev_store or mnt_t:
+                return 1, 'refused: slot %s is separate or mounted' % target
+            if self.spare_bytes <= 0:
+                return 1, 'refused: slot %s is not present' % target
+            freed_kb = self.spare_bytes // 1024 if self.spare_free_kb is None else self.spare_free_kb
+            self.dropped_slots.append(target)
+            self.store_kb += freed_kb
+            self.spare_bytes = 0
+            self.spare_state = 'none'
+            return 0, 'dropped ' + target
         if 'df -Pk' in cmd:
             return 0, str(self.store_kb if ubc.STORE in cmd else self.stage_kb)
         m = re.match(r'sha256sum < (\S+)', cmd)
@@ -340,9 +387,73 @@ class Update(unittest.TestCase):
         self.refused('does not match the manifest')
 
     def test_two_copies_of_a_volume_in_the_manifest_are_refused(self):
+        self.unit.boot_a = b'different-live-boot-a'
         self.rows.append('u_5-20260101-000000\tboot_a\t6\t' + sha(b'boot-a'))
         self.manifest()
-        self.refused('2 copies of boot_a')
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go()
+        self.assertIn('2 copies of boot_a', str(e.exception))
+        self.assertIn('--bundle', str(e.exception))
+        self.assertEqual(self.unit.writes, [])
+
+    def test_multiple_copies_in_manifest_picks_copy_matching_live_volume(self):
+        upgraded = b'8349-upgraded-boot-a'
+        self.unit.boot_a = upgraded
+        for ts in ('2026-04-08T182534', '2026-04-08T190611', '2026-04-08T191755', '2026-04-08T193729'):
+            key = 'u_5.' + ts
+            open(os.path.join(self.m0, key + '.bin'), 'wb').write(upgraded)
+            self.rows.append('%s\tboot_a\t%d\t%s' % (key, len(upgraded), sha(upgraded)))
+        self.manifest()
+        self.go()
+        cmd = self.built[0]
+        self.assertEqual(os.path.basename(cmd[cmd.index('--boot') + 1]), 'u_5.2026-04-08T182534.bin')
+        self.assertEqual(self.unit.writes, [self.new])
+
+    def test_multiple_copies_in_manifest_tampered_match_is_refused(self):
+        upgraded = b'8349-upgraded-boot-a'
+        self.unit.boot_a = upgraded
+        key = 'u_5.2026-04-08T182534'
+        open(os.path.join(self.m0, key + '.bin'), 'wb').write(upgraded + b'x')
+        self.rows.append('%s\tboot_a\t%d\t%s' % (key, len(upgraded), sha(upgraded)))
+        self.manifest()
+        self.refused('does not match the manifest')
+
+    def test_multiple_copies_unmatched_can_use_bundle_fallback(self):
+        upgraded = b'8349-upgraded-boot-a'
+        self.unit.boot_a = b'live-something-else'
+        for ts in ('2026-04-08T182534', '2026-04-08T190611'):
+            key = 'u_5.' + ts
+            open(os.path.join(self.m0, key + '.bin'), 'wb').write(upgraded)
+            self.rows.append('%s\tboot_a\t%d\t%s' % (key, len(upgraded), sha(upgraded)))
+        self.manifest()
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go()
+        self.assertIn('3 copies of boot_a', str(e.exception))
+        self.assertIn('--bundle', str(e.exception))
+        self.assertEqual(self.unit.writes, [])
+
+        bundle = os.path.join(self.d, 'firebreak-bundle')
+        os.makedirs(bundle)
+        open(os.path.join(bundle, 'boot_a.img'), 'wb').write(b'bundle-boot-a')
+        open(os.path.join(bundle, 'uboot_b.img'), 'wb').write(self.unit.uboot)
+        self.args.bundle = bundle
+        self.go()
+        cmd = self.built[0]
+        self.assertEqual(cmd[cmd.index('--boot') + 1], os.path.join(bundle, 'boot_a.img'))
+        self.assertEqual(self.unit.writes, [self.new])
+
+    def test_multiple_copies_of_uboot_b_picks_live_match(self):
+        old_uboot = b'%d' % (55 * 1024)
+        open(os.path.join(self.m0, 'u_6.bin'), 'wb').write(old_uboot)
+        self.rows[2] = 'u_6\tuboot_b\t%d\t%s' % (len(old_uboot), sha(old_uboot))
+        key = 'u_6.2026-04-08T182534'
+        open(os.path.join(self.m0, key + '.bin'), 'wb').write(self.unit.uboot)
+        self.rows.append('%s\tuboot_b\t%d\t%s' % (key, len(self.unit.uboot), sha(self.unit.uboot)))
+        self.manifest()
+        self.go()
+        cmd = self.built[0]
+        self.assertEqual(os.path.basename(cmd[cmd.index('--uboot') + 1]), key + '.bin')
+        self.assertEqual(self.unit.writes, [self.new])
 
     def test_a_failed_build_writes_nothing(self):
         self.new = None
@@ -402,6 +513,141 @@ class Update(unittest.TestCase):
         self.args.wpa_supplicant = None
         with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: newc({'etc/motd': b'x'})):
             self.refused('wpa_supplicant')
+
+    def test_current_busybox_static_and_critical_libs_are_passed_to_build(self):
+        rd = newc_mode({
+            'bin/busybox.static': (0o100755, b'UNIT-BUSYBOX-STATIC'),
+            'sbin/wpa_supplicant': (0o100755, fake_elf(['libdbus-1.so.3'])),
+            'usr/lib/libdbus-1.so.3': (0o120777, b'libdbus-1.so.3.38.3'),
+            'usr/lib/libdbus-1.so.3.38.3': (0o100755, fake_elf([], soname='libdbus-1.so.3')),
+            'usr/lib/unrelated.so': (0o100755, b'not-critical'),
+        })
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: rd):
+            self.go()
+        cmd = self.built[0]
+        bb_path = cmd[cmd.index('--busybox-static') + 1]
+        self.assertEqual(open(bb_path, 'rb').read(), b'UNIT-BUSYBOX-STATIC')
+        keep_path = cmd[cmd.index('--keep-cpio') + 1]
+        kept = ubc.cpio_entries(open(keep_path, 'rb').read())
+        self.assertEqual(set(kept), {'usr/lib/libdbus-1.so.3', 'usr/lib/libdbus-1.so.3.38.3'})
+        self.assertEqual(kept['usr/lib/libdbus-1.so.3'][0] & 0o170000, 0o120000)
+        self.assertEqual(kept['usr/lib/libdbus-1.so.3'][1], b'libdbus-1.so.3.38.3')
+
+    def test_mkimage_add_cpio_and_preserved_skips_superseded_library_version(self):
+        spec = importlib.util.spec_from_file_location('mkimage_test', os.path.join(HERE, 'linux', 'mkimage.py'))
+        mk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mk)
+
+        keep_cpio = os.path.join(self.d, 'keep.cpio')
+        open(keep_cpio, 'wb').write(ubc.write_cpio([
+            ('usr/lib/libdbus-1.so.3', 0o120777, b'libdbus-1.so.3.38.3'),
+            ('usr/lib/libdbus-1.so.3.38.3', 0o100755, b'OLD-DBUS-38-3'),
+        ]))
+        apk_tar = os.path.join(self.d, 'dbus-libs.apk')
+        with tarfile.open(apk_tar, 'w:gz') as tf:
+            sym = tarfile.TarInfo('usr/lib/libdbus-1.so.3')
+            sym.type = tarfile.SYMTYPE
+            sym.linkname = 'libdbus-1.so.3.38.5'
+            tf.addfile(sym)
+            new_lib = tarfile.TarInfo('usr/lib/libdbus-1.so.3.38.5')
+            new_lib.size = len(b'NEW-DBUS-38-5')
+            new_lib.mode = 0o755
+            tf.addfile(new_lib, io.BytesIO(b'NEW-DBUS-38-5'))
+            other = tarfile.TarInfo('usr/lib/libother.so')
+            other.size = len(b'OTHER')
+            other.mode = 0o755
+            tf.addfile(other, io.BytesIO(b'OTHER'))
+
+        c = mk.Cpio()
+        preserved = c.add_cpio(keep_cpio)
+        c.add_tar(apk_tar, skip_dotfiles=True, preserved=preserved)
+        entries = ubc.cpio_entries(c.finish())
+        self.assertIn('usr/lib/libdbus-1.so.3', entries)
+        self.assertEqual(entries['usr/lib/libdbus-1.so.3'][1], b'libdbus-1.so.3.38.3')
+        self.assertIn('usr/lib/libdbus-1.so.3.38.3', entries)
+        self.assertEqual(entries['usr/lib/libdbus-1.so.3.38.3'][1], b'OLD-DBUS-38-3')
+        self.assertNotIn('usr/lib/libdbus-1.so.3.38.5', entries)
+        self.assertIn('usr/lib/libother.so', entries)
+
+    def test_replaced_library_with_same_soname_is_accepted_by_digest(self):
+        base = {
+            'init': (0o100755, b'old-init'),
+            'sbin/wpa_supplicant': (0o100755, fake_elf(['libdbus-1.so.3', 'libc.musl-armhf.so.1'])),
+            'lib/libc.musl-armhf.so.1': (0o120777, b'ld-musl-armhf.so.1'),
+            'lib/ld-musl-armhf.so.1': (0o100755, fake_elf([], soname='libc.musl-armhf.so.1')),
+        }
+        old_rd = newc_mode(dict(base, **{
+            'usr/lib/libdbus-1.so.3': (0o120777, b'libdbus-1.so.3.38.3'),
+            'usr/lib/libdbus-1.so.3.38.3': (0o100755, fake_elf(['libc.musl-armhf.so.1'], soname='libdbus-1.so.3')),
+        }))
+        new_rd = newc_mode(dict(base, **{
+            'usr/lib/libdbus-1.so.3': (0o120777, b'libdbus-1.so.3.38.5'),
+            'usr/lib/libdbus-1.so.3.38.5': (0o100755, fake_elf(['libc.musl-armhf.so.1'], soname='libdbus-1.so.3')),
+        }))
+        self.assertEqual(ubc.replaced_libraries(old_rd, new_rd), {'usr/lib/libdbus-1.so.3.38.3'})
+        old_idx, new_idx = ubc.cpio_index(old_rd), ubc.cpio_index(new_rd)
+        extra = ubc.critical_deps(old_rd) | ubc.critical_deps(new_rd)
+        crit, other = ubc.split_problems(ubc.ramdisk_problems(old_idx, new_idx), extra, ubc.replaced_libraries(old_rd, new_rd))
+        self.assertEqual(crit, [])
+        self.assertEqual({ubc.line_name(p) for p in other},
+                         {'usr/lib/libdbus-1.so.3', 'usr/lib/libdbus-1.so.3.38.3', 'usr/lib/libdbus-1.so.3.38.5'})
+        # Without the digest it still refuses; with the exact digest it passes.
+        a = SimpleNamespace(accept_ramdisk_changes=None)
+        with self.assertRaises(techo5lib.Fail) as e:
+            ubc.ubi.check_ramdisk_diff(a, old_idx, new_idx, old_rd, new_rd, dry=False)
+        self.assertIn('--accept-ramdisk-changes', str(e.exception))
+        a.accept_ramdisk_changes = ubc.changes_digest(other)
+        ubc.ubi.check_ramdisk_diff(a, old_idx, new_idx, old_rd, new_rd, dry=False)
+
+    def test_real_library_losses_are_still_refused(self):
+        base = {
+            'sbin/wpa_supplicant': (0o100755, fake_elf(['libdbus-1.so.3', 'libc.musl-armhf.so.1'])),
+            'lib/libc.musl-armhf.so.1': (0o120777, b'ld-musl-armhf.so.1'),
+            'lib/ld-musl-armhf.so.1': (0o100755, fake_elf([], soname='libc.musl-armhf.so.1')),
+        }
+        old_rd = newc_mode(dict(base, **{
+            'usr/lib/libdbus-1.so.3': (0o120777, b'libdbus-1.so.3.38.3'),
+            'usr/lib/libdbus-1.so.3.38.3': (0o100755, fake_elf(['libc.musl-armhf.so.1'], soname='libdbus-1.so.3')),
+        }))
+        cases = (
+            # 1. Library and symlink both deleted.
+            dict(base),
+            # 2. Symlink points to missing file (dangling).
+            dict(base, **{'usr/lib/libdbus-1.so.3': (0o120777, b'libdbus-1.so.3.38.5')}),
+            # 3. Symlink deleted even though a new versioned file exists.
+            dict(base, **{'usr/lib/libdbus-1.so.3.38.5': (0o100755, fake_elf(['libc.musl-armhf.so.1'], soname='libdbus-1.so.3'))}),
+            # 4. Replacement is not a valid 32-bit LE ELF.
+            dict(base, **{'usr/lib/libdbus-1.so.3': (0o120777, b'libdbus-1.so.3.38.5'),
+                          'usr/lib/libdbus-1.so.3.38.5': (0o100755, b'not-an-elf')}),
+            # 5. Replacement has wrong DT_SONAME.
+            dict(base, **{'usr/lib/libdbus-1.so.3': (0o120777, b'libdbus-1.so.3.38.5'),
+                          'usr/lib/libdbus-1.so.3.38.5': (0o100755, fake_elf(['libc.musl-armhf.so.1'], soname='libother.so.9'))}),
+            # 6. Replacement has no DT_SONAME when the original did.
+            dict(base, **{'usr/lib/libdbus-1.so.3': (0o120777, b'libdbus-1.so.3.38.5'),
+                          'usr/lib/libdbus-1.so.3.38.5': (0o100755, fake_elf(['libc.musl-armhf.so.1']))}),
+            # 7. Replacement adds an unresolved DT_NEEDED dependency.
+            dict(base, **{'usr/lib/libdbus-1.so.3': (0o120777, b'libdbus-1.so.3.38.5'),
+                          'usr/lib/libdbus-1.so.3.38.5': (0o100755, fake_elf(['libmissing.so.1'], soname='libdbus-1.so.3'))}),
+        )
+        old_idx = ubc.cpio_index(old_rd)
+        for idx, new_files in enumerate(cases):
+            new_rd = newc_mode(new_files)
+            new_idx = ubc.cpio_index(new_rd)
+            extra = ubc.critical_deps(old_rd) | ubc.critical_deps(new_rd)
+            crit, _ = ubc.split_problems(ubc.ramdisk_problems(old_idx, new_idx), extra, ubc.replaced_libraries(old_rd, new_rd))
+            self.assertTrue(crit, 'case %d should remain critical' % idx)
+        # 8. Deleting ld-musl is always critical.
+        no_ld = dict(base)
+        no_ld.pop('lib/ld-musl-armhf.so.1')
+        no_ld.update({'usr/lib/libdbus-1.so.3': (0o120777, b'libdbus-1.so.3.38.3'),
+                      'usr/lib/libdbus-1.so.3.38.3': (0o100755, fake_elf(['libc.musl-armhf.so.1'], soname='libdbus-1.so.3'))})
+        new_rd = newc_mode(no_ld)
+        crit, _ = ubc.split_problems(
+            ubc.ramdisk_problems(old_idx, ubc.cpio_index(new_rd)),
+            ubc.critical_deps(old_rd) | ubc.critical_deps(new_rd),
+            ubc.replaced_libraries(old_rd, new_rd),
+        )
+        self.assertTrue(any(ubc.line_name(p) == 'lib/ld-musl-armhf.so.1' for p in crit))
 
     def test_a_ramdisk_that_lost_or_changed_files_is_refused(self):
         crit = {'sbin/wpa_supplicant': 'w', 'lib/modules/wlan.ko': 'm'}
@@ -883,6 +1129,117 @@ class Update(unittest.TestCase):
         self.assertIn(ubc.INPLACE_TAR, self.unit.files)
         self.assertIn(ubc.INPLACE_MARK, self.unit.files)
 
+    def test_stage_short_store_with_spare_slot_offers_drop_spare_slot(self):
+        self.args.stage = self._stage_tar()
+        self.unit.store_kb = 4000
+        self.unit.booted_rootfs_slot = 'b'
+        self.unit.active_rootfs_slot = 'b'
+        self.unit.spare_bytes = 107 << 20
+        self.unit.spare_state = 'good'
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        msg = str(e.exception)
+        self.assertIn('spare slot a', msg)
+        self.assertIn('neither active nor booted', msg)
+        self.assertIn('--drop-spare-slot', msg)
+        self.assertIn('nothing was written', msg)
+        self.assertEqual(self.unit.dropped_slots, [])
+        self.assertEqual(self.unit.writes, [])
+
+    def test_stage_drop_spare_slot_removes_only_spare_and_succeeds(self):
+        tar = self._stage_tar()
+        for stage_only in (False, True):
+            self.unit = FakeUnit(store_kb=4000)
+            self.unit.booted_rootfs_slot = 'b'
+            self.unit.active_rootfs_slot = 'b'
+            self.unit.spare_bytes = 107 << 20
+            self.unit.spare_state = 'good'
+            self.args.stage = tar
+            self.args.stage_only = stage_only
+            self.args.drop_spare_slot = True
+            self.go_stage(old_capable=stage_only, new_capable=True)
+            self.assertEqual(self.unit.dropped_slots, ['a'])
+            self.assertEqual(self.unit.sent.count(ubc.STAGE_PROBE), 2)
+            self.assertIn(ubc.INPLACE_MARK, self.unit.files)
+            self.assertIn(ubc.INPLACE_TAR, self.unit.files)
+            if stage_only:
+                self.assertEqual(self.unit.writes, [])
+            else:
+                self.assertEqual(self.unit.writes, [self.new])
+
+    def test_stage_drop_spare_slot_still_short_after_drop_fails_cleanly(self):
+        self.args.stage = self._stage_tar()
+        self.args.drop_spare_slot = True
+        self.unit.store_kb = 4000
+        self.unit.booted_rootfs_slot = 'b'
+        self.unit.active_rootfs_slot = 'b'
+        self.unit.spare_bytes = 1 << 20
+        self.unit.spare_free_kb = 1024
+        self.unit.spare_state = 'good'
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        msg = str(e.exception)
+        self.assertIn('spare slot a was removed; nothing else was written', msg)
+        self.assertEqual(self.unit.dropped_slots, ['a'])
+        self.assertEqual(self.unit.writes, [])
+        self.assertNotIn(ubc.INPLACE_MARK, self.unit.files)
+
+    def test_stage_drop_spare_slot_refuses_active_other_slot_and_live_recheck_failure(self):
+        tar = self._stage_tar()
+        # Other slot is active (pending switch): must never be dropped.
+        self.args.stage = tar
+        self.args.drop_spare_slot = True
+        self.unit.store_kb = 4000
+        self.unit.booted_rootfs_slot = 'b'
+        self.unit.active_rootfs_slot = 'a'
+        self.unit.spare_bytes = 107 << 20
+        self.unit.spare_state = 'good'
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('cannot be dropped', str(e.exception))
+        self.assertEqual(self.unit.dropped_slots, [])
+        self.assertEqual(self.unit.writes, [])
+
+        # Live SSH re-check right before deletion refuses.
+        self.unit = FakeUnit(store_kb=4000)
+        self.unit.booted_rootfs_slot = 'b'
+        self.unit.active_rootfs_slot = 'b'
+        self.unit.spare_bytes = 107 << 20
+        self.unit.spare_state = 'good'
+        self.unit.fail_drop_spare = 'refused: active=a booted=b'
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('could not remove spare slot a', str(e.exception))
+        self.assertEqual(self.unit.dropped_slots, [])
+        self.assertEqual(self.unit.writes, [])
+
+    def test_stage_drop_spare_slot_keeps_spare_when_store_already_has_room(self):
+        self.args.stage = self._stage_tar()
+        self.args.drop_spare_slot = True
+        self.unit.booted_rootfs_slot = 'b'
+        self.unit.active_rootfs_slot = 'b'
+        self.unit.spare_bytes = 107 << 20
+        self.unit.spare_state = 'good'
+        out = self.go_stage()
+        self.assertIn('spare slot was kept', out)
+        self.assertEqual(self.unit.dropped_slots, [])
+        self.assertIn(ubc.INPLACE_MARK, self.unit.files)
+
+    def test_stage_drop_spare_slot_refused_with_dry_run(self):
+        self.args.stage = self._stage_tar()
+        self.args.dry_run = True
+        self.args.drop_spare_slot = True
+        self.unit.store_kb = 4000
+        self.unit.booted_rootfs_slot = 'b'
+        self.unit.active_rootfs_slot = 'b'
+        self.unit.spare_bytes = 107 << 20
+        self.unit.spare_state = 'good'
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('cannot be a dry run', str(e.exception))
+        self.assertEqual(self.unit.dropped_slots, [])
+        self.assertEqual(self.unit.writes, [])
+
 
 def newc_mode(files):
     out = b''
@@ -894,15 +1251,21 @@ def newc_mode(files):
     return out + b'070701' + b''.join(b'%08x' % v for v in (0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(nm), 0)) + nm
 
 
-def fake_elf(needed):
-    """A minimal 32-bit LE ELF: one PT_LOAD over the whole file, a PT_DYNAMIC with DT_NEEDED entries."""
+def fake_elf(needed, soname=None):
+    """A minimal 32-bit LE ELF: one PT_LOAD over the whole file, a PT_DYNAMIC with DT_NEEDED and optional DT_SONAME."""
     import struct
-    strs = b'\0' + b''.join(n.encode() + b'\0' for n in needed)
-    offs, o = [], 1
+    strs = b'\0'
+    offs = []
     for n in needed:
-        offs.append(o)
-        o += len(n) + 1
+        offs.append(len(strs))
+        strs += n.encode() + b'\0'
+    soname_off = None
+    if soname is not None:
+        soname_off = len(strs)
+        strs += soname.encode() + b'\0'
     dyn = b''.join(struct.pack('<II', 1, x) for x in offs)
+    if soname_off is not None:
+        dyn += struct.pack('<II', 14, soname_off)
     phoff, dynoff = 52, 52 + 64
     stroff = dynoff + len(dyn) + 16
     dyn += struct.pack('<II', 5, stroff) + struct.pack('<II', 0, 0)
@@ -960,7 +1323,19 @@ class Parts(unittest.TestCase):
                     mod.main()
                 self.assertEqual(staged, ['r.tar.gz'])
 
+                sys.argv = ['update-boot.py', '--serial', 'G0X', '--address', '198.51.100.7',
+                            '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable,
+                            '--stage-only', '--stage', 'r.tar.gz', '--drop-spare-slot']
+                with mock.patch.object(mod.subprocess, 'run', side_effect=fake_cannoli), \
+                        mock.patch.object(ubc, 'stage_only', lambda a, ssh, remote, root: staged.append((a.stage, a.drop_spare_slot))):
+                    mod.main()
+                self.assertEqual(staged, ['r.tar.gz', ('r.tar.gz', True)])
+
                 for extra in (['--stage-only'], ['--forget-previous', '--stage', 'r.tar.gz'],
+                              ['--forget-previous', '--drop-spare-slot'],
+                              ['--drop-spare-slot'],
+                              ['--stage', 'r.tar.gz', '--drop-spare-slot', '--dry-run'],
+                              ['--stage-only', '--stage', 'r.tar.gz', '--drop-spare-slot', '--dry-run'],
                               ['--stage-only', '--stage', 'r.tar.gz', '--hwfixup', 'h.ko']):
                     sys.argv = ['update-boot.py', '--serial', 'G0X', '--address', '198.51.100.7',
                                 '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable] + extra
@@ -968,14 +1343,14 @@ class Parts(unittest.TestCase):
                         with self.assertRaises(techo5lib.Fail):
                             mod.main()
 
-                # eMMC boards refuse --stage.
-                sys.argv = ['update-boot.py', '--serial', 'G090LF0000000001', '--address', '198.51.100.7',
-                            '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable,
-                            '--stage', 'r.tar.gz']
-                with mock.patch.object(mod.subprocess, 'run', side_effect=fake_biscuit):
-                    with self.assertRaises(techo5lib.Fail) as ctx:
-                        mod.main()
-                self.assertIn('in-place updates', str(ctx.exception))
+                # eMMC boards refuse --stage and --drop-spare-slot.
+                for emmc_extra in (['--stage', 'r.tar.gz'], ['--drop-spare-slot']):
+                    sys.argv = ['update-boot.py', '--serial', 'G090LF0000000001', '--address', '198.51.100.7',
+                                '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable] + emmc_extra
+                    with mock.patch.object(mod.subprocess, 'run', side_effect=fake_biscuit):
+                        with self.assertRaises(techo5lib.Fail) as ctx:
+                            mod.main()
+                    self.assertIn('in-place updates', str(ctx.exception))
             finally:
                 sys.argv = old
 

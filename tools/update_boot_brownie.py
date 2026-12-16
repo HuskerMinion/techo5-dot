@@ -20,16 +20,18 @@ import time  # noqa: F401 (shared stdlib module, patched by tests)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from techo5lib import fail, note, step  # noqa: E402
+from techo5lib import fail, hash_file, note, step  # noqa: E402
 import update_boot_ubi as ubi  # noqa: E402
 from update_boot_ubi import (  # noqa: E402, F401
     BINARIES, CRITICAL, INCOMING_DIR, INCOMING_TAR, INPLACE_MARK, INPLACE_TAR,
     LIBDIRS, LIBRARIES, LOCK, MARGIN, MAY_DIFFER, NEXT, PREV, RESULT, SCRIPT,
     SERIAL, SLOT_MARGIN, STAGE, STAGE_PROBE, STAGE_SLOTCTL, STORE, VOLUMES,
     changes_digest, cpio_entries, cpio_files, cpio_index, critical, critical_deps,
-    elf_needed, gzip_unpacked_size, in_place_need, in_place_room,
-    library, line_name, manifest_file, parse_volumes, ramdisk_of, ramdisk_problems,
-    ramdisk_supports_inplace, resolve_link, short, split_problems, volume_named,
+    elf_needed, elf_soname, extract_current_rescue, gzip_unpacked_size,
+    in_place_need, in_place_room, library, line_name, live_volume_sha256,
+    manifest_file, parse_volumes, ramdisk_of, ramdisk_problems,
+    ramdisk_supports_inplace, remove_spare_slot, replaced_libraries, resolve_link,
+    short, split_problems, volume_named, write_cpio,
 )
 
 STAGE_BOOTSLOT = STAGE + '/techo5-bootslot-trial'
@@ -270,7 +272,11 @@ def stage_only(a, ssh, remote, repo_root):
     if not ubi.ramdisk_supports_inplace(ramdisk_of(tool, cur) or b''):
         fail('boot_b on the unit does not hold an in-place-capable ramdisk yet; update boot_b first '
              '(run without --stage-only); nothing was written')
-    stage_unit = ubi.check_stage_unit(remote, tar_info, reserve_prev=0)
+    stage_unit = ubi.check_stage_unit(
+        remote, tar_info, reserve_prev=0,
+        drop_spare_slot=getattr(a, 'drop_spare_slot', False),
+        dry=getattr(a, 'dry_run', False),
+    )
 
     if getattr(a, 'dry_run', False):
         step('dry run: nothing was written (unit or here)')
@@ -325,6 +331,7 @@ def update(a, ssh, remote, repo_root):
     out_dir = scratch or unit  # a dry run writes its local files under a temp folder only
     cur, prev_local = ubi.read_current_boot_b(
         ssh, remote, tool, dev, read_bytes, out_dir, is_techo5_fit, 'tools/install-brownie.py')
+    old_rd = ramdisk_of(tool, cur) or b''
 
     step('the new image')
     image = os.path.join(out_dir, 'builds', 'techo5-brownie-boot_b.img')
@@ -345,10 +352,22 @@ def update(a, ssh, remote, repo_root):
         if len(uboot_bytes) > u_data or out.split()[:1] != [hashlib.sha256(uboot_bytes).hexdigest()]:
             fail('the unit\'s uboot_b volume is not the one in the backup (%s); nothing was written' % uboot_b)
 
+    # Keep busybox.static and the rescue libraries from the image the unit boots now so freshly fetched
+    # Alpine inputs cannot break or replace the binaries and libraries the rescue already runs.
+    kept_busybox, kept_libs, kept_lib_count = ubi.extract_current_rescue(old_rd, out_dir)
+    if kept_busybox:
+        note('busybox.static: the one in the image the unit boots now (%s)' % hash_file(kept_busybox)[:12])
+    if kept_libs:
+        note('rescue libraries: %d entries kept from the image the unit boots now' % kept_lib_count)
+
     # build-brownie-image.py builds the shell-only ramdisk by default (matching install-brownie.py);
     # Wi-Fi, SSH and DSP firmware remain in system_b's SquashFS payload, and no hwfixup module exists.
     cmd = [sys.executable, os.path.join(HERE, 'linux', 'build-brownie-image.py'), '--unit', unit,
            '--inputs', a.inputs, '--boot', stock_boot, '-o', image]
+    if kept_busybox:
+        cmd += ['--busybox-static', kept_busybox]
+    if kept_libs:
+        cmd += ['--keep-cpio', kept_libs]
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if r.returncode != 0:
         fail('building the image failed; nothing was written:\n%s' % r.stdout.decode('utf-8', 'replace').strip())
@@ -362,14 +381,18 @@ def update(a, ssh, remote, repo_root):
     if len(new) > limit:
         fail('the new image is %d bytes; U-Boot reads only %d of boot_b; nothing was written' % (len(new), limit))
     old_idx, new_idx = ramdisk_index(tool, cur), ramdisk_index(tool, new)
-    old_rd, new_rd = ramdisk_of(tool, cur) or b'', ramdisk_of(tool, new) or b''
+    new_rd = ramdisk_of(tool, new) or b''
     ubi.check_ramdisk_diff(a, old_idx, new_idx, old_rd, new_rd, dry)
     stage_unit = None
     if stage_path:
         if not ubi.ramdisk_supports_inplace(new_rd):
             fail('the newly built boot_b ramdisk does not carry inplace-apply; refusing to stage %s; nothing was written'
                  % stage_path)
-        stage_unit = ubi.check_stage_unit(remote, tar_info, reserve_prev=len(cur))
+        stage_unit = ubi.check_stage_unit(
+            remote, tar_info, reserve_prev=len(cur),
+            drop_spare_slot=getattr(a, 'drop_spare_slot', False),
+            dry=dry,
+        )
     want = hashlib.sha256(new).hexdigest()
     note('%d bytes of %d (volume) and %d (U-Boot), sha256 %s' % (len(new), room, limit, want))
 

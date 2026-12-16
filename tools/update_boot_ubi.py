@@ -755,9 +755,12 @@ def _remove_spare_slot_cmd(expected_spare, store=STORE, mark=INPLACE_MARK,
         'if [ "$rc" -eq 10 ]; then echo "refused: mount point under $S/slots/$t ($mnt)"; exit 1; fi; '
         'if [ "$rc" -ne 0 ]; then echo "refused: cannot read $M"; exit 1; fi; '
         '[ -d "$S/slots/$t" ] && [ ! -L "$S/slots/$t" ] || { echo "refused: $S/slots/$t is not a directory"; exit 1; }; '
+        # The state file goes first, and is synced, so a power cut mid-delete leaves a slot slotctl
+        # sees as never installed rather than a half-emptied one still marked good (as echod does).
+        'rm -f "$S/slots/$t.state" && sync && '
         'find "$S/slots/$t" -xdev ! -type d -exec rm -f {} + && '
         'find "$S/slots/$t" -xdev -depth -type d -exec rmdir {} + && '
-        'rm -f "$S/slots/$t.state" && sync && echo "dropped $t"'
+        'sync && echo "dropped $t"'
     )
 
 

@@ -41,9 +41,14 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 
-# Fire OS NS6575/8349's boot.img, the FIT every cannoli slot A starts from.
-STOCK_BOOT_SHA256 = "548dd73848cfcc76cb921ec5d8c68438c95886f4fc7187da9fa5f4b7efb8b201"
-CONFIG = "cannoli-pvt-aluminum-recovery"
+# Fire OS NS6575/8349's boot.img, the FIT every slot A starts from, and the -recovery configuration
+# slot B boots, by board. cheesecake is the Echo Dot 5th gen with clock: the same MT8519 board family
+# (cannoli-cheesecake.dtsi), its own FIT, its recovery configuration as firebreak's recovery-b names it.
+BOARDS = {
+    "cannoli": ("548dd73848cfcc76cb921ec5d8c68438c95886f4fc7187da9fa5f4b7efb8b201", "cannoli-pvt-aluminum-recovery"),
+    "cheesecake": ("f58b26e7625c2302f120ec6c0f00bc6823cc5a29392bd6ef3bf611122881b8fd", "cheesecake-pvt-recovery"),
+}
+STOCK_BOOT_SHA256, CONFIG = BOARDS["cannoli"]
 
 # The unit's Wi-Fi: the modules in the order Fire OS loads them (init.connectivity.rc, then the driver)
 # and the MT7663's firmware, then its Bluetooth side's driver and settings (btmtksdio.ko, bt.cfg; the
@@ -272,7 +277,7 @@ def uboot_read_length(uboot):
     return int(m.group(1), 16)
 
 
-HWFIXUP_ARG = re.compile(r"^(nodes|ring)=[A-Za-z0-9_@,./-]+$")
+HWFIXUP_ARG = re.compile(r"^(nodes|ring)=[A-Za-z0-9_@,./|-]+$")
 
 
 def hwfixup_args(v):
@@ -302,7 +307,10 @@ def main():
     ap.add_argument("--keep-cpio", default=None,
                     help="newc cpio of rescue libraries to keep verbatim ahead of Alpine and rescue apks")
     ap.add_argument("-o", "--output", default=None, help="default: <unit>/builds/techo5-cannoli-boot_b.img")
+    ap.add_argument("--board", choices=sorted(BOARDS), default="cannoli", help="the unit's ro.product.device")
     a = ap.parse_args()
+    global STOCK_BOOT_SHA256, CONFIG
+    STOCK_BOOT_SHA256, CONFIG = BOARDS[a.board]
 
     bundle, m0 = j(a.unit, "bundle"), j(a.unit, "m0")
     boot = a.boot or j(bundle, "boot_a.img")

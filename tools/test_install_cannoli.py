@@ -219,6 +219,30 @@ class Firebreak(unittest.TestCase):
             ic.check_cannoli(SERIAL, {'ro.product.device': 'checkers', 'ro.build.product': 'checkers'})
         ic.check_cannoli(SERIAL, {'ro.product.device': 'cannoli'})
 
+    def test_cheesecake_takes_its_own_images(self):
+        pinned = ('BOARD',) + tuple(ic.CHEESECAKE)
+        saved = {k: getattr(ic, k) for k in pinned}
+        self.addCleanup(lambda: [setattr(ic, k, v) for k, v in saved.items()])
+        ic.check_cannoli(SERIAL, {'ro.product.device': 'cheesecake'})
+        self.assertEqual(ic.BOARD, 'cheesecake')
+        for k, v in ic.CHEESECAKE.items():
+            self.assertEqual(getattr(ic, k), v, k)
+        self.assertNotEqual(ic.STOCK_BOOT_SHA256, saved['STOCK_BOOT_SHA256'])
+        self.assertIn('cheesecake', ic.OTA_NAME)
+        # Read again later in the same run: the same board passes, a cannoli would be another unit.
+        ic.check_cannoli(SERIAL, {'ro.build.product': 'cheesecake'})
+        with self.assertRaises(techo5lib.Fail) as e:
+            ic.check_cannoli(SERIAL, {'ro.product.device': 'cannoli'})
+        self.assertIn('not the cheesecake it was', str(e.exception))
+
+    def test_cannoli_keeps_its_images(self):
+        saved = {k: getattr(ic, k) for k in ('BOARD',) + tuple(ic.CHEESECAKE)}
+        self.addCleanup(lambda: [setattr(ic, k, v) for k, v in saved.items()])
+        ic.check_cannoli(SERIAL, {'ro.product.device': 'cannoli'})
+        self.assertEqual(ic.BOARD, 'cannoli')
+        self.assertEqual(ic.STOCK_BOOT_SHA256, saved['STOCK_BOOT_SHA256'])
+        self.assertNotIn('cheesecake', ic.OTA_NAME)
+
 
 class Manifest(unittest.TestCase):
     def test_round_trip_in_volume_order(self):
@@ -817,6 +841,10 @@ class RingId(unittest.TestCase):
         spec.loader.exec_module(img)
         self.assertEqual(img.hwfixup_args(' ring=/soc/i2c@10019100/lp5036@31 '), 'ring=/soc/i2c@10019100/lp5036@31')
         self.assertEqual(img.hwfixup_args('ring=none nodes=/a@1,/b@2'), 'ring=none nodes=/a@1,/b@2')
+        # The Echo Dot 5th gen with clock names alternatives with '|' and its display's three AW21036.
+        self.assertEqual(img.hwfixup_args(ic.CHEESECAKE_HWFIXUP), ic.CHEESECAKE_HWFIXUP)
+        self.assertEqual(img.BOARDS['cheesecake'][1], 'cheesecake-pvt-recovery')
+        self.assertEqual(img.BOARDS['cannoli'], (img.STOCK_BOOT_SHA256, img.CONFIG))
         for bad in ('ring=x;reboot', 'ring=$(id)', 'foo=1', 'ring'):
             with self.assertRaises(Exception):
                 img.hwfixup_args(bad)

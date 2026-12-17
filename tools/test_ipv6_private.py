@@ -162,7 +162,7 @@ class LeaseWait(unittest.TestCase):
                 with open(path, 'w') as f:
                     f.write(body)
 
-    def wait(self, ip4='', lease_after=0):
+    def wait(self, ip4='', lease_after=0, early=True, seconds=30):
         script = r'''
             . "$LIB"
             SLEPT=0
@@ -173,9 +173,13 @@ class LeaseWait(unittest.TestCase):
                     echo "          inet addr:$IP4  Bcast:198.51.100.255  Mask:255.255.255.0"
                 fi
             }
-            T5_V6_GRACE=5 lease_wait 30; echo "rc=$? ip=$IP slept=$SLEPT"
+            T5_V6_GRACE=5 lease_wait "$WAIT_SECONDS"; echo "rc=$? ip=$IP slept=$SLEPT"
         '''
-        env = dict(os.environ, LIB=self.lib, T5_PROC_NET=self.net, IP4=ip4, LEASE_AFTER=str(lease_after))
+        env = dict(os.environ, LIB=self.lib, T5_PROC_NET=self.net, IP4=ip4, LEASE_AFTER=str(lease_after),
+                   WAIT_SECONDS=str(seconds))
+        env.pop('T5_V6_EARLY', None)
+        if early:
+            env['T5_V6_EARLY'] = '1'
         r = subprocess.run(self.shell + ['-c', script], env=env, capture_output=True, text=True)
         m = re.search(r'rc=(\d) ip=(\S*) slept=(\d+)', r.stdout)
         self.assertIsNotNone(m, r.stdout + r.stderr)
@@ -199,6 +203,84 @@ class LeaseWait(unittest.TestCase):
         self.proc()
         self.assertEqual(self.wait(ip4='198.51.100.7', lease_after=4), (0, '198.51.100.7', 4))
         self.assertEqual(self.wait(ip4='198.51.100.7'), (0, '198.51.100.7', 0))
+
+
+    def test_rescue_and_wifi_set_still_wait_for_ipv4(self):
+        # Without T5_V6_EARLY (the rescue, wifi-set) IPv6 does not end the wait: rescue SSH needs the
+        # IPv4 address, and a lease that comes late is still taken ([review] on fdbed06).
+        self.proc()
+        self.assertEqual(self.wait(early=False), (1, '', 30))
+        self.assertEqual(self.wait(ip4='198.51.100.7', lease_after=35, early=False, seconds=54),
+                         (0, '198.51.100.7', 35))
+
+
+def lease_function():
+    """lease out of techo5-net."""
+    with open(NET, encoding='utf-8') as f:
+        src = f.read()
+    return src[src.index('lease() {'):src.index('if [ "$1" = restart ]')]
+
+
+LEASE_SCRIPT = r'''
+    . "$LIB"
+    LOG="$TMPD"; from=test
+    say() { echo "techo5-net: $*" >&2; }
+    wpa_cli() { :; }
+    SLEPT=0
+    sleep() { SLEPT=$((SLEPT+1)); }
+    ifconfig() { echo "wlan0     Link encap:Ethernet"; }
+    # A client still on its tries, holding whatever output it was given for 20 s.
+    udhcpc() { echo started > "$TMPD/udhcpc.started"; /bin/sleep 20; }
+    start=$(date +%s)
+    OUT=$(lease); rc=$?
+    echo "rc=$rc out=[$OUT] secs=$(( $(date +%s) - start ))"
+'''
+
+
+class LeasePath(unittest.TestCase):
+    """The whole lease path: the client starts beside the wait, not before it, so a client still on its
+    tries (udhcpc's 8 of 3 s) neither holds the wait back nor keeps $(techo5-net) open; and the early
+    stop on IPv6 only comes when asked for ([review] on fdbed06)."""
+    shell = ['sh']
+
+    def run_lease(self, early):
+        with tempfile.TemporaryDirectory() as tmp:
+            net = os.path.join(tmp, 'net')
+            os.makedirs(net)
+            with open(os.path.join(net, 'if_inet6'), 'w') as f:
+                f.write(IF_INET6)
+            with open(os.path.join(net, 'ipv6_route'), 'w') as f:
+                f.write(ROUTE6)
+            lib = os.path.join(tmp, 'lib.sh')
+            with open(lib, 'w', encoding='utf-8') as f:
+                f.write(wait_functions() + lease_function().replace('/run/techo5', tmp + '/run'))
+            env = dict(os.environ, LIB=lib, TMPD=tmp, T5_PROC_NET=net, T5_V6_GRACE='5')
+            env.pop('T5_V6_EARLY', None)
+            if early:
+                env['T5_V6_EARLY'] = '1'
+            r = subprocess.run(self.shell + ['-c', LEASE_SCRIPT], env=env, capture_output=True, text=True,
+                               timeout=60)
+            m = re.search(r'rc=(\d+) out=\[(.*)\] secs=(\d+)', r.stdout)
+            self.assertIsNotNone(m, r.stdout + r.stderr)
+            self.assertTrue(os.path.exists(os.path.join(tmp, 'udhcpc.started')), r.stderr)
+            return int(m.group(1)), m.group(2), int(m.group(3)), r.stderr
+
+    def test_ipv6_only_boot_does_not_wait_for_the_client(self):
+        rc, out, secs, err = self.run_lease(early=True)
+        self.assertEqual((rc, out), (1, ''))
+        self.assertLess(secs, 10, 'the client held the lease path back')
+        self.assertIn('but on IPv6', err)
+
+    def test_without_asking_it_waits_the_full_time_for_ipv4(self):
+        rc, out, secs, err = self.run_lease(early=False)
+        self.assertEqual((rc, out), (1, ''))
+        self.assertLess(secs, 10, 'the client held the lease path back')
+        self.assertIn('associated but no lease', err)
+
+
+@unittest.skipUnless(shutil.which('busybox'), 'needs busybox on the host')
+class LeasePathBusybox(LeasePath):
+    shell = ['busybox', 'sh']
 
 
 @unittest.skipUnless(shutil.which('busybox'), 'needs busybox on the host')

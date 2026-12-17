@@ -86,9 +86,11 @@ ipv6_up() {
 }
 
 # lease_wait <seconds>: wait up to that long for an IPv4 address on wlan0, left in IP. Returns 0 with one,
-# 1 without. A network with no IPv4 at all (techo5#1063) ends the wait early, returning 2, once it is
+# 1 without. Only when the caller asks for it (T5_V6_EARLY=1, the normal boot, which only logs the
+# address), a network with no IPv4 at all (techo5#1063) ends the wait early, returning 2, once it is
 # plainly IPv6 only (ipv6_up), with still no lease after T5_V6_GRACE seconds (5), which a router that
-# hands out both has long answered by. It never waits longer than before; the lease client goes on in the
+# hands out both has long answered by. The rescue and wifi-set need an IPv4 address (rescue SSH, the
+# address they report), so they never ask and wait as long as before. The lease client goes on in the
 # background for a lease that comes later.
 lease_wait() {
 	IP=
@@ -97,7 +99,7 @@ lease_wait() {
 		# ifconfig rather than ip: the static busybox is not built with every applet.
 		IP=$(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1)
 		[ -n "$IP" ] && return 0
-		[ $i -ge ${T5_V6_GRACE:-5} ] && ipv6_up && return 2
+		[ "${T5_V6_EARLY:-0}" = 1 ] && [ $i -ge ${T5_V6_GRACE:-5} ] && ipv6_up && return 2
 		sleep 1
 		i=$((i + 1))
 	done
@@ -131,9 +133,14 @@ bound | renew)
 esac
 EOF
 	chmod 755 /run/techo5/udhcpc.sh.new && mv -f /run/techo5/udhcpc.sh.new /run/techo5/udhcpc.sh
-	udhcpc -i wlan0 -B -s /run/techo5/udhcpc.sh -b -t 8 -p /run/udhcpc.pid >> $LOG/udhcpc.log 2>&1
+	# Started beside the wait rather than before it: run in the foreground the client holds the boot
+	# until a lease or its 8 tries of 3 s, and the wait (with its early stop on IPv6) would only start
+	# after. The wait is longer by those 24 s, so no lease is waited for less than before. -b keeps it
+	# going in the background after its tries, as before; its output goes to its log, not this script's,
+	# so a caller reading the address ($(techo5-net)) is not held open by it.
+	(udhcpc -i wlan0 -B -s /run/techo5/udhcpc.sh -b -t 8 -p /run/udhcpc.pid) < /dev/null >> $LOG/udhcpc.log 2>&1 &
 
-	lease_wait 30
+	lease_wait 54
 	case $? in
 	2) say "no IPv4 lease after ${T5_V6_GRACE:-5}s, but on IPv6; not waiting longer ($from)"; return 1 ;;
 	1) say "associated but no lease ($from)"; return 1 ;;

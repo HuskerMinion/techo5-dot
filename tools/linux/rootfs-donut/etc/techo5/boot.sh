@@ -329,7 +329,9 @@ if [ -e $AA/AFE.cfg ]; then
 fi
 
 # --- The network: the one set with wifi-set, or the one Fire OS saved (usr/local/sbin/techo5-net).
-IP=$(/usr/local/sbin/techo5-net)
+# T5_V6_EARLY: on a network with no IPv4 at all, stop waiting for a lease once it is plainly IPv6 only
+# (techo5#1063); this boot only logs the address. The rescue and wifi-set wait for IPv4 as before.
+IP=$(T5_V6_EARLY=1 /usr/local/sbin/techo5-net)
 say "address ${IP:-none}"
 
 # --- SSH belongs to the daemon (feature/security); here it only gets its places on userdata.

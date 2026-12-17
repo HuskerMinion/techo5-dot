@@ -3,6 +3,7 @@ sim-cannoli-adb.py on a small made-up unit. Run: python3 -m unittest tools/test_
 import hashlib
 import importlib.util
 import json
+import io
 import os
 import shutil
 import subprocess
@@ -720,6 +721,14 @@ class Simulated(unittest.TestCase):
 
     def test_unauthorized_flag_goes_to_firebreak(self):
         self.assertEqual(self.main_locked('--accept-8349'), [['unlock', '--device', 'cannoli']])
+
+    def test_a_cut_short_accept_flag_is_not_consent(self):
+        # argparse would take a unique prefix of --accept-8349; the parser turns that off.
+        for flag in ('--accept-8', '--accept'):
+            with self.assertRaises(SystemExit):
+                with mock.patch('sys.stderr', io.StringIO()):
+                    self.main_locked(flag)
+            self.assertEqual(self.ran, [], flag)
 
     def test_unauthorized_generic_yes_or_anything_else_stops(self):
         for answer in ('yes', 'y', '', '8888', 'UPGRADE'):

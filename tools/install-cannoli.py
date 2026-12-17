@@ -935,7 +935,8 @@ def flash_brhgptlk(unit, image, dry_run):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)  # a cut-short --accept-8349 must not count as consent
     ap.add_argument('--serial', help="the unit's USB serial (adb devices, or fastboot devices with the action button held)")
     ap.add_argument('--unit', help="the unit's folder: bundle/, stock-8349-parts/, builds/ (default ../cannoli-<serial>)")
     ap.add_argument('--bundle', help="firebreak's bundle for this unit (default <unit>/bundle)")

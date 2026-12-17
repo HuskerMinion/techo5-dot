@@ -533,6 +533,10 @@ kernel already runs on a test unit from its flash. It isn't installable yet: the
 release for it, so there's nothing to download or try for now. Its progress shows up here and in
 TECHO5's discussion [#893](https://github.com/HuskerMinion/techo5/discussions/893).
 
+For working on its USB test pads without soldering there's a 3D-printable pogo pin guide for the Pop,
+[Echo Pop pogo pin guide](https://makerworld.com/en/models/3844095-echo-pop-pogo-pin-guide#profileId-4441507)
+on MakerWorld, made by us.
+
 ## Where things are
 
 - [docs/porting-plan.md](docs/porting-plan.md): how it was built, milestone by milestone, and what

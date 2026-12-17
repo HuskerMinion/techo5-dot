@@ -456,8 +456,8 @@ class Simulated(unittest.TestCase):
         with open(os.path.join(bundle, 'bundle.json'), 'w') as f:
             json.dump({k: v for k, v in m.items() if v is not None}, f)
 
-    def run_installer(self, state, *extra, build='NS6575/8349', name='Test'):
-        env = dict(self.env, TECHO5_SIM_STATE=state, TECHO5_SIM_BUILD=build)
+    def run_installer(self, state, *extra, build='NS6575/8349', number='0013323246980', name='Test'):
+        env = dict(self.env, TECHO5_SIM_STATE=state, TECHO5_SIM_BUILD=build, TECHO5_SIM_NUMBER=number)
         r = subprocess.run([sys.executable, os.path.join(HERE, 'install-cannoli.py'), '--adb', SIM, '--serial', SERIAL,
                             '--unit', os.path.join(self.d, 'unit'), '--inputs', self.inputs, '--firebreak', self.d,
                             '--dry-run'] + (['--name', name] if name else []) + list(extra),
@@ -526,13 +526,83 @@ class Simulated(unittest.TestCase):
         self.assertNotIn('ONE-WAY', out)
         self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
 
-    def test_stock_8888_unit_is_unlocked_without_the_upgrade(self):
-        code, out = self.run_installer('stock', build='NS65751/8888')
-        self.assertEqual(code, 0, out)
-        self.assertIn('Fire OS 6575.1 (NS65751/8888)', out)
-        self.assertRegex(out, r'firebreak unlock --device cannoli\b')
+    def test_stock_8888_unit_stops_before_firebreaks_unlock(self):
+        # The pinned firebreak unlock writes 8349's boot and a rooted 8349 system into slot A: a stock 8888
+        # unit stops before it, with nothing written, pointed at firebreak's own 8888 route.
+        code, out = self.run_installer('stock', build='NS65751/8888', number='0013759592580')
+        self.assertEqual(code, 1, out)
+        self.assertIn('runs Fire OS 6575.1 (NS65751/8888)', out)
+        self.assertIn('would put Fire OS NS6575/8349 in slot A', out)
+        self.assertIn('To keep NS65751/8888, root the unit first', out)
+        self.assertIn(ic.FIREBREAK_8888_GUIDE, out)
+        self.assertIn('Nothing was written', out)
+        self.assertNotIn('firebreak: ', out)
+        self.assertNotIn('unlock with firebreak', out)
         self.assertNotIn('ONE-WAY', out)
-        self.assertNotIn('one-way upgrade', out)
+        self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
+
+    def test_stock_8349_unit_still_goes_to_firebreak(self):
+        code, out = self.run_installer('stock')
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r'firebreak unlock --device cannoli\b')
+        self.assertNotIn(ic.FIREBREAK_8888_GUIDE, out)
+
+    def main_rooted(self, build, number, fits):
+        """main() in this process on a rooted unit with 8349's protected volumes, the table's boot FITs
+        pointed at fits ({build: FIT}), up to the slot-B image build, which stands in by raising."""
+        self.sim_env()
+        os.environ.update(TECHO5_SIM_STATE='rooted', TECHO5_SIM_BUILD=build, TECHO5_SIM_NUMBER=number)
+        table = {k: v[:3] + (hashlib.sha256(fits[k]).hexdigest(),) for k, v in ic.FIRE_OS_BUILDS.items()}
+        built = []
+
+        class Built(Exception):
+            pass
+
+        def run_tool(cmd, what):
+            built.append(cmd)
+            raise Built()
+        argv = ['install-cannoli.py', '--adb', SIM, '--serial', SERIAL, '--unit', os.path.join(self.d, 'unit'),
+                '--inputs', self.inputs, '--firebreak', self.d, '--dry-run', '--name', 'Test',
+                '--backups', os.path.join(self.d, 'backups')]
+        with mock.patch.dict(ic.FIRE_OS_BUILDS, table), \
+                mock.patch.object(ic, 'prerequisites_8349', lambda unit: {k: True for k in ic.PREREQUISITES}), \
+                mock.patch.object(ic, 'check_bl2_image', lambda path: None), \
+                mock.patch.object(ic, 'run_tool', run_tool), \
+                mock.patch.object(sys, 'argv', argv):
+            try:
+                ic.main()
+            except Built:
+                pass
+        return built
+
+    def unit_boot_a(self):
+        with open(os.path.join(self.m0, 'u_7.bin'), 'rb') as f:
+            return ic.fit_image(f.read())
+
+    def test_rooted_8888_unit_reaches_the_slot_b_build_with_its_own_boot_a(self):
+        other = ic.fit_image(fit(b'other build' * 30))
+        built = self.main_rooted('NS65751/8888', '0013759592580', {8888: self.unit_boot_a(), 8349: other})
+        self.assertEqual(len(built), 1)
+        cmd = built[0]
+        self.assertTrue(cmd[1].endswith('build-cannoli-image.py'), cmd)
+        self.assertEqual(os.path.basename(cmd[cmd.index('--boot') + 1]), 'u_7.bin')
+
+    def test_rooted_8888_unit_with_8349s_boot_a_is_refused(self):
+        other = ic.fit_image(fit(b'other build' * 30))
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.main_rooted('NS65751/8888', '0013759592580', {8349: self.unit_boot_a(), 8888: other})
+        self.assertIn("boot_a is not Fire OS NS65751/8888's stock boot FIT", str(e.exception))
+        self.assertIn("it is NS6575/8349's", str(e.exception))
+
+    def test_the_id_wins_over_a_mismatched_long_number(self):
+        # Display id 8888 with 8349's long number: the id decides, so boot_a must be 8888's.
+        other = ic.fit_image(fit(b'other build' * 30))
+        self.assertEqual(ic.accepted(8888, 13323246980), 8888)
+        built = self.main_rooted('NS65751/8888', '0013323246980', {8888: self.unit_boot_a(), 8349: other})
+        self.assertEqual(len(built), 1)
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.main_rooted('NS65751/8888', '0013323246980', {8349: self.unit_boot_a(), 8888: other})
+        self.assertIn("not Fire OS NS65751/8888's stock boot FIT", str(e.exception))
 
     def test_rooted_8888_unit_goes_past_the_gate(self):
         # Its build passes; the made-up unit's tee1 is not 8349's (as an 8888 unit's is), so that stops it.

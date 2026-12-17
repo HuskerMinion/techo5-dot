@@ -87,9 +87,12 @@ read the same before and after a reboot, and the slot record still read A 15/7/1
   checked against the stock `boot.img`'s (`tools/linux/cannoli-kernel.sh`). 8888's kernel is a rebuild
   with the same configuration and every exported symbol's CRC the same (checked on 2026-12-17 against
   Amazon's 8888 update), so the same modules load on it; their vermagic carries 8349's release, which a
-  `MODVERSIONS` kernel does not compare. Slot B on an 8888 unit runs 8888's own kernel, and none has
-  booted TECHO5 yet.
-- An 8888 unit is never upgraded: that would put 8349's `boot` and `system` over it.
+  `MODVERSIONS` kernel does not compare. Slot B on a unit whose slot A was rooted keeping 8888 runs
+  8888's own kernel, and none has booted TECHO5 yet.
+- The installer never upgrades an 8888 unit. The firebreak unlock it runs (a pinned firebreak) puts
+  rooted 8349 in slot A whatever the unit ran, so a stock 8888 unit stops before it, with nothing
+  written, and is rooted first with firebreak's own route ([its guide](https://github.com/Gamer92000/gamer-firebreak/blob/main/docs/cannoli.md#a-dot-on-build-8888) says which
+  builds that route keeps).
 - An older unit, including the 2022 launch firmware, is brought up to 8349 with `firebreak cannoli-upgrade`
   and the four `brhgptlk` copies from the same OTA. **That is one-way:** the first 8349 TEE boot burns the
   anti-rollback eFuse.

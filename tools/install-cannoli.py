@@ -16,7 +16,8 @@ What it does, stopping at the first thing not right:
   1. finds the unit and what it runs: stock Fire OS in setup mode, rooted Fire OS (slot A), TWRP (slot B)
      or the RAM fastboot, and its Fire OS build
   2. gates on the build: NS6575/8349 and NS65751/8888 go on (8888 carries 8349's TEE, SCP and MCUPM and
-     is never upgraded); an older one takes the one-way 8349 upgrade through firebreak, asked for first,
+     never takes the upgrade; a stock 8888 unit stops before firebreak's unlock, which would put 8349 in slot
+     A, and is rooted first with firebreak's own 8888 route); an older one takes the one-way 8349 upgrade through firebreak, asked for first,
      unless it already carries 8349's TEE, SCP and MCUPM (on a stock unit firebreak's unlock checks them);
      any other newer build stops. In TWRP the build is read from slot A's system_a (bin/ubiblock, --ubiblock)
   3. unlocks (and, on an older build, upgrades) a unit with `firebreak unlock --device cannoli` (`--firebreak`)
@@ -59,6 +60,9 @@ from techo5lib import wifi_conf as techo5_wifi_conf  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIREBREAK_GUIDE = 'https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md'
+# firebreak's cannoli guide where it is kept now (Gamer92000/firebreak redirects there), at its section on
+# Dots on build 8888: which builds its own unlock roots where they stand is that guide's to say.
+FIREBREAK_8888_GUIDE = 'https://github.com/Gamer92000/gamer-firebreak/blob/main/docs/cannoli.md#a-dot-on-build-8888'
 
 
 def _load(name, path):
@@ -85,7 +89,9 @@ image_tool = _load('cannoli_image', os.path.join(HERE, 'linux', 'build-cannoli-i
 FIRE_OS_BUILDS = image_tool.FIRE_OS_BUILDS
 ACCEPTED_NAMES = ' or '.join(v[0] for _, v in sorted(FIRE_OS_BUILDS.items()))
 # The build an older unit is upgraded to: 8349, the oldest accepted. Only a build older than it takes the
-# upgrade; 8888 never does (that would write 8349's boot and system over it, a Fire OS downgrade).
+# upgrade; 8888 never does here. The firebreak unlock this installer runs (FIREBREAK_PIN) also puts 8349's
+# boot and system in slot A, whatever the unit ran, so a stock 8888 unit stops before it (main(), step 2):
+# only a unit already rooted on 8888 another way (firebreak's own 8888 route) keeps 8888 and its kernel.
 TARGET_BUILD = 8349
 TARGET_NAME, TARGET_NUMBER = FIRE_OS_BUILDS[TARGET_BUILD][:2]
 OTA_NAME = 'update-kindle-cannoli-NS6575_user_8349_0013323246980.bin'
@@ -976,6 +982,11 @@ def main():
         note('adb lists it as %s: stock Fire OS, whose adb takes no key without a screen to accept it. Its build '
              'cannot be read over adb, so firebreak unlocks it first (its BL2 and fastboot path needs no adb) and the '
              'build is read from the rooted slot A afterwards.' % listed)
+        # The build can't be read before firebreak runs here, so a locked 8888 unit can't be stopped as a
+        # stock one is below: it is said instead.
+        note('If this unit is on Fire OS NS65751/8888 and should stay on it, stop here: the firebreak unlock this '
+             'installer runs puts Fire OS 8349 in slot A. Root it first with firebreak\'s own route (%s says which '
+             'builds that keeps), then run this installer again.' % FIREBREAK_8888_GUIDE)
     elif adb_state not in ('device', 'recovery'):
         fb = Fastboot(a.serial, a.fastboot)
         if os.path.exists(a.fastboot) or __import__('shutil').which(a.fastboot):
@@ -1047,6 +1058,16 @@ def main():
             # An older build may already carry 8349's TEE, SCP and MCUPM (6574.1/8149 and 8138 have), which
             # stock adb can't read. firebreak's unlock checks them: it roots such a unit with no upgrade.
             verdict = 'older'
+        if state == 'stock' and accepted(build, number) not in (None, TARGET_BUILD):
+            # The firebreak unlock this installer runs (FIREBREAK_PIN) writes 8349's boot image and a rooted
+            # 8349 system into slot A whatever the unit runs. An 8888 unit stops here with nothing written; once
+            # rooted where it stands by firebreak's own route, it comes back as a rooted unit and keeps 8888.
+            fail('%s runs %s. The firebreak unlock this installer runs would put Fire OS %s in slot A, over this '
+                 'build\'s boot image and system. To keep %s, root the unit first with firebreak\'s own route: its '
+                 'cannoli guide (%s) says which builds that route roots and how. Then run this installer again; on '
+                 'a rooted unit it runs no unlock and keeps the build slot A has. Nothing was written.'
+                 % (a.serial, build_text(build, number), TARGET_NAME, FIRE_OS_BUILDS[accepted(build, number)][0],
+                    FIREBREAK_8888_GUIDE))
         if state == 'rooted':
             unit.setup_busybox(busybox)
             pre = prerequisites_8349(unit)

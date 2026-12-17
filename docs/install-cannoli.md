@@ -2,8 +2,9 @@
 
 `tools/install-cannoli.py` takes an Echo Dot 5th gen (2022, `cannoli`, MT8519, NAND with UBI) from
 stock or rooted Fire OS to TECHO5 Linux in one run. It has installed a handful of units so far, from the
-launch firmware, 6574.1 and 8349. Units on Fire OS NS65751/8888 are accepted too, but no 8888 unit has
-run TECHO5 yet: the first installs on 8888 are new ground (see [What you need](#what-you-need)).
+launch firmware, 6574.1 and 8349. Units on Fire OS NS65751/8888 are accepted too once slot A is rooted on
+8888, but no 8888 unit has run TECHO5 yet: the first installs on 8888 are new ground (see
+[What you need](#what-you-need)).
 Keep its backups, and please open an issue with what worked and what didn't.
 
 > **Updates (December 2026).** An Echo Dot 5th gen that keeps Fire OS (the usual install) has room for
@@ -57,10 +58,18 @@ the slot-B image on your computer from the backup it takes of the unit it runs o
   build that firebreak upgrades to 8349 (see below). TECHO5's slot B is built for these two: 8888 carries
   8349's BL2, U-Boot, TEE, SCP and MCUPM byte for byte, its kernel has 8349's configuration and exported
   symbols, so TECHO5's kernel modules load on both, and the installer knows both stock boot FITs. Slot B
-  is made from the unit's own `boot_a`, so an 8888 unit's slot B runs 8888's kernel. **No 8888 unit has
-  run TECHO5 yet:** the first installs on one are new ground, so have the USB test pads soldered and
-  firebreak's way back to stock ready, and please tell us how it went in an issue. An 8888 unit is never
-  upgraded (that would put 8349's boot and system over it). Which Fire OS builds firebreak's unlock works
+  is made from the unit's own `boot_a`, so on a unit whose slot A was rooted keeping 8888, slot B runs
+  8888's kernel.
+  **On 8888, root the unit first.** The firebreak unlock this installer runs (a pinned firebreak) puts
+  rooted Fire OS 8349 in slot A, whatever the unit ran, so the installer stops a stock 8888 unit before
+  it, with nothing written. To keep 8888, root the unit with firebreak's own route first: its
+  [cannoli guide](https://github.com/Gamer92000/gamer-firebreak/blob/main/docs/cannoli.md#a-dot-on-build-8888) says which builds that route roots and how. Then run the installer
+  again: on a rooted unit it runs no unlock and keeps the build slot A has. A stock unit whose adb lists
+  as `unauthorized` or `offline` can't be read before firebreak runs, so the installer can't stop it:
+  root an 8888 one with firebreak's route first too.
+  **No 8888 unit has run TECHO5 yet:** the first installs on one are new ground, so have the USB test pads
+  soldered and know how you would put stock Fire OS back (firebreak's guide says which builds its restore
+  puts back), and please tell us how it went in an issue. Which Fire OS builds firebreak's unlock works
   on is in firebreak's [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md).
   **Keep the unit off Wi-Fi** until it is installed, so it takes no update past the build it is on.
 - A [firebreak](https://github.com/Gamer92000/firebreak) checkout next to this one (`../firebreak`, or
@@ -116,7 +125,9 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    TWRP it also checks that the TEE, SCP and MCUPM volumes hash to 8349's, as firebreak does. TWRP's own
    build props say nothing about Fire OS, so there it reads them from slot A's `system_a`, mounted
    read-only through `bin/ubiblock` (`--ubiblock`, built as in [building.md](building.md)).
-   - **8349** and **8888** go on. 8888 carries 8349's TEE, SCP and MCUPM, so it never takes the upgrade.
+   - **8349** goes on. **8888** goes on when slot A is already rooted on 8888; a stock 8888 unit stops
+     before firebreak's unlock, which would put 8349 in slot A (see [What you need](#what-you-need)).
+     8888 carries 8349's TEE, SCP and MCUPM, so it never takes the upgrade.
    - **An older build that already carries 8349's TEE, SCP and MCUPM** goes on without the upgrade.
      6574.1/8149 and 6574.1/8138 do. On a stock unit adb can't read those volumes, so for an older build
      the installer runs firebreak's unlock first: it checks them itself and roots the unit directly if

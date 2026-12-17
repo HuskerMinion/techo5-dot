@@ -160,6 +160,19 @@ def update(a, ssh, remote, repo_root):
         boot_a, uboot_b = os.path.join(bundle, 'boot_a.img'), os.path.join(bundle, 'uboot_b.img')
         if not (os.path.exists(boot_a) and os.path.exists(uboot_b)):
             fail('no boot_a.img and uboot_b.img in %s; nothing was written' % bundle)
+    # Slot B is made from slot A's own kernel and device trees: whichever copy was picked (the one backup,
+    # one of several, or the bundle's), it must be what the unit's boot_a volume holds now, or the new
+    # image could carry another Fire OS build's kernel (8349's on an 8888 unit, or the other way round).
+    # A FIT is compared over its own length (a bundle's is cut from the volume and padded), anything else whole.
+    with open(boot_a, 'rb') as f:
+        mine = f.read()
+    if mine[:4] == b'\xd0\x0d\xfe\xed' and len(mine) >= 8:
+        mine = mine[:int.from_bytes(mine[4:8], 'big')]
+    an, aroom = volume_named(vols, 'boot_a')
+    rc, out = remote('head -c %d /dev/ubi0_%d | sha256sum' % (len(mine), an))
+    if len(mine) > aroom or rc != 0 or out.split()[:1] != [hashlib.sha256(mine).hexdigest()]:
+        fail('the unit\'s boot_a volume is not the boot image in %s: slot B is built from slot A\'s own kernel, '
+             'and that copy is not it; nothing was written' % boot_a)
     # U-Boot's read length comes from uboot_b; the copy here must be the unit's live one.
     un, uroom = volume_named(vols, 'uboot_b')
     size_b = os.path.getsize(uboot_b)

@@ -434,13 +434,47 @@ class Update(unittest.TestCase):
 
         bundle = os.path.join(self.d, 'firebreak-bundle')
         os.makedirs(bundle)
-        open(os.path.join(bundle, 'boot_a.img'), 'wb').write(b'bundle-boot-a')
+        open(os.path.join(bundle, 'boot_a.img'), 'wb').write(b'live-something-else')
         open(os.path.join(bundle, 'uboot_b.img'), 'wb').write(self.unit.uboot)
         self.args.bundle = bundle
         self.go()
         cmd = self.built[0]
         self.assertEqual(cmd[cmd.index('--boot') + 1], os.path.join(bundle, 'boot_a.img'))
         self.assertEqual(self.unit.writes, [self.new])
+
+    def test_bundle_boot_a_that_is_not_the_units_is_refused(self):
+        # A legacy 8349 bundle on a unit whose slot A runs 8888 (or the other way round): another kernel.
+        self.unit.boot_a = b'live-8888-boot-a'
+        self.rows.append('u_5-20260101-000000\tboot_a\t6\t' + sha(b'boot-a'))
+        self.manifest()
+        bundle = os.path.join(self.d, 'firebreak-bundle')
+        os.makedirs(bundle)
+        open(os.path.join(bundle, 'boot_a.img'), 'wb').write(b'bundle-8349-boot-a')
+        open(os.path.join(bundle, 'uboot_b.img'), 'wb').write(self.unit.uboot)
+        self.args.bundle = bundle
+        self.refused("boot_a volume is not the boot image in")
+        self.assertEqual(self.built, [])
+
+    def test_a_single_backup_copy_is_checked_against_the_live_boot_a(self):
+        # One copy of boot_a in the manifest, but slot A now holds another build's boot image.
+        self.unit.boot_a = b'boot-b!'
+        self.refused("boot_a volume is not the boot image in")
+        self.assertEqual(self.built, [])
+
+    def test_a_bundle_fit_is_compared_over_its_own_length(self):
+        # The bundle's FIT is cut from the volume and padded to 4 KiB; the live volume runs on past it.
+        live = FIT + (8 + 12).to_bytes(4, 'big') + b'stock-8888-k' + b'\xff' * 40
+        self.unit.boot_a = live
+        self.rows.append('u_5-20260101-000000\tboot_a\t6\t' + sha(b'boot-a'))
+        self.manifest()
+        bundle = os.path.join(self.d, 'firebreak-bundle')
+        os.makedirs(bundle)
+        open(os.path.join(bundle, 'boot_a.img'), 'wb').write(live[:20] + b'\0' * 30)
+        open(os.path.join(bundle, 'uboot_b.img'), 'wb').write(self.unit.uboot)
+        self.args.bundle = bundle
+        self.go()
+        self.assertEqual(self.unit.writes, [self.new])
+        self.assertIn('head -c 20 /dev/ubi0_5 | sha256sum', self.unit.sent)
 
     def test_multiple_copies_of_uboot_b_picks_live_match(self):
         old_uboot = b'%d' % (55 * 1024)

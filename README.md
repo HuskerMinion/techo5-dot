@@ -145,7 +145,7 @@ now Bluetooth comes up in the background and a paired speaker reconnects when it
 
 ## What you need
 
-- An Echo Dot 2nd gen, **already unlocked** with amonet, with Fire OS 6574.1 in its system slots, and
+- An Echo Dot 2nd gen, **already unlocked** with amonet, with Fire OS 6 in its system slots (6574.1 or 6575.1, which firebreak now installs), and
   sitting in TWRP or running Fire OS with root adb (for example with
   [EchoLocal](https://github.com/ygelfand/echolocal) installed). Unlocking isn't part of this project;
   [Getting started](https://github.com/HuskerMinion/techo5/blob/main/docs/getting-started.md#echo-dot-2nd-gen)

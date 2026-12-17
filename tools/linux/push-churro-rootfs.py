@@ -48,7 +48,7 @@ fi
 case "$(cat $S/active 2>/dev/null)" in a) t=b ;; b) t=a ;; *) t=a ;; esac
 if [ "$t" = "$booted" ]; then if [ "$t" = a ]; then t=b; else t=a; fi; fi
 # Slot b is system_b, mounted by init-churro: never the directory underneath on userdata.
-if [ "$t" = b ] && ! grep -q " $S/slots/b " /proc/mounts; then
+if [ "$t" = b ] && ! grep -q " $S/slots/b ubifs " /proc/mounts; then
 	echo "slot b belongs on system_b, which is not mounted: reboot the Pop first (init-churro mounts it)"; exit 1
 fi
 empty_slot $S/slots/$t; rm -f $S/slots/$t.state
@@ -56,6 +56,7 @@ sync
 mkdir -p $S/slots/$t
 echo "unpacking into slot $t ($(df -h $S/slots/$t | awk 'NR==2 { print $4 }') free there)"
 if ! tar -xzf - -C $S/slots/$t; then empty_slot $S/slots/$t; sync; echo "unpacking failed"; exit 1; fi
+sync
 for f in sbin/init bin/busybox.static usr/local/bin/echod etc/techo5/boot.sh etc/inittab; do
 	[ -e $S/slots/$t/$f ] || { empty_slot $S/slots/$t; sync; echo "not a TECHO5 Dot rootfs: $f missing"; exit 1; }
 done

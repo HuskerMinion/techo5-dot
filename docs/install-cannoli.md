@@ -65,8 +65,11 @@ the slot-B image on your computer from the backup it takes of the unit it runs o
   it, with nothing written. To keep 8888, root the unit with firebreak's own route first: its
   [cannoli guide](https://github.com/Gamer92000/gamer-firebreak/blob/main/docs/cannoli.md#a-dot-on-build-8888) says which builds that route roots and how. Then run the installer
   again: on a rooted unit it runs no unlock and keeps the build slot A has. A stock unit whose adb lists
-  as `unauthorized` or `offline` can't be read before firebreak runs, so the installer can't stop it:
-  root an 8888 one with firebreak's route first too.
+  as `unauthorized` or `offline` can't be read before firebreak runs, so before firebreak starts the
+  installer says that firebreak's unlock puts Fire OS 8349 in slot A whatever the unit runs, and asks you
+  to type `8349` to accept it (`--accept-8349` where nobody is at the terminal). Anything else, or
+  nobody to answer, stops with nothing written and firebreak not run. On an 8888 unit that should keep
+  8888, don't accept: root it with firebreak's route first too.
   **No 8888 unit has run TECHO5 yet:** the first installs on one are new ground, so have the USB test pads
   soldered and know how you would put stock Fire OS back (firebreak's guide says which builds its restore
   puts back), and please tell us how it went in an issue. Which Fire OS builds firebreak's unlock works
@@ -105,7 +108,7 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    | adb / fastboot shows | the unit runs | the installer |
    |---|---|---|
    | `device`, adb not root, orange ring | stock Fire OS, setup mode | unlocks it with firebreak |
-   | `unauthorized` or `offline` | stock Fire OS whose secure adb has no screen to accept the key (a factory-reset unit) | unlocks it with firebreak, whose BL2 and fastboot path needs no adb, and reads the build from the rooted slot A afterwards |
+   | `unauthorized` or `offline` | stock Fire OS whose secure adb has no screen to accept the key (a factory-reset unit) | asks for `8349` to be typed (or `--accept-8349`): the build can't be read, and firebreak's unlock puts Fire OS 8349 in slot A whatever the unit runs. Then unlocks it with firebreak, whose BL2 and fastboot path needs no adb, and reads the build from the rooted slot A afterwards |
    | `device`, root adb | firebreak's rooted Fire OS in slot A | goes on |
    | `recovery` | TWRP in slot B (Volume-Up held) | checks 8349's volumes (8888 has the same), then boots Fire OS |
    | `fastboot` | the RAM fastboot (action button held) | stops: the build can't be read there. The stock fastboot has no `fetch` or `getvar all`, and its `version-bootloader` is the same on 6574.1 and 8349 |
@@ -149,6 +152,8 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    Follow its power prompts (unplug the 15 V adapter, Enter, plug it back in). The installer doesn't do
    any of firebreak's work itself. Some things to expect from firebreak:
    - It asks for `yes` before writing (and once more before upgrading a launch-firmware unit to 8349).
+     That `yes` is firebreak's write confirmation. On a unit whose build couldn't be read, the installer
+     has already asked for `8349` (step 2) before starting firebreak, since the unlock puts 8349 in slot A.
    - With the unit in TWRP, it reads `system_a` for about 3 minutes without printing anything. That isn't a hang.
    - To reach TWRP, `unlock` writes TWRP to `boot_b` and `uboot_b` before it backs up the volumes, so the
      unit's stock `boot_b` and `uboot_b` aren't kept in the backup.

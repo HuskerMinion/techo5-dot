@@ -708,6 +708,42 @@ def ask_upgrade(a):
         confirm(a.accept_efuse, lines, 'UPGRADE')
 
 
+def ask_8349(a):
+    """Before firebreak's unlock on a unit whose build can't be read (adb unauthorized or offline): that
+    unlock puts Fire OS 8349 in slot A whatever the unit runs, and an 8888 unit would be taken back to 8349,
+    so it is accepted in so many words, `8349` typed or --accept-8349, not the generic yes. Anything else,
+    end of input or nobody at the terminal stops with nothing written and firebreak not run. A dry run says
+    it and asks nothing."""
+    lines = ["The Fire OS build of %s can't be read before firebreak's unlock (its adb takes no key)." % a.serial,
+             "firebreak's unlock, as this installer runs it, puts Fire OS %s in slot A whatever the unit runs." % TARGET_NAME,
+             'A unit on NS65751/8888 would be taken back to 8349. To keep 8888, stop here and root it first with',
+             "firebreak's own route (%s), then run this installer again." % FIREBREAK_8888_GUIDE]
+    if a.dry_run:
+        for line in lines:
+            note(line)
+        note('a run asks for 8349 to be typed here (or --accept-8349) before firebreak starts')
+        return
+    if a.accept_8349:
+        for line in lines:
+            note(line)
+        note('--accept-8349: going on')
+        return
+    if not interactive():
+        fail("%s's build can't be read, and firebreak's unlock puts Fire OS %s in slot A whatever the unit runs "
+             "(an 8888 unit would be taken back to 8349; to keep 8888 root it with firebreak's own route, %s). "
+             'Nobody is at the terminal to accept that: run it on a terminal and type 8349, or pass --accept-8349. '
+             'Nothing was written and firebreak was not run.' % (a.serial, TARGET_NAME, FIREBREAK_8888_GUIDE))
+    print()
+    for line in lines:
+        print('   ' + line)
+    try:
+        answer = input('   Type 8349 to have Fire OS 8349 put in slot A and go on: ')
+    except EOFError:
+        answer = ''
+    if answer.strip() != '8349':
+        fail('stopped: Fire OS 8349 was not accepted. Nothing was written and firebreak was not run.')
+
+
 # Fire OS's build props, from slot A's system_a (SquashFS on UBI) in TWRP: a ubiblock device over the
 # volume, its node made from sysfs (TWRP's /dev may not get one), mounted read-only, and everything taken
 # away again. A ubiblock device that was already there is left.
@@ -910,6 +946,10 @@ def main():
     ap.add_argument('--accept-efuse', action='store_true', help="answer the one-way 8349 upgrade's question with yes")
     ap.add_argument('--ubiblock', default=os.path.join(repo_root(), 'bin', 'ubiblock'),
                     help="cmd/ubiblock built for the unit, to read slot A's Fire OS build from TWRP (default bin/ubiblock)")
+    ap.add_argument('--accept-8349', action='store_true',
+                    help="where the unit's build can't be read before firebreak's unlock (adb unauthorized or "
+                         "offline), accept that the unlock puts Fire OS 8349 in slot A whatever the unit runs "
+                         "(an 8888 unit is taken back to 8349); the same as typing 8349 when asked")
     ap.add_argument('--accept-bl2', action='store_true',
                     help="answer the question before a rooted 8349 unit's brhgptlk copies are written with yes")
     ap.add_argument('--drop-slot-b', action='store_true',
@@ -982,11 +1022,6 @@ def main():
         note('adb lists it as %s: stock Fire OS, whose adb takes no key without a screen to accept it. Its build '
              'cannot be read over adb, so firebreak unlocks it first (its BL2 and fastboot path needs no adb) and the '
              'build is read from the rooted slot A afterwards.' % listed)
-        # The build can't be read before firebreak runs here, so a locked 8888 unit can't be stopped as a
-        # stock one is below: it is said instead.
-        note('If this unit is on Fire OS NS65751/8888 and should stay on it, stop here: the firebreak unlock this '
-             'installer runs puts Fire OS 8349 in slot A. Root it first with firebreak\'s own route (%s says which '
-             'builds that keeps), then run this installer again.' % FIREBREAK_8888_GUIDE)
     elif adb_state not in ('device', 'recovery'):
         fb = Fastboot(a.serial, a.fastboot)
         if os.path.exists(a.fastboot) or __import__('shutil').which(a.fastboot):
@@ -1002,10 +1037,11 @@ def main():
         fail('adb does not see %s (state %r). With D+, D- and GND soldered to USB (plugged into a port on the '
              'computer rather than a hub) and the 15 V adapter in, a rooted unit shows on adb, and most stock ones '
              'do. A factory unit on the 2022 launch firmware may not show at all, only its preloader (0e8d:2000) for '
-             'a moment at power-on. For one of those, %sOnce firebreak finishes rooting Fire OS in slot A, run '
-             'this installer again. Otherwise, nothing on USB at all means the solder joints, a USB hub in between, '
+             'a moment at power-on. For one of those, %sThat unlock puts Fire OS 8349 in slot A whatever the unit '
+             'runs: a unit on NS65751/8888 that should keep it is rooted with firebreak\'s own route instead (%s). '
+             'Once firebreak finishes rooting Fire OS in slot A, run this installer again. Otherwise, nothing on USB at all means the solder joints, a USB hub in between, '
              'or the preloader fallback (Volume-Up and action held for about 30 s). Nothing was written.'
-             % (a.serial, adb_state, run))
+             % (a.serial, adb_state, run, FIREBREAK_8888_GUIDE))
     twrp = adb_state == 'recovery'
     stage = '/tmp/techo5' if twrp else '/data/local/tmp/techo5'
     unit = Unit(adb, stage)
@@ -1083,6 +1119,8 @@ def main():
         fail('the Fire OS build of %s cannot be read (%s); nothing was written' % (a.serial, props))
     if verdict == 'upgrade':
         ask_upgrade(a)
+    if verdict == 'unread':
+        ask_8349(a)
 
     # ---------------------------------------------------------------------------------------- 3
     if state == 'stock' or verdict == 'upgrade':

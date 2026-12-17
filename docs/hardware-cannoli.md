@@ -93,7 +93,9 @@ read the same before and after a reboot, and the slot record still read A 15/7/1
   firebreak) puts rooted 8349 in slot A whatever the unit ran, so a stock 8888 unit stops before it, with
   nothing written, and is rooted first with firebreak's own route ([its guide](https://github.com/Gamer92000/gamer-firebreak/blob/main/docs/cannoli.md#a-dot-on-build-8888) says which
   builds that route keeps). A locked unit (adb unauthorized or offline) can't be read before that
-  unlock, so root a locked 8888 unit with firebreak's route before running the installer.
+  unlock, so the installer asks for `8349` to be typed (or `--accept-8349`) before firebreak starts,
+  accepting that slot A gets Fire OS 8349; anything else stops with nothing written. Root a locked
+  8888 unit with firebreak's route before running the installer.
 - An older unit, including the 2022 launch firmware, is brought up to 8349 with `firebreak cannoli-upgrade`
   and the four `brhgptlk` copies from the same OTA. **That is one-way:** the first 8349 TEE boot burns the
   anti-rollback eFuse.

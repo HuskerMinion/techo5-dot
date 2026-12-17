@@ -659,12 +659,103 @@ class Simulated(unittest.TestCase):
             self.assertNotIn('adb does not see', out)
             self.assertIn('Nothing was written', out)
 
+    def test_unauthorized_dry_run_says_the_8349_question_and_asks_nothing(self):
+        for state in ('unauthorized', 'offline'):
+            code, out = self.run_installer(state)
+            self.assertEqual(code, 0, (state, out))
+            self.assertIn("puts Fire OS NS6575/8349 in slot A whatever the unit runs", out)
+            self.assertIn('would be taken back to 8349', out)
+            self.assertIn(ic.FIREBREAK_8888_GUIDE, out)
+            self.assertIn('a run asks for 8349 to be typed here (or --accept-8349)', out)
+            self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
+
+    def test_unauthorized_with_nobody_at_the_terminal_stops_before_firebreak(self):
+        # No --dry-run, no --accept-8349, TECHO5_NO_PROMPT: firebreak never starts.
+        env = dict(self.env, TECHO5_SIM_STATE='unauthorized')
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'install-cannoli.py'), '--adb', SIM, '--serial', SERIAL,
+                            '--unit', os.path.join(self.d, 'unit'), '--inputs', self.inputs, '--firebreak', self.d,
+                            '--name', 'Test'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+        out = r.stdout.decode('utf-8', 'replace')
+        self.assertEqual(r.returncode, 1, out)
+        self.assertIn('Nobody is at the terminal to accept that', out)
+        self.assertIn('--accept-8349', out)
+        self.assertIn('firebreak was not run', out)
+        self.assertNotIn('firebreak: ', out)
+        self.assertNotIn('unlock with firebreak', out)
+        self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
+
+    def main_locked(self, *extra, tty=False, answer=None):
+        """main() in this process on an unauthorized unit, run for real (no --dry-run); firebreak's unlock
+        stands in by recording and raising, so nothing past it runs."""
+        self.sim_env()
+        os.environ['TECHO5_SIM_STATE'] = 'unauthorized'
+        ran = self.ran = []
+
+        class Ran(Exception):
+            pass
+
+        def run_firebreak(a, args, dry_run, **kw):
+            ran.append(args)
+            raise Ran()
+
+        def ask(prompt=''):
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+        argv = ['install-cannoli.py', '--adb', SIM, '--serial', SERIAL, '--unit', os.path.join(self.d, 'unit'),
+                '--inputs', self.inputs, '--firebreak', self.d, '--name', 'Test',
+                '--backups', os.path.join(self.d, 'backups')] + list(extra)
+        with mock.patch.object(ic, 'run_firebreak', run_firebreak), \
+                mock.patch.object(ic, 'interactive', lambda: tty), \
+                mock.patch('builtins.input', ask), \
+                mock.patch.object(sys, 'argv', argv):
+            try:
+                ic.main()
+            except Ran:
+                pass
+        return ran
+
+    def test_unauthorized_typed_8349_goes_to_firebreak(self):
+        self.assertEqual(self.main_locked(tty=True, answer=' 8349 '), [['unlock', '--device', 'cannoli']])
+
+    def test_unauthorized_flag_goes_to_firebreak(self):
+        self.assertEqual(self.main_locked('--accept-8349'), [['unlock', '--device', 'cannoli']])
+
+    def test_unauthorized_generic_yes_or_anything_else_stops(self):
+        for answer in ('yes', 'y', '', '8888', 'UPGRADE'):
+            with self.assertRaises(techo5lib.Fail) as e:
+                self.main_locked(tty=True, answer=answer)
+            self.assertIn('firebreak was not run', str(e.exception), answer)
+            self.assertEqual(self.ran, [], answer)
+
+    def test_unauthorized_end_of_input_stops(self):
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.main_locked(tty=True, answer=EOFError())
+        self.assertIn('Fire OS 8349 was not accepted', str(e.exception))
+        self.assertEqual(self.ran, [])
+
+    def test_unauthorized_no_terminal_stops(self):
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.main_locked(tty=False)
+        self.assertIn('--accept-8349', str(e.exception))
+        self.assertEqual(self.ran, [])
+
+    def test_readable_units_are_not_asked_about_8349(self):
+        code, out = self.run_installer('stock')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('8349 to be typed', out)
+        code, out = self.run_installer('stock', build='NS6575/8344')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('8349 to be typed', out)
+
     def test_unit_not_on_adb_gets_the_unlock_to_run_by_hand(self):
         # D#610: a factory unit on the launch firmware need not show on adb at all.
         code, out = self.run_installer('none')
         self.assertEqual(code, 1, out)
         self.assertIn('adb does not see', out)
         self.assertRegex(out, r'ANDROID_SERIAL=' + SERIAL + r' uv run --project \S+ firebreak unlock --device cannoli\b')
+        self.assertIn('That unlock puts Fire OS 8349 in slot A whatever the unit runs', out)
+        self.assertIn(ic.FIREBREAK_8888_GUIDE, out)
         self.assertIn('Nothing was written', out)
         self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
 

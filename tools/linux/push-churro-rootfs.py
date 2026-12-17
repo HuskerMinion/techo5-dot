@@ -42,6 +42,7 @@ if [ "$1" = only ]; then
 	[ -z "$booted" ] || { echo "--only is for the rescue: slot $booted is running"; exit 1; }
 	empty_slot $S/slots/a; empty_slot $S/slots/b; rm -f $S/slots/a.state $S/slots/b.state $S/active
 	# The Pop's A/B layout: slot b is ubi0:system_b, mounted by init-churro from the next boot on.
+	rm -f $S/slot-volumes
 	[ "$2" = volumes ] && echo system_b > $S/slot-volumes
 fi
 case "$(cat $S/active 2>/dev/null)" in a) t=b ;; b) t=a ;; *) t=a ;; esac

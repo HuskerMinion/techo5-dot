@@ -4,6 +4,7 @@ stand-in for /proc/sys/net/ipv6/conf. No root, no network.
 
     python3 tools/test_ipv6_private.py
 """
+import glob
 import os
 import re
 import shutil
@@ -276,6 +277,22 @@ class LeasePath(unittest.TestCase):
         self.assertEqual((rc, out), (1, ''))
         self.assertLess(secs, 10, 'the client held the lease path back')
         self.assertIn('associated but no lease', err)
+
+
+class EveryBoot(unittest.TestCase):
+    """Every board's normal boot asks techo5-net for the early stop on an IPv6-only network; the Dot 5's
+    own boot.sh was missed once (techo5#1063)."""
+
+    def test_every_boot_script_asks_for_the_early_stop(self):
+        linux = os.path.join(os.path.dirname(NET), '..', '..', '..', '..')
+        boots = sorted(glob.glob(os.path.join(linux, 'rootfs*', 'etc', 'techo5', 'boot.sh')))
+        self.assertGreaterEqual(len(boots), 4, boots)
+        for b in boots:
+            with open(b, encoding='utf-8') as f:
+                calls = [l for l in f if re.search(r'^[^#]*\$\(.*techo5-net', l)]
+            self.assertTrue(calls, b + ' does not run techo5-net')
+            for l in calls:
+                self.assertIn('T5_V6_EARLY=1 /usr/local/sbin/techo5-net', l, b)
 
 
 @unittest.skipUnless(shutil.which('busybox'), 'needs busybox on the host')

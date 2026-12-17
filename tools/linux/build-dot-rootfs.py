@@ -28,8 +28,8 @@ into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's when bu
 base and packages (fetch-churro-inputs.py, in inputs-churro/), echod built for arm64 with -tags
 dot,cannoli,churro, its boot scripts (rootfs-churro, over the Dot 2's) and the MT7663 Wi-Fi/Bluetooth firmware
 in /lib/firmware. Every driver is in the kernel, so no modules, no btbridge (hci0 is native), no wmtup, no
-ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's. Receivers built for armv7
-(librespot, shairport-sync, nqptp) are left out unless given for arm64.
+ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's. No receivers built here
+(librespot, shairport-sync, nqptp): AirPlay is Alpine's classic shairport-sync. No ext4 tools (UBIFS only).
 Windows, Linux and macOS alike; needs Python 3.
 """
 import argparse
@@ -169,10 +169,15 @@ def apk_list(path):
         return [l.strip() for l in f if l.strip().endswith('.apk') and not l.lstrip().startswith('#')]
 
 
-def apkdir_problem(list_path, d):
+# What the Echo Pop's image leaves out of the lists (fetch-churro-inputs.py skips the same): its kernel has no
+# ext4, only UBIFS.
+CHURRO_SKIP = ('e2fsprogs-', 'libcom_err-')
+
+
+def apkdir_problem(list_path, d, skip=()):
     """What is wrong with the package folder d against its list, or '': it holds exactly the files the
-    list names, versions and all, and the list names each package once."""
-    want = apk_list(list_path)
+    list names (less those starting with skip), versions and all, and the list names each package once."""
+    want = [f for f in apk_list(list_path) if not f.startswith(skip)]
     names = {}
     for f in want:
         name = f[:-len('.apk')].rsplit('-', 2)[0]
@@ -193,7 +198,7 @@ def main():
     ap.add_argument('--daemon', required=True, help='echod built with -tags dot (-tags dot,donut for the Dot 3)')
     ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie', 'churro'), default='dot',
                     help='dot: the Echo Dot 2nd gen (biscuit, radar); donut: the Echo Dot 3rd gen and the Echo Input; '
-                         'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen')
+                         'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen; churro: the Echo Pop (arm64)')
     ap.add_argument('--wpa-supplicant', default=j(REPO, 'build', 'wpa_supplicant', 'wpa_supplicant'),
                     help="with --board donut or cannoli: build-wpa-supplicant.sh's")
     ap.add_argument('--bt-modules', default=j(REPO, 'build', 'bt-modules'),
@@ -353,25 +358,31 @@ def main_churro(a):
     """The Echo Pop's image (--board churro): arm64, every driver in the kernel. Only what was given for arm64
     goes in: the armv7 defaults in bin/ and build/ are never taken."""
     j = os.path.join
-    inputs = a.inputs if a.inputs != j(REPO, 'inputs') or os.environ.get('TECHO5_INPUTS') else j(REPO, 'inputs-churro')
+    # Only --inputs given on the command line counts: TECHO5_INPUTS and the default are the armv7 Dots' inputs.
+    explicit = any(x == '--inputs' or x.startswith('--inputs=') for x in sys.argv[1:])
+    inputs = a.inputs if explicit else j(REPO, 'inputs-churro')
+    out = a.out if any(x == '--out' or x.startswith('--out=') for x in sys.argv[1:]) else j(REPO, 'build', 'churro-rootfs.tar.gz')
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     busybox = j(inputs, 'busybox.static')
     for f in (a.daemon, busybox):
         if not os.path.exists(f):
             sys.exit('missing %s (tools/linux/fetch-churro-inputs.py fetches the inputs)' % f)
-    with open(a.daemon, 'rb') as f:
-        head = f.read(20)
-    # An ELF for AArch64 (e_machine 183 at offset 18): an armv7 echod would not start on the Pop.
-    if head[:4] != b'\x7fELF' or head[18:20] != (183).to_bytes(2, 'little'):
-        sys.exit('%s is not an arm64 program: build echod with GOARCH=arm64 -tags dot,cannoli,churro' % a.daemon)
+    # An ELF for AArch64 (e_machine 183 at offset 18): an armv7 program would not start on the Pop.
+    for f, hint in ((a.daemon, 'build echod with GOARCH=arm64 -tags dot,cannoli,churro'),
+                    (busybox, 'fetch-churro-inputs.py fetches the aarch64 one')):
+        with open(f, 'rb') as fh:
+            head = fh.read(20)
+        if head[:4] != b'\x7fELF' or head[18:20] != (183).to_bytes(2, 'little'):
+            sys.exit('%s is not an arm64 program: %s' % (f, hint))
     alpine = sorted(glob.glob(j(inputs, 'alpine-minirootfs-*-aarch64.tar.gz')))
     if len(alpine) != 1:
         sys.exit('want exactly one Alpine aarch64 minirootfs in %s (fetch-churro-inputs.py)' % inputs)
     for lst, d in package_dirs('churro'):
-        problem = apkdir_problem(j(HERE, 'packages-%s.txt' % lst), j(inputs, d))
+        problem = apkdir_problem(j(HERE, 'packages-%s.txt' % lst), j(inputs, d), CHURRO_SKIP)
         if problem:
             sys.exit(problem)
     firmware = [p for p in sorted(glob.glob(j(inputs, 'firmware', '**', '*'), recursive=True)) if os.path.isfile(p)]
-    if not any(p.endswith('mt7663pr2h.bin') for p in firmware) or not any(p.endswith('LICENCE.mediatek') for p in firmware):
+    if not all(any(p.endswith(n) for p in firmware) for n in ('mt7663pr2h.bin', 'mt7663_n9_v3.bin', 'LICENCE.mediatek')):
         sys.exit('no MT7663 firmware in %s/firmware (fetch-churro-inputs.py)' % inputs)
     models = [m for m in sorted(glob.glob(j(inputs, 'models', '*.tflite')) + glob.glob(j(inputs, 'models', '*.json')))
               if os.path.basename(m) not in ('terminator.tflite', 'terminator.json')]
@@ -394,7 +405,7 @@ def main_churro(a):
         cmd += ['--add', busybox + '=/bin/busybox.static', '--add', a.daemon + '=/usr/local/bin/echod',
                 '--overlay', overlay,
                 '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
-                '--release', 'techo5-churro %s (%s)' % (a.release, commit), '-o', a.out]
+                '--release', 'techo5-churro %s (%s)' % (a.release, commit), '-o', out]
         for p in firmware:
             rel = os.path.relpath(p, j(inputs, 'firmware')).replace(os.sep, '/')
             cmd += ['--data', '%s=/lib/firmware/%s' % (p, rel)]
@@ -406,7 +417,7 @@ def main_churro(a):
         shutil.rmtree(tmp, ignore_errors=True)
     if rc != 0:
         sys.exit('building the root filesystem failed')
-    print('rootfs (churro, arm64) for release %s -> %s' % (a.release, a.out))
+    print('rootfs (churro, arm64) for release %s -> %s' % (a.release, out))
 
 
 if __name__ == '__main__':

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fetch the Echo Pop's (churro, MT8519, arm64) build inputs: the aarch64 Alpine base, busybox.static and the
-Dot package lists (packages-rescue.txt, packages-bt.txt, packages-rootfs.txt) for aarch64, into a folder of
+Dot package lists (packages-rescue.txt, packages-bt.txt, packages-rootfs.txt without the ext4 tools,
+packages-brownie.txt) for aarch64, into a folder of
 their own (default inputs-churro/), so they never mix with the armv7 inputs of the other Dots.
 
     python3 tools/linux/fetch-churro-inputs.py [--out inputs-churro] [--techo5 ../techo5]
@@ -18,6 +19,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 ARCH = 'aarch64'
+CHURRO_SKIP = ('e2fsprogs-', 'libcom_err-')  # also e2fsprogs-libs-; build-dot-rootfs.py skips the same
 ALPINE_URL = 'https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz'
 ALPINE_PIN = os.path.join(HERE, 'alpine-aarch64.sha256')
 # The MT7663's firmware, as the churro kernel recipe pins it (TECHO5 tools/linux/mainline/base.sh): mt76 loads
@@ -90,6 +92,9 @@ def main():
             for line in fh:
                 name = line.split('#', 1)[0].strip()
                 if not name or name.startswith('busybox-static-'):
+                    continue
+                # The Pop's kernel has no ext4 (UBIFS only): no ext4 tools in its tight slots.
+                if name.startswith(CHURRO_SKIP):
                     continue
                 f.keep_apk(keep, f.get_apk(name, dest, arch=ARCH))
     f.prune_apks(keep)

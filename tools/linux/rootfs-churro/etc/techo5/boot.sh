@@ -231,9 +231,12 @@ for u in avahi streaming; do
 done
 
 # --- Bluetooth: btmtksdio is in the kernel and hci0 is native (no btbridge, no /dev/vhci); techo5-bt starts
-# BlueZ and bluez-alsa on it and gives it the unit's own address (TECHO5_BT_NATIVE).
+# BlueZ and bluez-alsa on it and gives it the unit's own address (TECHO5_BT_NATIVE). TECHO5_BT_CONNECT: bluetoothd
+# with -E, for the BLE proxy's connections (echod feature/bluetooth/central_cannoli.go, built in for churro).
+i=0
+while [ $i -lt 10 ] && [ ! -d /sys/class/bluetooth/hci0 ]; do $BB sleep 1; i=$((i + 1)); done
 if [ -d /sys/class/bluetooth/hci0 ]; then
-	TECHO5_BT_NATIVE=1 /usr/local/sbin/techo5-bt > /dev/null 2>&1 &
+	TECHO5_BT_NATIVE=1 TECHO5_BT_CONNECT=1 /usr/local/sbin/techo5-bt > /dev/null 2>&1 &
 	say "bluetooth hci0 up; techo5-bt started"
 else
 	: > /run/techo5/bt-settled

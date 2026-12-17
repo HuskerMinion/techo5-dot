@@ -179,8 +179,9 @@ EXPERIMENTAL=
 # Seen on the Show: after the first power-on the controller answers commands but reports nothing it
 # hears until it has been powered off and on once.
 n=0
+# 10 s for power on: a native btmtksdio (the Pop) loads its firmware over SDIO at the first one.
 while [ $n -lt 10 ] && ! timeout 3 btmgmt info 2>/dev/null | grep -q "current settings:.*powered"; do
-	timeout 3 btmgmt power on > /dev/null 2>&1
+	timeout 10 btmgmt power on > /dev/null 2>&1
 	sleep 1
 	n=$((n + 1))
 done

@@ -190,6 +190,11 @@ python3 tools/linux/build-cannoli-image.py --unit ../cannoli-<serial>
 U-Boot leaves the ring, the amplifier and the microphone converter disabled on a slot-B boot, and the
 module creates their devices from the device tree.
 
+The modules are built for 8349's kernel. Fire OS NS65751/8888's kernel has the same configuration and
+exported-symbol CRCs, so the same modules load on an 8888 unit, and an 8888 unit's own stock `boot.img`
+and `m0/modules/*.ko` can stand in for 8349's in these commands: the checks accept either build's kernel
+release.
+
 The image is the unit's stock FIT with only the ramdisk replaced. The kernel and device tree are
 signed and the ramdisk is not, so the signature still holds. The script checks that everything else is
 the stock FIT byte for byte, and that the image fits within what the unit's U-Boot reads of `boot_b`.

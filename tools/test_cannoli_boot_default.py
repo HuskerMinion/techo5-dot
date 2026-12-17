@@ -366,6 +366,25 @@ class FindRootA(unittest.TestCase):
         self.assertEqual(cbd.find_root_a(self.args(bundle=bundle), os.path.join(self.d, 'unit')),
                          os.path.join(bundle, 'uboot_a.img'))
 
+    def test_bundle_for_8888_takes_the_same_root_a(self):
+        # 8888 ships 8349's stock U-Boot, so firebreak's root-a and its pin are the same; any other build stops.
+        bundle = os.path.join(self.d, 'bundle')
+        os.makedirs(bundle)
+
+        def write(build, root_a=cbd.ROOT_A_SHA256):
+            with open(os.path.join(bundle, 'bundle.json'), 'w') as f:
+                json.dump({'product': 'cannoli', 'serial': 'G0000TEST0000001', 'build': build,
+                           'images': {'uboot_a': {'sha256': root_a}}}, f)
+        write('NS65751/8888')
+        cbd.check_bundle(bundle, 'G0000TEST0000001')
+        write('NS65752/9200')
+        with self.assertRaises(techo5lib.Fail):
+            cbd.check_bundle(bundle, 'G0000TEST0000001')
+        write('NS65751/8888', root_a='0' * 64)
+        with self.assertRaises(techo5lib.Fail):
+            cbd.check_bundle(bundle, 'G0000TEST0000001')
+        self.assertEqual(sorted(cbd.FIRE_OS_BUILDS), [8349, 8888])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -19,7 +19,7 @@ Installing: [install-cannoli.md](install-cannoli.md). Building the slot-B pieces
 |---|---|
 | Model (on the label) | C2N6L4 (2022) |
 | Fire OS `ro.product.device` | `cannoli` |
-| Firmware TECHO5 is pinned to | Fire OS 6.5.7.5, **NS6575/8349** (the newest build on [FTVDB](https://ftvdb.com/echo/firmware/com.amazon.cannoli.android.os/)) |
+| Firmware TECHO5 is pinned to | Fire OS 6.5.7.5, **NS6575/8349**, and 6575.1, **NS65751/8888** (same boot chain, a kernel rebuild; no 8888 unit has run TECHO5 yet) |
 | USB ids | Fire OS adb `1949:*` (Amazon), firebreak's TWRP `18d1:d001` ("Cannoli-TWRP"; `lsusb` may name it "Nexus 4 (fastboot)"), TECHO5's console `1d6b:0104` ("Echo Dot 5 Linux") |
 
 ## Board
@@ -27,7 +27,7 @@ Installing: [install-cannoli.md](install-cannoli.md). Building the slot-B pieces
 | Item | Value |
 |---|---|
 | SoC / storage | MediaTek MT8519, NAND with UBI: 17 volumes, mostly in `_a`/`_b` pairs, with `userdata` and `cache` among them |
-| Kernel | Amazon's 5.4.86 (`-ab0013323246848`), 32-bit ARM, `MODVERSIONS` on and no module signing |
+| Kernel | Amazon's 5.4.86 (`-ab0013323246848` on 8349, `-ab0013759592448` on 8888), 32-bit ARM, `MODVERSIONS` on and no module signing |
 | Speaker amp | Maxim MAX98396 at i2c 3-0038 or, on some boards, a TI TAS2764 at i2c 3-003e; on eTDM2 at a fixed 96 kHz. Plays from `DL2 Playback` (card 0, device 1) |
 | Speaker tuning | Fire OS's own chain, IIR rather than the Dot 3's FIR: a volume EQ (`VolEQ_10..100.cfg`), 16 biquads for the driver (`Singleton_DEQ.cfg`, about +17 dB at 60–120 Hz and −7 dB at 3 kHz over 1 kHz), then a 4-band limiter (200/900/5000 Hz) and a −0.1 dB full-band one from `AFE.cfg`. Slot B's `boot.sh` adopts `/vendor/etc/audio-algorithms` once from `system_a` (SquashFS, mounted through `ubiblock`) into the store; echod's `lib/asp` runs it as `asp.Cannoli` |
 | Microphones | 3 mics on a TI TLV320ADC5140 (i2c 4-004c) or, on some boards, an AKM AK5704 (i2c 4-0010), over eTDM1, captured on `UL9` (card 0, device 9) without the HiFi5 DSP. ch0–2 are the mics, ch3 is unwired. Which hole is which channel is not known yet |
@@ -74,13 +74,22 @@ Neither that path nor TECHO5 writes `misc`: the hook only sets U-Boot's in-memor
 and TECHO5's init never opens it. On the first unit, booting TECHO5 by default, the whole `misc` volume
 read the same before and after a reboot, and the slot record still read A 15/7/1, B 14/7/1.
 
-## Why 8349, and what isn't reversible
+## Why 8349 and 8888, and what isn't reversible
 
-- TECHO5's pin is 8349: the installer stops on a newer build with nothing written. Which builds
-  firebreak's unlock (CVE-2026-46728 in U-Boot) works on is in firebreak's
-  [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md). Keep a unit off Wi-Fi until it is installed.
+- TECHO5's pins are 8349 and 8888, each with its stock boot FIT's sha256
+  (`FIRE_OS_BUILDS` in `tools/linux/build-cannoli-image.py`): the installer stops on any other newer build
+  with nothing written, and a unit's `boot_a` must be the stock FIT of the build it runs. Amazon's 8888
+  update carries 8349's BL2, U-Boot, TEE, SCP and MCUPM byte for byte; only `boot` and `system` differ.
+  Which builds firebreak's unlock (CVE-2026-46728 in U-Boot) works on is in firebreak's
+  [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md). Keep a unit off Wi-Fi
+  until it is installed, so it takes no update past the build it is on.
 - The Bluetooth modules and `cannoli_hwfixup.ko` are built against 8349's kernel. Every CRC they import is
-  checked against the stock `boot.img`'s (`tools/linux/cannoli-kernel.sh`).
+  checked against the stock `boot.img`'s (`tools/linux/cannoli-kernel.sh`). 8888's kernel is a rebuild
+  with the same configuration and every exported symbol's CRC the same (checked on 2026-12-17 against
+  Amazon's 8888 update), so the same modules load on it; their vermagic carries 8349's release, which a
+  `MODVERSIONS` kernel does not compare. Slot B on an 8888 unit runs 8888's own kernel, and none has
+  booted TECHO5 yet.
+- An 8888 unit is never upgraded: that would put 8349's `boot` and `system` over it.
 - An older unit, including the 2022 launch firmware, is brought up to 8349 with `firebreak cannoli-upgrade`
   and the four `brhgptlk` copies from the same OTA. **That is one-way:** the first 8349 TEE boot burns the
   anti-rollback eFuse.

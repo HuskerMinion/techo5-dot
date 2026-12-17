@@ -41,8 +41,16 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 
-# Fire OS NS6575/8349's boot.img, the FIT every cannoli slot A starts from.
-STOCK_BOOT_SHA256 = "548dd73848cfcc76cb921ec5d8c68438c95886f4fc7187da9fa5f4b7efb8b201"
+# The Fire OS builds TECHO5's slot B is built for, each with its name, Amazon's long build number
+# (ro.build.version.number), its version and the sha256 of its stock boot.img, the FIT slot A of a unit on
+# that build starts from and slot B is made from. 8888 ships 8349's BL2, U-Boot, TEE, SCP and MCUPM byte for
+# byte; its kernel is a rebuild with 8349's IKCONFIG and exported-symbol CRCs, so the same modules load on
+# both. install-cannoli.py and cannoli-boot-default.py take the table from here.
+FIRE_OS_BUILDS = {
+    8349: ("NS6575/8349", 13323246980, "6.5.7.5", "548dd73848cfcc76cb921ec5d8c68438c95886f4fc7187da9fa5f4b7efb8b201"),
+    8888: ("NS65751/8888", 13759592580, "6575.1", "6b1f8adeded3860454deb2a8d39bb4c8b2f1e8d01945985f4143816eb3976b2b"),
+}
+STOCK_BOOTS = {v[3]: build for build, v in FIRE_OS_BUILDS.items()}
 CONFIG = "cannoli-pvt-aluminum-recovery"
 
 # The unit's Wi-Fi: the modules in the order Fire OS loads them (init.connectivity.rc, then the driver)
@@ -287,7 +295,7 @@ def main():
     j = os.path.join
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--unit", required=True, help="the unit's folder, with bundle/ and m0/")
-    ap.add_argument("--boot", help="Fire OS 8349's stock boot FIT (default <unit>/bundle/boot_a.img)")
+    ap.add_argument("--boot", help="the unit's stock boot FIT, Fire OS 8349's or 8888's (default <unit>/bundle/boot_a.img)")
     ap.add_argument("--uboot", help="the U-Boot that boots slot B (default <unit>/bundle/uboot_b.img)")
     ap.add_argument("--inputs", default=os.environ.get("TECHO5_INPUTS") or j(REPO, "inputs"))
     ap.add_argument("--release", default="first", help="what /etc/techo5-release says")
@@ -307,8 +315,8 @@ def main():
     bundle, m0 = j(a.unit, "bundle"), j(a.unit, "m0")
     boot = a.boot or j(bundle, "boot_a.img")
     stock = fit_image(read(boot))
-    if hashlib.sha256(stock).hexdigest() != STOCK_BOOT_SHA256:
-        sys.exit("%s is not Fire OS 8349's boot.img" % boot)
+    if hashlib.sha256(stock).hexdigest() not in STOCK_BOOTS:
+        sys.exit("%s is not the stock boot.img of Fire OS %s" % (boot, " or ".join(v[0] for v in FIRE_OS_BUILDS.values())))
     limit = uboot_read_length(read(a.uboot or j(bundle, "uboot_b.img")))
 
     ramdisk, entries, raw_size = initramfs(a, m0)

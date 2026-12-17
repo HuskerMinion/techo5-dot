@@ -2,7 +2,8 @@
 
 `tools/install-cannoli.py` takes an Echo Dot 5th gen (2022, `cannoli`, MT8519, NAND with UBI) from
 stock or rooted Fire OS to TECHO5 Linux in one run. It has installed a handful of units so far, from the
-launch firmware, 6574.1 and 8349.
+launch firmware, 6574.1 and 8349. Units on Fire OS NS65751/8888 are accepted too, but no 8888 unit has
+run TECHO5 yet: the first installs on 8888 are new ground (see [What you need](#what-you-need)).
 Keep its backups, and please open an issue with what worked and what didn't.
 
 > **Updates (December 2026).** An Echo Dot 5th gen that keeps Fire OS (the usual install) has room for
@@ -12,7 +13,7 @@ Keep its backups, and please open an issue with what worked and what didn't.
 > [Updates with Fire OS kept](#updates-with-fire-os-kept-in-place)
 > ([#113](https://github.com/HuskerMinion/techo5-dot/issues/113)).
 
-[hardware-cannoli.md](hardware-cannoli.md) has the board, why the unit is pinned to Fire OS 8349, and which
+[hardware-cannoli.md](hardware-cannoli.md) has the board, why the unit is pinned to Fire OS 8349 and 8888, and which
 other projects and sources the install depends on. The device's exploration is in TECHO5's discussion
 [#610](https://github.com/HuskerMinion/techo5/discussions/610).
 
@@ -21,7 +22,7 @@ The Dot 5 has two boot slots and keeps both:
 - **Slot A** is Fire OS, rooted by [firebreak](https://github.com/Gamer92000/firebreak)'s cannoli route
   (`uv run firebreak unlock --device cannoli`). Every ordinary power-on starts it, so the way back is
   always there. The rooted slot A starts no OTA updater service and blocks Amazon's update hosts, so it
-  doesn't update itself past 8349 while it runs.
+  doesn't update itself past the build it is on while it runs.
 - **Slot B** is TECHO5 Linux. It starts when **Volume-Up is held at power-on** (about 10 s). Its boot image
   is the unit's own signed kernel and device tree with TECHO5's ramdisk. The ramdisk boots the root
   filesystem from a store on userdata, or stays up as a rescue environment when there is none.
@@ -52,11 +53,16 @@ the slot-B image on your computer from the backup it takes of the unit it runs o
   place to read the serial for `--serial`: the device's instance path is `USB\VID_1949&PID_0660\<serial>`
   (plug in with the action button held). `fastboot devices` works too, but on some units fastboot drops
   off after a few seconds, before `getvar` answers.
-- Fire OS **NS6575/8349** (6.5.7.5, build 8349), or an older build that firebreak upgrades to it
-  (see below). TECHO5's slot B is built for 8349: the kernel modules' CRCs and the stock boot FIT are
-  that build's. Which Fire OS builds firebreak's unlock works on is in firebreak's
-  [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md). **Keep the unit off Wi-Fi** until it is installed, so it takes no
-  update past 8349.
+- Fire OS **NS6575/8349** (6.5.7.5, build 8349) or **NS65751/8888** (6575.1, build 8888), or an older
+  build that firebreak upgrades to 8349 (see below). TECHO5's slot B is built for these two: 8888 carries
+  8349's BL2, U-Boot, TEE, SCP and MCUPM byte for byte, its kernel has 8349's configuration and exported
+  symbols, so TECHO5's kernel modules load on both, and the installer knows both stock boot FITs. Slot B
+  is made from the unit's own `boot_a`, so an 8888 unit's slot B runs 8888's kernel. **No 8888 unit has
+  run TECHO5 yet:** the first installs on one are new ground, so have the USB test pads soldered and
+  firebreak's way back to stock ready, and please tell us how it went in an issue. An 8888 unit is never
+  upgraded (that would put 8349's boot and system over it). Which Fire OS builds firebreak's unlock works
+  on is in firebreak's [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md).
+  **Keep the unit off Wi-Fi** until it is installed, so it takes no update past the build it is on.
 - A [firebreak](https://github.com/Gamer92000/firebreak) checkout next to this one (`../firebreak`, or
   `--firebreak`), with [uv](https://docs.astral.sh/uv/) and `adb`/`fastboot` installed (plus
   `contrib/73-cannoli.rules` in `/etc/udev/rules.d/` on Linux). **No bundle is needed:** firebreak
@@ -92,9 +98,9 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    | `device`, adb not root, orange ring | stock Fire OS, setup mode | unlocks it with firebreak |
    | `unauthorized` or `offline` | stock Fire OS whose secure adb has no screen to accept the key (a factory-reset unit) | unlocks it with firebreak, whose BL2 and fastboot path needs no adb, and reads the build from the rooted slot A afterwards |
    | `device`, root adb | firebreak's rooted Fire OS in slot A | goes on |
-   | `recovery` | TWRP in slot B (Volume-Up held) | checks 8349's volumes, then boots Fire OS |
+   | `recovery` | TWRP in slot B (Volume-Up held) | checks 8349's volumes (8888 has the same), then boots Fire OS |
    | `fastboot` | the RAM fastboot (action button held) | stops: the build can't be read there. The stock fastboot has no `fetch` or `getvar all`, and its `version-bootloader` is the same on 6574.1 and 8349 |
-   | nothing | no USB, or a factory unit on the 2022 launch firmware (6.5.5.5, NS6555/4302 on one unit), which can show only its preloader (`0e8d:2000`) for a moment at power-on | stops, and prints `uv run firebreak unlock --device cannoli` to run first (it needs no adb); once firebreak roots Fire OS 8349 in slot A, run the installer again. With nothing on USB at all, check the solder joints and avoid USB hubs |
+   | nothing | no USB, or a factory unit on the 2022 launch firmware (6.5.5.5, NS6555/4302 on one unit), which can show only its preloader (`0e8d:2000`) for a moment at power-on | stops, and prints `uv run firebreak unlock --device cannoli` to run first (it needs no adb); once firebreak roots Fire OS in slot A, run the installer again. With nothing on USB at all, check the solder joints and avoid USB hubs |
 
    **TWRP and adb.** In TWRP the ring keeps turning for as long as TWRP runs; that is TWRP, not a boot
    loop. TWRP is on USB as `18d1:d001` ("Cannoli-TWRP"; `lsusb` may call it "Nexus 4 (fastboot)"). If
@@ -110,7 +116,7 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    TWRP it also checks that the TEE, SCP and MCUPM volumes hash to 8349's, as firebreak does. TWRP's own
    build props say nothing about Fire OS, so there it reads them from slot A's `system_a`, mounted
    read-only through `bin/ubiblock` (`--ubiblock`, built as in [building.md](building.md)).
-   - **8349** goes on.
+   - **8349** and **8888** go on. 8888 carries 8349's TEE, SCP and MCUPM, so it never takes the upgrade.
    - **An older build that already carries 8349's TEE, SCP and MCUPM** goes on without the upgrade.
      6574.1/8149 and 6574.1/8138 do. On a stock unit adb can't read those volumes, so for an older build
      the installer runs firebreak's unlock first: it checks them itself and roots the unit directly if
@@ -123,8 +129,8 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
      before upgrading the nine volumes, flashes the four `brhgptlk` BL2 copies, and roots slot A. **This
      upgrade is one-way:** the first 8349 TEE boot burns the anti-rollback eFuse, and the 2022 firmware
      can never come back. An Amazon OTA to 8349 does the same.
-   - **A newer build**, such as NS65751/8888, stops with nothing written: TECHO5's slot B is built for
-     8349's kernel, and the upgrade would take its newer TEE back. In TWRP, a TEE that isn't 8349's with
+   - **Any other build newer than 8349** stops with nothing written: TECHO5's slot B is built for 8349's
+     and 8888's kernels only, and the upgrade would take a newer TEE back. In TWRP, a TEE that isn't 8349's with
      a `system_a` whose build can't be read stops too. firebreak's
      [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md) says which builds its unlock works on.
 3. **The unlock.** A stock (or older-build) unit is unlocked with `uv run firebreak unlock --device cannoli`
@@ -142,13 +148,14 @@ Enter) and writes nothing unless it can ask them, so the installer gives it the 
    the unit computes itself, and `ubi-sha256.txt` lists them with their volume names. A copy already
    there and the same is kept. If a volume has changed, the new copy is saved beside the old one with a
    time stamp. The TWRP that was in slot B is kept as `backups/<serial>/twrp-boot_b.img`: it's the way
-   back to recovery. If a rooted 8349 unit's `brhgptlk` copies still hold the launch BL2, the installer
+   back to recovery. If a rooted unit's `brhgptlk` copies still hold the launch BL2, the installer
    checks that `stock-8349-parts/brhgptlk_0.img` (`--ota-parts`) is there with 8349's hash, then asks
    before it writes it to them (type `BL2`, or pass `--accept-bl2`). They are written from TWRP before
    `boot_b` is (step 7), while slot B still holds TWRP; on a reinstall over TECHO5 the installer puts the
    kept TWRP back into `boot_b` first.
 5. **The build.** `tools/linux/build-cannoli-image.py` builds slot B's image from that backup: boot_a's
-   stock 8349 FIT with its ramdisk replaced, checked to be byte-for-byte the stock FIT everywhere else and
+   stock FIT with its ramdisk replaced (it must be the stock FIT of the build the unit runs, 8349's or
+   8888's), checked to be byte-for-byte the stock FIT everywhere else and
    to fit what the unit's U-Boot reads of `boot_b`. Then the Bluetooth payload.
 6. **Name, Wi-Fi and key**, the same as `install-dot.py`: the network Fire OS saved (asked about first) or
    `--wifi`, a name for Home Assistant, and a new key in `backups/<serial>/home-assistant.key`, or the
@@ -243,7 +250,7 @@ Why it works this way, and not by selecting slot B:
 So the tool leaves `misc` on slot A and changes two branch instructions in slot A's U-Boot. After the change, only Volume-Up held
 on both reads takes the stock (Fire OS) path, and everything else loads `boot_b`. A failed CPLD read and
 U-Boot's own boot request (fastboot or recovery) still go the stock way. The image is made on your
-computer from firebreak's 8349 root-a `uboot_a.img` (found in `~/.cache/firebreak/cannoli-made/uboot_a.img`,
+computer from firebreak's root-a `uboot_a.img`, the same on 8349 and 8888 (found in `~/.cache/firebreak/cannoli-made/uboot_a.img`,
 `backups/<serial>/m0/`, or passed with `--uboot-a`). It changes the two instructions and the payload's
 `hash-1` value, which the FIT signature does not cover (the same CVE-2026-46728 route firebreak uses).
 The input and every output are pinned by sha256.

@@ -1,5 +1,5 @@
 # cannoli-kernel.sh — the Echo Dot 5th gen's kernel tree, built once and checked, for the modules made for
-# its stock 5.4.86 kernel (Fire OS NS6575/8349): sourced by build-cannoli-bt-modules.sh and
+# its stock 5.4.86 kernel (Fire OS NS6575/8349, and NS65751/8888's rebuild of it): sourced by build-cannoli-bt-modules.sh and
 # build-cannoli-hwfixup.sh. Bash, inside WSL/Linux; no root.
 #
 # The kernel has MODVERSIONS: every symbol a module imports carries a CRC, and the kernel refuses one that
@@ -14,7 +14,12 @@
 # shipped kernel's (2026-11-21: Bluetooth's 265, the hwfixup's 16); 6.5.5.5's own tree differs in half.
 # The config is the shipped kernel's own (IKCONFIG, out of the stock boot.img), or CONFIG, with the
 # Bluetooth stack as modules on top: one tree serves both scripts, and modules change nothing built in.
-# LOCALVERSION -ab0013323246848 as the shipped release.
+# LOCALVERSION -ab0013323246848 as the shipped release (8349's).
+#
+# Fire OS NS65751/8888's kernel (-ab0013759592448) is a rebuild with 8349's IKCONFIG and every exported
+# symbol's CRC the same, so the modules built here load on both, and BOOTIMG and STOCK_MODULES may be
+# either build's. Their vermagic keeps 8349's release: with MODVERSIONS the kernel compares vermagic past
+# the release (5.4's same_magic), and cannoli_check_vermagic compares what it compares.
 #
 # Compiler: plain GCC, build-wpa-supplicant.sh's musl.cc armv7 cross GCC 11, or CROSS_COMPILE. The shipped
 # kernel was built with Linaro GCC 4.9.4, and genksyms hashes attributes: the attributes GCC 4.9 lacks are
@@ -27,6 +32,8 @@
 # tools/linux/kcrc.py beside this script), CROSS_COMPILE.
 
 RELEASE=-ab0013323246848
+# The stock releases the modules are checked against: 8349's and 8888's.
+STOCK_RELEASES="-ab0013323246848 -ab0013759592448"
 
 cannoli_init() {
 	LIBHERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -192,12 +199,17 @@ EOF
 
 cannoli_vermagic() { "${CROSS_COMPILE}objcopy" -O binary --only-section=.modinfo "$1" /dev/stdout | tr '\0' '\n' | sed -n 's/^vermagic=//p'; }
 
-# cannoli_check_vermagic <dir>: every .ko in <dir> has the first stock module's vermagic, byte for byte
-# (it ends in a space).
+# cannoli_check_vermagic <dir>: the first stock module is 8349's or 8888's (5.4.86 and one of
+# STOCK_RELEASES), and every .ko in <dir> has its vermagic byte for byte past the release, with RELEASE
+# for the release (it ends in a space).
 cannoli_check_vermagic() {
-	local want k
-	want=$(cannoli_vermagic "${STOCK_MODULES[0]}")
-	case "$want" in "5.4.86$RELEASE "*) ;; *) echo "${STOCK_MODULES[0]}: vermagic '$want' is not 5.4.86$RELEASE" >&2; exit 1;; esac
+	local stock want k r ok=
+	stock=$(cannoli_vermagic "${STOCK_MODULES[0]}")
+	for r in $STOCK_RELEASES; do
+		case "$stock" in "5.4.86$r "*) ok=1 ;; esac
+	done
+	[ -n "$ok" ] || { echo "${STOCK_MODULES[0]}: vermagic '$stock' is not 5.4.86 with one of $STOCK_RELEASES" >&2; exit 1; }
+	want="5.4.86$RELEASE ${stock#* }"
 	for k in "$1"/*.ko; do
 		[ "$(cannoli_vermagic "$k")" = "$want" ] || { echo "$k: vermagic '$(cannoli_vermagic "$k")' is not the stock kernel's '$want'" >&2; exit 1; }
 	done

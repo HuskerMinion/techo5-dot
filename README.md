@@ -500,11 +500,14 @@ Volume-Up is held; run over SSH from Linux (`fireos`), it makes Fire OS the defa
 slots onto Fire OS's old `system_a` and `system_b` UBI volumes ([docs/install-cannoli.md](docs/install-cannoli.md#techo5-only-no-fire-os-and-the-slots-on-its-volumes-optional)).
 
 > **In daily use on several units across board revisions.** TECHO5's slot B is built for Fire OS
-> NS6575/8349 (its kernel modules' CRCs and the stock boot FIT are 8349's). Units on 6574.1 (8149, 8138)
-> already carry 8349's protected volumes and unlock directly; older launch builds take a one-way upgrade to
-> 8349 through firebreak after asking, and newer builds (such as NS65751/8888) stop with nothing written.
+> NS6575/8349 and NS65751/8888 (8888 ships 8349's boot chain byte for byte, and its kernel the same
+> exported-symbol CRCs, so TECHO5's kernel modules load on both). No 8888 unit has run TECHO5 yet, so the
+> first installs on 8888 are new ground. Units on 6574.1 (8149, 8138) already carry 8349's protected
+> volumes and unlock directly; older launch builds take a one-way upgrade to 8349 through firebreak after
+> asking; an 8888 unit is never upgraded, and other newer builds stop with nothing written.
 > Which builds firebreak's unlock works on is in its
-> [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md). Keep the unit off Wi-Fi until it's installed.
+> [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md). Keep the unit off
+> Wi-Fi until it's installed, so it takes no update past the build it is on.
 
 ```
 python3 tools/install-cannoli.py --serial <serial> --dry-run
@@ -530,7 +533,7 @@ pads under the rubber foot, straight into a computer port rather than a hub) and
 - [docs/hardware-cupcake.md](docs/hardware-cupcake.md): the Echo Input: what it shares with the Echo
   Dot 3rd gen, what differs, and what is still to be checked on a unit.
 - [docs/hardware-cannoli.md](docs/hardware-cannoli.md): the Echo Dot 5th gen: its board, why it is
-  pinned to Fire OS 8349, and the other projects and sources it depends on.
+  pinned to Fire OS 8349 and 8888, and the other projects and sources it depends on.
 - [docs/microphones.md](docs/microphones.md): the array measurements, echo cancellation, and the
   LED whine that turned out to be Fire OS's.
 - `tools/`: the installers (`install-dot.py`, `install-cannoli.py`), the Echo Dot 5 boot-default tool

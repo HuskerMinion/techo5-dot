@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -29,7 +30,7 @@ def fit(body, pad=b'\xff' * 5000):
 
 
 class Build(unittest.TestCase):
-    """The build gate: 8349 goes on, the older builds take the upgrade, a newer one stops."""
+    """The build gate: 8349 and 8888 go on, the older builds take the upgrade, any other newer one stops."""
 
     def test_8349_from_the_display_id_or_the_number(self):
         self.assertEqual(ic.build_of({'ro.build.display.id': 'NS6575/8349'}), (8349, None))
@@ -48,9 +49,57 @@ class Build(unittest.TestCase):
         self.assertEqual(ic.gate(None, 13323246981), 'newer')
         self.assertEqual(ic.gate(None, None), 'unknown')
         self.assertEqual(ic.build_of({'ro.build.display.id': 'NS6575'}), (None, None))
-        # A build name may have five digits: NS65751/8888.
-        self.assertEqual(ic.gate(*ic.build_of({'ro.build.version.name': 'Fire OS (NS65751/8888)'})), 'newer')
+        # Between 8349 and 8888, past 8888, or an unknown long number: stop, never the upgrade.
+        for build in (8500, 8887, 8889, 9200):
+            self.assertEqual(ic.gate(build, None), 'newer', build)
+            self.assertEqual(ic.gate(*ic.build_of({'ro.build.display.id': 'NS65752/%d' % build})), 'newer', build)
+        self.assertEqual(ic.gate(None, 13759592581), 'newer')
+        self.assertEqual(ic.gate(None, 13500000000), 'newer')
         self.assertEqual(ic.build_text(8138, None), 'Fire OS 6574.1 (8138)')
+
+    def test_8888_goes_on_and_is_never_upgraded(self):
+        # A build name may have five digits: NS65751/8888. 8888 carries 8349's TEE: the upgrade would
+        # write 8349's boot and system over it, a downgrade.
+        self.assertEqual(ic.build_of({'ro.build.version.name': 'Fire OS (NS65751/8888)'}), (8888, None))
+        self.assertEqual(ic.gate(*ic.build_of({'ro.build.version.name': 'Fire OS (NS65751/8888)'})), 'ok')
+        self.assertEqual(ic.gate(*ic.build_of({'ro.build.version.number': '0013759592580'})), 'ok')
+        self.assertEqual(ic.gate(8888, 13759592580), 'ok')
+        self.assertEqual(ic.accepted(8888, None), 8888)
+        self.assertEqual(ic.accepted(None, 13759592580), 8888)
+        self.assertEqual(ic.build_text(8888, None), 'Fire OS 6575.1 (NS65751/8888)')
+        self.assertEqual(ic.TARGET_BUILD, 8349)
+        self.assertEqual(ic.TARGET_NAME, 'NS6575/8349')
+
+    def test_8349_unchanged(self):
+        self.assertEqual(ic.accepted(8349, 13323246980), 8349)
+        self.assertEqual(ic.build_text(8349, None), 'Fire OS 6.5.7.5 (NS6575/8349)')
+        self.assertEqual(ic.STOCK_BOOT_SHA256, '548dd73848cfcc76cb921ec5d8c68438c95886f4fc7187da9fa5f4b7efb8b201')
+        self.assertEqual(ic.TARGET_NUMBER, 13323246980)
+
+    def test_8149_still_upgrades(self):
+        self.assertEqual(ic.gate(*ic.build_of({'ro.build.display.id': 'NS65741/8149'})), 'upgrade')
+        self.assertIsNone(ic.accepted(8149, None))
+
+    def test_one_table_of_builds_and_boot_fits(self):
+        img = ic._load('cannoli_image', os.path.join(HERE, 'linux', 'build-cannoli-image.py'))
+        self.assertIs(ic.FIRE_OS_BUILDS, ic.image_tool.FIRE_OS_BUILDS)
+        self.assertEqual({k: v[3] for k, v in img.FIRE_OS_BUILDS.items()}, {
+            8349: '548dd73848cfcc76cb921ec5d8c68438c95886f4fc7187da9fa5f4b7efb8b201',
+            8888: '6b1f8adeded3860454deb2a8d39bb4c8b2f1e8d01945985f4143816eb3976b2b'})
+        self.assertEqual(set(img.STOCK_BOOTS.values()), {8349, 8888})
+
+    def test_the_image_builder_refuses_another_boot_fit(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        boot = os.path.join(d, 'boot_a.img')
+        with open(boot, 'wb') as f:
+            f.write(fit(b'not a stock boot' * 10))
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'linux', 'build-cannoli-image.py'), '--unit', d,
+                            '--boot', boot, '--uboot', boot, '-o', os.path.join(d, 'out.img')],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(b'is not the stock boot.img of Fire OS NS6575/8349 or NS65751/8888', r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(d, 'out.img')))
 
     def test_the_id_wins_over_the_number(self):
         self.assertEqual(ic.gate(8344, 13323246980), 'upgrade')
@@ -95,6 +144,46 @@ class Fit(unittest.TestCase):
 
     def test_not_ours(self):
         self.assertFalse(ic.is_techo5_fit(fit(b'z' * 64)))
+
+
+class BootA(unittest.TestCase):
+    """boot_a must be the stock boot FIT of the build the unit runs, not just any accepted build's."""
+
+    def pinned(self, fits):
+        # Made-up FITs stand in for the stock ones: the table's hashes are pointed at them.
+        table = {k: v[:3] + (hashlib.sha256(fits[k]).hexdigest(),) for k, v in ic.FIRE_OS_BUILDS.items()}
+        patcher = mock.patch.dict(ic.FIRE_OS_BUILDS, table)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def setUp(self):
+        self.fits = {8349: ic.fit_image(fit(b'8349' * 50)), 8888: ic.fit_image(fit(b'8888' * 50))}
+        self.pinned(self.fits)
+
+    def test_8888_fit_on_an_8888_unit(self):
+        ic.check_boot_a(self.fits[8888], *ic.build_of({'ro.build.display.id': 'NS65751/8888'}))
+        ic.check_boot_a(self.fits[8888], None, 13759592580)
+
+    def test_8888_fit_on_an_8349_unit_is_refused(self):
+        with self.assertRaises(techo5lib.Fail) as e:
+            ic.check_boot_a(self.fits[8888], 8349, None)
+        self.assertIn("not Fire OS NS6575/8349's stock boot FIT", str(e.exception))
+        self.assertIn("it is NS65751/8888's", str(e.exception))
+
+    def test_8349_fit_on_an_8888_unit_is_refused(self):
+        with self.assertRaises(techo5lib.Fail):
+            ic.check_boot_a(self.fits[8349], 8888, None)
+
+    def test_8349_fit_on_an_8349_unit(self):
+        ic.check_boot_a(self.fits[8349], 8349, 13323246980)
+
+    def test_no_fit_or_another_build(self):
+        with self.assertRaises(techo5lib.Fail):
+            ic.check_boot_a(None, 8349, None)
+        with self.assertRaises(techo5lib.Fail):
+            ic.check_boot_a(fit(b'other'), 8888, None)
+        with self.assertRaises(techo5lib.Fail):
+            ic.check_boot_a(self.fits[8349], 8149, None)
 
 
 class Verdict(unittest.TestCase):
@@ -189,6 +278,13 @@ class Firebreak(unittest.TestCase):
         with open(os.path.join(d, 'bundle.json'), 'w') as f:
             json.dump({'product': 'cannoli', 'serial': SERIAL, 'build': 'NS6575/8349', 'adb': 'keyless'}, f)
         self.assertEqual(ic.check_bundle(d, SERIAL)['serial'], SERIAL)
+        with open(os.path.join(d, 'bundle.json'), 'w') as f:
+            json.dump({'product': 'cannoli', 'serial': SERIAL, 'build': 'NS65751/8888', 'adb': 'keyless'}, f)
+        self.assertEqual(ic.check_bundle(d, SERIAL)['build'], 'NS65751/8888')
+        with open(os.path.join(d, 'bundle.json'), 'w') as f:
+            json.dump({'product': 'cannoli', 'serial': SERIAL, 'build': 'NS65741/8149', 'adb': 'keyless'}, f)
+        with self.assertRaises(techo5lib.Fail):
+            ic.check_bundle(d, SERIAL)
 
     def test_ota_parts_must_be_8349s(self):
         d = tempfile.mkdtemp()
@@ -412,12 +508,39 @@ class Simulated(unittest.TestCase):
         self.assertRegex(out, r'firebreak unlock --device cannoli\b')
 
     def test_twrp_newer_build_in_system_a_stops(self):
-        # NS65751/8888 has a TEE newer than 8349's: the upgrade would take it back.
-        code, out = self.twrp('NS65751/8888')
+        # A build newer than any accepted one may have a newer TEE: the upgrade would take it back.
+        code, out = self.twrp('NS65752/9200')
         self.assertEqual(code, 1, out)
         self.assertIn('newer than NS6575/8349', out)
+        self.assertIn('NS6575/8349 or NS65751/8888', out)
         self.assertNotIn('UPGRADE', out)
         self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
+
+    def test_twrp_8888_in_system_a_is_never_upgraded(self):
+        # 8888 carries 8349's TEE; the made-up unit's is not, so it stops, and never with the upgrade.
+        code, out = self.twrp('NS65751/8888')
+        self.assertEqual(code, 1, out)
+        self.assertIn('system_a: Fire OS 6575.1 (NS65751/8888)', out)
+        self.assertIn('protected volumes are not 8349', out)
+        self.assertNotIn('UPGRADE', out)
+        self.assertNotIn('ONE-WAY', out)
+        self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
+
+    def test_stock_8888_unit_is_unlocked_without_the_upgrade(self):
+        code, out = self.run_installer('stock', build='NS65751/8888')
+        self.assertEqual(code, 0, out)
+        self.assertIn('Fire OS 6575.1 (NS65751/8888)', out)
+        self.assertRegex(out, r'firebreak unlock --device cannoli\b')
+        self.assertNotIn('ONE-WAY', out)
+        self.assertNotIn('one-way upgrade', out)
+
+    def test_rooted_8888_unit_goes_past_the_gate(self):
+        # Its build passes; the made-up unit's tee1 is not 8349's (as an 8888 unit's is), so that stops it.
+        code, out = self.run_installer('rooted', build='NS65751/8888')
+        self.assertEqual(code, 1, out)
+        self.assertNotIn('newer than', out)
+        self.assertIn('says Fire OS 6575.1 (NS65751/8888) but its protected volumes are not 8349', out)
+        self.assertNotIn('ONE-WAY', out)
 
     def test_twrp_unreadable_system_a_stops(self):
         code, out = self.twrp(None)

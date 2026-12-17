@@ -15,10 +15,10 @@ decision turned around: boot_b unless Volume-Up is held on both reads. A failed 
 own boot request still go the stock way. Nothing else changes: misc's slot record stays on A, and the
 code that boots boot_b is the code Volume-Up runs today.
 
-The image is made here from firebreak's 8349 root-a uboot_a.img (from firebreak's cache, the unit's
+The image is made here from firebreak's root-a uboot_a.img (from firebreak's cache, the unit's
 m0/ backup, or --uboot-a): two branch instructions in the U-Boot payload and the payload's hash in the
 FIT, which the signature does not cover (firebreak's CVE-2026-46728 route). Input and output are pinned
-by sha256, so only firebreak's 8349 root-a goes in.
+by sha256, so only firebreak's root-a goes in.
 
   probe   loads a test U-Boot into RAM through BL2 (firebreak's listener; the USB pads soldered) that
           only reports the decision: fastboot's product reads cannoli-keys-<read1>-<read2>-<U|N>, U for
@@ -51,8 +51,23 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import (CONSOLE_TECHO5, Adb, confirm, default_dir, fail, interactive, list_consoles, note,  # noqa: E402
                        run_main, step, tool, wait_for)
 
-# firebreak's root-a uboot_a, as cannoli-os-builder builds it for 8349 (bundle.json's uboot_a; the same
-# for every unit), and the U-Boot payload inside it.
+
+def _image_tool():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'linux', 'build-cannoli-image.py')
+    spec = importlib.util.spec_from_file_location('cannoli_image', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# The Fire OS builds TECHO5 takes (8349, 8888), from build-cannoli-image.py: a bundle names one of them.
+FIRE_OS_BUILDS = _image_tool().FIRE_OS_BUILDS
+
+# firebreak's root-a uboot_a, as cannoli-os-builder builds it (bundle.json's uboot_a; the same for every
+# unit), and the U-Boot payload inside it. firebreak makes it from the stock U-Boot with a fixed patch
+# (its assets/cannoli/root-a.json pins the stock payload and the patched one) and no new signature, and
+# every build from 8149 on, 8349 and 8888 among them, ships the same stock U-Boot (sha256 1cb2c2ee...):
+# so root-a is the same image on an 8349 and an 8888 unit.
 ROOT_A_SHA256 = '05881ce6e338b1726c62c5665a4dfcb35a6c63bd513883acb190bc28cb0a2631'
 IMAGE_SIZE = 1032192
 PAYLOAD_AT = 0xCC
@@ -129,7 +144,7 @@ def make(root, patch, pinned=True):
     if len(data) != IMAGE_SIZE:
         fail('uboot_a is %d bytes, not %d' % (len(data), IMAGE_SIZE))
     if pinned and sha256(data) != ROOT_A_SHA256:
-        fail("uboot_a is not firebreak's 8349 root-a (sha256 %s); this only changes that one" % sha256(data))
+        fail("uboot_a is not firebreak's root-a (sha256 %s); this only changes that one" % sha256(data))
     payload = bytes(data[PAYLOAD_AT:PAYLOAD_AT + PAYLOAD_LEN])
     if data[HASH_AT:HASH_AT + 32] != hashlib.sha256(payload).digest():
         fail("uboot_a's payload does not match its hash-1 value at 0x%x" % HASH_AT)
@@ -154,7 +169,7 @@ def firebreak_cache():
 
 
 def find_root_a(a, unit):
-    """Path to firebreak's 8349 root-a uboot_a.img: --uboot-a, an explicit or existing bundle/,
+    """Path to firebreak's root-a uboot_a.img: --uboot-a, an explicit or existing bundle/,
     firebreak's own cannoli-made/ cache, or a matching uboot_a backup in backups/<serial>/m0/."""
     if a.uboot_a:
         if not os.path.exists(a.uboot_a):
@@ -177,7 +192,7 @@ def find_root_a(a, unit):
                     with open(p, 'rb') as f:
                         if sha256(f.read()) == ROOT_A_SHA256:
                             return p
-    fail("no firebreak 8349 root-a uboot_a.img found (looked in %s and %s). Run `uv run firebreak unlock "
+    fail("no firebreak root-a uboot_a.img found (looked in %s and %s). Run `uv run firebreak unlock "
          "--device cannoli` or `install-cannoli.py` on this computer first, or pass --uboot-a <path>."
          % (os.path.join(firebreak_cache(), 'cannoli-made', 'uboot_a.img'), m0))
 
@@ -207,11 +222,12 @@ def check_bundle(bundle, serial):
         fail('no firebreak bundle at %s (--bundle, or --unit with a bundle/ in it)' % bundle)
     with open(path) as f:
         m = json.load(f)
-    if m.get('product') != 'cannoli' or m.get('serial') != serial or m.get('build') != 'NS6575/8349':
-        fail('%s is for %s %s on %s, not this cannoli %s on NS6575/8349'
-             % (path, m.get('product'), m.get('serial'), m.get('build'), serial))
+    names = [v[0] for _, v in sorted(FIRE_OS_BUILDS.items())]
+    if m.get('product') != 'cannoli' or m.get('serial') != serial or m.get('build') not in names:
+        fail('%s is for %s %s on %s, not this cannoli %s on %s'
+             % (path, m.get('product'), m.get('serial'), m.get('build'), serial, ' or '.join(names)))
     if m.get('images', {}).get('uboot_a', {}).get('sha256') != ROOT_A_SHA256:
-        fail("%s's uboot_a is not firebreak's 8349 root-a" % path)
+        fail("%s's uboot_a is not firebreak's root-a" % path)
 
 
 def decision(product):
@@ -522,7 +538,7 @@ def main():
     p.add_argument('action', choices=('probe', 'probe-only', 'techo5', 'techo5-only', 'fireos'))
     p.add_argument('--serial', required=True)
     p.add_argument('--unit', help='the unit\'s folder (default ../cannoli-<serial>)')
-    p.add_argument('--uboot-a', help="firebreak's 8349 root-a uboot_a.img (default: firebreak's cache or backups/<serial>/m0/)")
+    p.add_argument('--uboot-a', help="firebreak's root-a uboot_a.img (default: firebreak's cache or backups/<serial>/m0/)")
     p.add_argument('--bundle', help='legacy cannoli-os-builder bundle folder, if used')
     p.add_argument('--backups', default=default_dir('TECHO5_BACKUPS', 'backups'))
     p.add_argument('--firebreak', default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

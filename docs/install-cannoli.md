@@ -41,6 +41,12 @@ the slot-B image on your computer from the backup it takes of the unit it runs o
   `0e8d:2000` port is usable for only about 150-220 ms at power-on; some hubs never enumerate it, and
   behind others firebreak's handshake stops halfway with `ClearCommError failed (PermissionError(13, ...))`).
   The Dot's own 15 V adapter powers it.
+  **Without soldering:** two 3D-printable guides on MakerWorld hold wires against the same pads, one with
+  [spring-loaded pogo pins](https://makerworld.com/en/models/3726713-echo-dot-5th-gen-usb-pogo) and one for
+  [standard male Dupont pins](https://makerworld.com/en/models/3746063-echo-dot-5-usb-c2n6l4-pad-guide-for-dupont-pins)
+  on an ordinary USB data cable (found by mactron254, HuskerMinion/techo5 discussion #610; we haven't
+  printed them ourselves). Leave the 5 V wire off with these too, and keep the pins still while the
+  installer runs: a pad that loses contact mid-write is a write that stops partway.
 - On Windows, the unit's fastboot (`1949:0660`) shows in Device Manager with error Code 28 for each new
   unit: assign Google's "Android ADB Interface" driver to it by hand. Device Manager is also the surest
   place to read the serial for `--serial`: the device's instance path is `USB\VID_1949&PID_0660\<serial>`

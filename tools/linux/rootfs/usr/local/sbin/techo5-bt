@@ -117,14 +117,8 @@ if [ -n "$TECHO5_BT_LEGACY_ADV" ]; then
 fi
 
 if [ -n "$TECHO5_BT_NATIVE" ]; then
-	# The kernel's hci0: give it the unit's address before anything powers it (btmtksdio can set it;
-	# btmgmt public-addr takes it while the adapter is off), then the same settings as again() gives a
-	# bridged one.
-	if [ -n "$bdaddr" ]; then
-		timeout 5 btmgmt power off > /dev/null 2>&1
-		timeout 5 btmgmt public-addr "$(echo "$bdaddr" | sed 's/../&:/g; s/:$//')" > /dev/null 2>&1 ||
-			say "could not set the unit's address on hci0"
-	fi
+	# The kernel's hci0 (btmtksdio): its address is set once bluetoothd is up (native_addr, below).
+	:
 else
 # The bridge, restarted if it exits (a chip reset ends it).
 ( while true; do
@@ -175,6 +169,21 @@ fi
 EXPERIMENTAL=
 [ -n "$TECHO5_BT_CONNECT" ] && EXPERIMENTAL=-E
 "$BLUETOOTHD" -n $EXPERIMENTAL --noplugin=input,hog,network,sap >> $LOG/bluetoothd.log 2>&1 &
+[ -n "$TECHO5_BT_NATIVE" ] && say "bluetoothd started"
+
+# native_addr: the unit's own address on the kernel's hci0, with the adapter off (btmtksdio sets it, and the core
+# puts it back after every power-on's setup). Set after bluetoothd has started: set before, it was gone again by
+# the time bluetoothd had taken the adapter (seen on the Pop 12-17); by hand at this point it holds.
+if [ -n "$TECHO5_BT_NATIVE" ] && [ -n "$bdaddr" ]; then
+	n=0
+	while [ $n -lt 10 ] && ! dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames 2>/dev/null | grep -q '"org.bluez"'; do
+		sleep 1
+		n=$((n + 1))
+	done
+	timeout 10 btmgmt power off > /dev/null 2>&1
+	timeout 10 btmgmt public-addr "$(echo "$bdaddr" | sed 's/../&:/g; s/:$//')" 2>/dev/null | grep -q complete ||
+		say "could not set the unit's address on hci0"
+fi
 
 # Seen on the Show: after the first power-on the controller answers commands but reports nothing it
 # hears until it has been powered off and on once.
@@ -192,6 +201,7 @@ timeout 5 btmgmt power on > /dev/null 2>&1
 # rather than a miscellaneous device. btmgmt takes the minor as the class byte, shifted left two
 # bits: 5 is 20.
 timeout 5 btmgmt class 4 20 > /dev/null 2>&1
+[ -n "$TECHO5_BT_NATIVE" ] && say "hci0 powered (power-on tries: $n)"
 
 # bluez-alsa registers its A2DP endpoints with bluetoothd, so it comes after it, and it is kept
 # running: started too early in the first boots it left without a word.

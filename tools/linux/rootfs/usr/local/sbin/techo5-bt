@@ -117,8 +117,43 @@ if [ -n "$TECHO5_BT_LEGACY_ADV" ]; then
 fi
 
 if [ -n "$TECHO5_BT_NATIVE" ]; then
-	# The kernel's hci0 (btmtksdio): its address is set once bluetoothd is up (native_addr, below).
-	:
+	# The kernel's own hci0 (btmtksdio, the Echo Pop): TECHO5's t5_bt_native (techo5-lib.sh, the Show 8 2nd
+	# gen's MT7663 on 6.18), before bluetoothd starts, since the kernel takes a new address only while the
+	# controller is off and bluetoothd keeps the address it read first. The driver's first setup can still be
+	# running when hci0 appears, and mgmt opened during it left hci0 out of mgmt's index list for good: so
+	# nothing talks mgmt for 3 s, and if mgmt still does not list hci0 the SDIO function is bound again once.
+	sleep 3
+	bt_listed() { n=0; while [ $n -lt 10 ]; do timeout 3 btmgmt info 2>/dev/null | grep -q '^hci0:' && return 0; sleep 1; n=$((n + 1)); done; return 1; }
+	if ! bt_listed; then
+		f=$(basename "$(readlink -f /sys/class/bluetooth/hci0/device 2>/dev/null)")
+		d=$(readlink -f "/sys/bus/sdio/devices/$f/driver" 2>/dev/null)
+		if [ -n "$f" ] && [ -d "$d" ]; then
+			say "hci0 not listed by mgmt; binding $f again"
+			echo "$f" > "$d/unbind"; sleep 2; echo "$f" > "$d/bind"
+			n=0; while [ $n -lt 20 ] && [ ! -d /sys/class/bluetooth/hci0 ]; do sleep 1; n=$((n + 1)); done
+			sleep 3
+			bt_listed || say "hci0 still not listed by mgmt"
+		fi
+	fi
+	# The kernel powers hci0 up once to set it up and off again two seconds later; until then the index is
+	# busy or powered and the address is refused. Tried for up to 15 s; the address is programmed at the
+	# next power-on, so each try ends with one.
+	case $bdaddr in
+	$x$x$x$x$x$x)
+		a=$(echo "$bdaddr" | sed 's/../&:/g; s/:$//' | tr a-f A-F)
+		n=0
+		while [ $n -lt 15 ]; do
+			cur=$(timeout 3 btmgmt -i hci0 info 2>/dev/null | awk '$1 == "addr" { print $2; exit }')
+			[ "$cur" = "$a" ] && break
+			timeout 3 btmgmt -i hci0 power off > /dev/null 2>&1
+			timeout 5 btmgmt -i hci0 public-addr "$a" > /dev/null 2>&1
+			timeout 5 btmgmt -i hci0 power on > /dev/null 2>&1
+			sleep 1
+			n=$((n + 1))
+		done
+		[ "$cur" = "$a" ] && say "hci0 has the unit's address" || say "hci0 did not take the unit's address; keeping the controller's own"
+		;;
+	esac
 else
 # The bridge, restarted if it exits (a chip reset ends it).
 ( while true; do
@@ -170,20 +205,6 @@ EXPERIMENTAL=
 [ -n "$TECHO5_BT_CONNECT" ] && EXPERIMENTAL=-E
 "$BLUETOOTHD" -n $EXPERIMENTAL --noplugin=input,hog,network,sap >> $LOG/bluetoothd.log 2>&1 &
 [ -n "$TECHO5_BT_NATIVE" ] && say "bluetoothd started"
-
-# native_addr: the unit's own address on the kernel's hci0, with the adapter off (btmtksdio sets it, and the core
-# puts it back after every power-on's setup). Set after bluetoothd has started: set before, it was gone again by
-# the time bluetoothd had taken the adapter (seen on the Pop 12-17); by hand at this point it holds.
-if [ -n "$TECHO5_BT_NATIVE" ] && [ -n "$bdaddr" ]; then
-	n=0
-	while [ $n -lt 10 ] && ! dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames 2>/dev/null | grep -q '"org.bluez"'; do
-		sleep 1
-		n=$((n + 1))
-	done
-	timeout 10 btmgmt power off > /dev/null 2>&1
-	timeout 10 btmgmt public-addr "$(echo "$bdaddr" | sed 's/../&:/g; s/:$//')" 2>/dev/null | grep -q complete ||
-		say "could not set the unit's address on hci0"
-fi
 
 # Seen on the Show: after the first power-on the controller answers commands but reports nothing it
 # hears until it has been powered off and on once.

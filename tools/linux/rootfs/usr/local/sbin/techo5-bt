@@ -208,8 +208,31 @@ fi
 # the Echo Dot 5th gen); on the others the proxy makes no connections.
 EXPERIMENTAL=
 [ -n "$TECHO5_BT_CONNECT" ] && EXPERIMENTAL=-E
-"$BLUETOOTHD" -n $EXPERIMENTAL --noplugin=input,hog,network,sap >> $LOG/bluetoothd.log 2>&1 &
-[ -n "$TECHO5_BT_NATIVE" ] && say "bluetoothd started"
+# The Pop's MT7663 (as TECHO5's BT_SC=off on the Show 8 2nd gen, the same chip): no Secure Connections, so
+# a phone pairs with a P-192 key. This MediaTek controller makes a P-256 key but encrypts with E0, and the
+# kernel then drops the phone ("Missing AES-CCM usage"). The kernel starts with them off; bluetoothd turns
+# them on as it takes the adapter unless its config says off, so here it does. Turned off again later while
+# hci0 is powered, the kernel would only clear its flag and tell the controller nothing
+# (hci_write_sc_support_sync), so hci0 is off when bluetoothd starts and the check below works with it off.
+CONF=
+if [ -n "$TECHO5_BT_NATIVE" ]; then
+	sed 's/^#SecureConnections = on$/SecureConnections = off/' /etc/bluetooth/main.conf > /run/techo5-bt-main.conf
+	if grep -q '^SecureConnections = off$' /run/techo5-bt-main.conf; then
+		CONF="-f /run/techo5-bt-main.conf"
+	else
+		say "main.conf has no SecureConnections line to set; turned off after start instead"
+	fi
+	bm 5 power off > /dev/null 2>&1
+fi
+"$BLUETOOTHD" -n $CONF $EXPERIMENTAL --noplugin=input,hog,network,sap >> $LOG/bluetoothd.log 2>&1 &
+if [ -n "$TECHO5_BT_NATIVE" ]; then
+	n=0
+	while [ $n -lt 15 ] && ! dbus-send --system --print-reply --dest=org.bluez /org/bluez/hci0 org.freedesktop.DBus.Properties.Get string:org.bluez.Adapter1 string:Powered > /dev/null 2>&1; do
+		sleep 1
+		n=$((n + 1))
+	done
+	say "bluetoothd started (hci0 registered after ${n} s)"
+fi
 
 # Seen on the Show: after the first power-on the controller answers commands but reports nothing it
 # hears until it has been powered off and on once.
@@ -223,6 +246,20 @@ done
 bm 5 power off > /dev/null 2>&1
 sleep 1
 bm 5 power on > /dev/null 2>&1
+# Secure connections checked (bluetoothd set them off above, with hci0 off), and turned off once more,
+# with hci0 off, if they are on.
+if [ -n "$TECHO5_BT_NATIVE" ]; then
+	sleep 2
+	if bm 3 info 2>/dev/null | grep -q "current settings:.*secure-conn"; then
+		bm 5 power off > /dev/null 2>&1
+		bm 5 sc off > /dev/null 2>&1
+		sleep 1
+		bm 5 power on > /dev/null 2>&1
+		sleep 1
+	fi
+	bm 3 info 2>/dev/null | grep -q "current settings:.*secure-conn" && say "secure connections still on" ||
+		say "secure connections off"
+fi
 # A loudspeaker (major 4, audio/video; minor 5, loudspeaker) to a phone looking for one to play to,
 # rather than a miscellaneous device. btmgmt takes the minor as the class byte, shifted left two
 # bits: 5 is 20.
@@ -257,4 +294,4 @@ while [ $n -lt 15 ] && ! dbus-send --system --print-reply --dest=org.freedesktop
 	sleep 1
 	n=$((n + 1))
 done
-say "hci0 $(cat /sys/class/bluetooth/hci0/address 2>/dev/null) up; bluetoothd and bluealsa started"
+say "hci0 $(bm 3 -i hci0 info 2>/dev/null | awk '$1 == "addr" { print $2; exit }') up; bluetoothd and bluealsa started"

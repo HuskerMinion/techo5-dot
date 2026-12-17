@@ -24,6 +24,12 @@ The Echo Input (cupcake) is the Dot 3's board and runs this same root filesystem
 adopts the unit's speaker tuning from system_a); no wmtup. Its Wi-Fi and Bluetooth driver and
 firmware are the unit's own and stay out: the slot-B ramdisk, built from the unit's backup, adopts them
 into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's when built, else Alpine's.
+--board churro builds the Echo Pop's (MT8519, arm64) for TECHO5's own Linux 6.18 kernel: an aarch64 Alpine
+base and packages (fetch-churro-inputs.py, in inputs-churro/), echod built for arm64 with -tags
+dot,cannoli,churro, its boot scripts (rootfs-churro, over the Dot 2's) and the MT7663 Wi-Fi/Bluetooth firmware
+in /lib/firmware. Every driver is in the kernel, so no modules, no btbridge (hci0 is native), no wmtup, no
+ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's. Receivers built for armv7
+(librespot, shairport-sync, nqptp) are left out unless given for arm64.
 Windows, Linux and macOS alike; needs Python 3.
 """
 import argparse
@@ -147,7 +153,9 @@ PACKAGE_DIRS = (('rescue', 'apks-dot'), ('bt', 'apks-bt-dot'), ('rootfs', 'apks-
 HOTSPOT_DIRS = (('hotspot', 'apks-hotspot-dot'),)
 # The Echo Dot 4th gen's (packages-brownie.txt): ubiupdatevol for its boot volumes and misc.
 BOARD_PACKAGE_DIRS = {'dot': HOTSPOT_DIRS, 'donut': HOTSPOT_DIRS + (('donut', 'apks-donut-dot'),),
-                      'brownie': (('brownie', 'apks-brownie-dot'),)}
+                      'brownie': (('brownie', 'apks-brownie-dot'),),
+                      # The Echo Pop: mtd-utils' UBI tools, as the Dot 4's.
+                      'churro': (('brownie', 'apks-brownie-dot'),)}
 
 
 def package_dirs(board):
@@ -183,7 +191,7 @@ def main():
     j = os.path.join
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--daemon', required=True, help='echod built with -tags dot (-tags dot,donut for the Dot 3)')
-    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie'), default='dot',
+    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie', 'churro'), default='dot',
                     help='dot: the Echo Dot 2nd gen (biscuit, radar); donut: the Echo Dot 3rd gen and the Echo Input; '
                          'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen')
     ap.add_argument('--wpa-supplicant', default=j(REPO, 'build', 'wpa_supplicant', 'wpa_supplicant'),
@@ -215,6 +223,8 @@ def main():
     ap.add_argument('--inputs', default=os.environ.get('TECHO5_INPUTS') or j(REPO, 'inputs'))
     ap.add_argument('--out', default=j(REPO, 'bin', 'techo5-dot-rootfs.tar.gz'))
     a = ap.parse_args()
+    if a.board == 'churro':
+        return main_churro(a)
 
     donut = a.board == 'donut'
     # The Echo Dot 4th gen (brownie) is built as the Echo Dot 5th gen is, with its own overlay
@@ -337,6 +347,66 @@ def main():
     if rc != 0:
         sys.exit('building the root filesystem failed')
     print('rootfs for release %s -> %s' % (a.release, a.out))
+
+
+def main_churro(a):
+    """The Echo Pop's image (--board churro): arm64, every driver in the kernel. Only what was given for arm64
+    goes in: the armv7 defaults in bin/ and build/ are never taken."""
+    j = os.path.join
+    inputs = a.inputs if a.inputs != j(REPO, 'inputs') or os.environ.get('TECHO5_INPUTS') else j(REPO, 'inputs-churro')
+    busybox = j(inputs, 'busybox.static')
+    for f in (a.daemon, busybox):
+        if not os.path.exists(f):
+            sys.exit('missing %s (tools/linux/fetch-churro-inputs.py fetches the inputs)' % f)
+    with open(a.daemon, 'rb') as f:
+        head = f.read(20)
+    # An ELF for AArch64 (e_machine 183 at offset 18): an armv7 echod would not start on the Pop.
+    if head[:4] != b'\x7fELF' or head[18:20] != (183).to_bytes(2, 'little'):
+        sys.exit('%s is not an arm64 program: build echod with GOARCH=arm64 -tags dot,cannoli,churro' % a.daemon)
+    alpine = sorted(glob.glob(j(inputs, 'alpine-minirootfs-*-aarch64.tar.gz')))
+    if len(alpine) != 1:
+        sys.exit('want exactly one Alpine aarch64 minirootfs in %s (fetch-churro-inputs.py)' % inputs)
+    for lst, d in package_dirs('churro'):
+        problem = apkdir_problem(j(HERE, 'packages-%s.txt' % lst), j(inputs, d))
+        if problem:
+            sys.exit(problem)
+    firmware = [p for p in sorted(glob.glob(j(inputs, 'firmware', '**', '*'), recursive=True)) if os.path.isfile(p)]
+    if not any(p.endswith('mt7663pr2h.bin') for p in firmware) or not any(p.endswith('LICENCE.mediatek') for p in firmware):
+        sys.exit('no MT7663 firmware in %s/firmware (fetch-churro-inputs.py)' % inputs)
+    models = [m for m in sorted(glob.glob(j(inputs, 'models', '*.tflite')) + glob.glob(j(inputs, 'models', '*.json')))
+              if os.path.basename(m) not in ('terminator.tflite', 'terminator.json')]
+    if not any(m.endswith('.tflite') for m in models):
+        sys.exit('no wake word models in %s' % j(inputs, 'models'))
+    try:
+        commit = subprocess.run(['git', '-C', REPO, 'rev-parse', '--short', 'HEAD'], stdout=subprocess.PIPE).stdout.decode().strip()
+    except OSError:
+        commit = 'unknown'
+    tmp = tempfile.mkdtemp()
+    try:
+        overlay = j(tmp, 'overlay')
+        shutil.copytree(j(HERE, 'rootfs'), overlay, symlinks=True)
+        shutil.copytree(j(HERE, 'rootfs-churro'), overlay, symlinks=True, dirs_exist_ok=True)
+        # The Dot 2's way back is TWRP; the Pop's is its own kernel's rescue (boot_b's t5-flash).
+        os.remove(j(overlay, 'usr', 'local', 'sbin', 'to-twrp'))
+        cmd = [sys.executable, j(HERE, 'mkrootfs.py'), '--rootfs', alpine[0]]
+        for _, d in package_dirs('churro'):
+            cmd += ['--apkdir', j(inputs, d)]
+        cmd += ['--add', busybox + '=/bin/busybox.static', '--add', a.daemon + '=/usr/local/bin/echod',
+                '--overlay', overlay,
+                '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
+                '--release', 'techo5-churro %s (%s)' % (a.release, commit), '-o', a.out]
+        for p in firmware:
+            rel = os.path.relpath(p, j(inputs, 'firmware')).replace(os.sep, '/')
+            cmd += ['--data', '%s=/lib/firmware/%s' % (p, rel)]
+        for m in models:
+            cmd += ['--data', '%s=/usr/share/techo5/models/%s' % (m, os.path.basename(m))]
+        cmd += notice_data()
+        rc = subprocess.run(cmd).returncode
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if rc != 0:
+        sys.exit('building the root filesystem failed')
+    print('rootfs (churro, arm64) for release %s -> %s' % (a.release, a.out))
 
 
 if __name__ == '__main__':

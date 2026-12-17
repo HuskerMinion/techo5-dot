@@ -19,8 +19,14 @@ say() { echo "techo5-bt: $*" > /dev/kmsg; }
 # with, however it ends.
 trap 'touch /run/techo5/bt-settled' EXIT
 
-[ -e /dev/vhci ] || { say "no /dev/vhci (kernel without Bluetooth); skipping"; exit 0; }
-[ -x /usr/local/bin/btbridge ] || { say "no btbridge in this slot"; exit 0; }
+# TECHO5_BT_NATIVE (the Echo Pop on TECHO5's 6.18 kernel): the controller is the kernel's own hci0
+# (btmtksdio), so there is no /dev/stpbt, no btbridge and no /dev/vhci.
+if [ -n "$TECHO5_BT_NATIVE" ]; then
+	[ -d /sys/class/bluetooth/hci0 ] || { say "no hci0; skipping"; exit 0; }
+else
+	[ -e /dev/vhci ] || { say "no /dev/vhci (kernel without Bluetooth); skipping"; exit 0; }
+	[ -x /usr/local/bin/btbridge ] || { say "no btbridge in this slot"; exit 0; }
+fi
 BLUETOOTHD=$(command -v bluetoothd || echo /usr/lib/bluetooth/bluetoothd)
 [ -x "$BLUETOOTHD" ] || { say "no bluetoothd in this slot"; exit 0; }
 
@@ -38,6 +44,8 @@ if [ ! -s $STATE/bdaddr ]; then
 	# No bluedroid (the Echo Dot 5th gen's Fire OS has btmanagerd): the factory address from idme.
 	if [ -z "$a" ]; then
 		a=$(tr -d '\000 \n' < /proc/idme/bt_mac_addr 2>/dev/null | grep -E '^[0-9a-fA-F]{12}$')
+		# A mainline kernel has no /proc/idme: the same value from the device tree (the Echo Pop).
+		[ -n "$a" ] || a=$(tr -d '\000 \n' < /proc/device-tree/idme/bt_mac_addr/value 2>/dev/null | grep -E '^[0-9a-fA-F]{12}$')
 		[ "$a" = 000000000000 ] && a=
 	fi
 	if [ -z "$a" ]; then
@@ -108,6 +116,16 @@ if [ -n "$TECHO5_BT_LEGACY_ADV" ]; then
 	fi
 fi
 
+if [ -n "$TECHO5_BT_NATIVE" ]; then
+	# The kernel's hci0: give it the unit's address before anything powers it (btmtksdio can set it;
+	# btmgmt public-addr takes it while the adapter is off), then the same settings as again() gives a
+	# bridged one.
+	if [ -n "$bdaddr" ]; then
+		timeout 5 btmgmt power off > /dev/null 2>&1
+		timeout 5 btmgmt public-addr "$(echo "$bdaddr" | sed 's/../&:/g; s/:$//')" > /dev/null 2>&1 ||
+			say "could not set the unit's address on hci0"
+	fi
+else
 # The bridge, restarted if it exits (a chip reset ends it).
 ( while true; do
 	# -max-feature-page 1: this controller claims a second extended features page and refuses to read
@@ -122,6 +140,7 @@ done ) &
 n=0
 while [ $n -lt 15 ] && [ ! -d /sys/class/bluetooth/hci0 ]; do sleep 1; n=$((n + 1)); done
 [ -d /sys/class/bluetooth/hci0 ] || { say "bridge up but no hci0"; exit 1; }
+fi
 
 # dbus's system bus: the package's install script would have made its user.
 grep -q '^messagebus:' /etc/group || echo 'messagebus:x:101:messagebus' >> /etc/group

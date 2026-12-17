@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="images/biscuit.png" alt="BISCUIT" width="110">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="110">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="110">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="110">&nbsp;&nbsp;<img src="images/brownie.png" alt="BROWNIE" width="110">&nbsp;&nbsp;<img src="images/cannoli.png" alt="CANNOLI" width="110">
+  <img src="images/biscuit.png" alt="BISCUIT" width="110">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="110">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="110">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="110">&nbsp;&nbsp;<img src="images/brownie.png" alt="BROWNIE" width="110">&nbsp;&nbsp;<img src="images/cannoli.png" alt="CANNOLI" width="110">&nbsp;&nbsp;<img src="images/churro.png" alt="CHURRO" width="110">
 </p>
 
 <h1 align="center">TECHO5 Dot</h1>
@@ -524,6 +524,15 @@ installed, Home Assistant updates go into the spare root filesystem slot like an
 [docs/install-cannoli.md](docs/install-cannoli.md) has what you need first (USB connected to the 3×3 test
 pads under the rubber foot, straight into a computer port rather than a hub) and every step.
 
+### Echo Pop (coming soon)
+
+<img src="images/churro.png" alt="CHURRO" width="90" align="right">
+
+The Echo Pop (2022, `churro`) is close to the Echo Dot 5th gen inside, and it's next. Our own Linux 6.18
+kernel already runs on a test unit from its flash. It isn't installable yet: there's no installer or
+release for it, so there's nothing to download or try for now. Its progress shows up here and in
+TECHO5's discussion [#893](https://github.com/HuskerMinion/techo5/discussions/893).
+
 ## Where things are
 
 - [docs/porting-plan.md](docs/porting-plan.md): how it was built, milestone by milestone, and what
@@ -573,7 +582,9 @@ See [NOTICE](NOTICE) for the full list.
   too). CANNOLI is Sicilian cannoli with pistachio,
   candied orange and chocolate chips, photo by mat's eye,
   [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Cannoli_siciliani_(7472226896).jpg),
-  [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/).
+  [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/). CHURRO is churros de lazo, looped churros, photo by
+  Juan Emilio Prades Bel, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Churros_de_lazo.jpg),
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - [EchoLocal](https://github.com/ygelfand/echolocal) (MIT, Yuri Gelfand): the Echo Dot 2 daemon this
   project is built on (see above).
 - [EchoMuse / emOS](https://github.com/wilbowes/EchoMuse) (MIT, Wil Bowes): the first Linux

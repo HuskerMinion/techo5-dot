@@ -14,6 +14,11 @@ export PATH
 LOG=/data/techo5-linux
 STATE=/data/techo5-linux/bluetooth
 say() { echo "techo5-bt: $*" > /dev/kmsg; }
+# bm <seconds> <command...>: btmgmt under a timeout with a stdin that stays open while it runs (TECHO5's
+# t5_btmgmt, techo5-lib.sh). btmgmt quits as soon as its stdin ends, before the controller answers: started
+# from boot.sh in the background its stdin is /dev/null, and "info", "class" and the rest did nothing and
+# printed nothing (the Dots' ~90 s Bluetooth start; the Pop's 177 s). The sleep holds the pipe open.
+bm() { _bm_t=$1; shift; { sleep "$_bm_t" & } | timeout "$_bm_t" btmgmt "$@"; }
 
 # The daemon takes its Bluetooth services once, at start, so techo5-run waits for this to be done
 # with, however it ends.
@@ -92,15 +97,15 @@ again() {
 	n=0
 	while [ $n -lt 12 ]; do
 		[ "$(cat /run/techo5-bt-again 2>/dev/null)" = "$g" ] || return 0
-		timeout 5 btmgmt class 4 20 2>/dev/null | grep -q succeeded && break
+		bm 5 class 4 20 2>/dev/null | grep -q succeeded && break
 		sleep 5
 		n=$((n + 1))
 	done
-	timeout 5 btmgmt discov off > /dev/null 2>&1
+	bm 5 discov off > /dev/null 2>&1
 	sleep 5
 	[ "$(cat /run/techo5-bt-again 2>/dev/null)" = "$g" ] || return 0
-	timeout 5 btmgmt class 4 20 > /dev/null 2>&1
-	timeout 5 btmgmt discov off > /dev/null 2>&1
+	bm 5 class 4 20 > /dev/null 2>&1
+	bm 5 discov off > /dev/null 2>&1
 }
 
 # -legacy-advertising: on the Echo Dot 5th gen's 5.4 kernel an extended advertisement stops after 2 s
@@ -123,7 +128,7 @@ if [ -n "$TECHO5_BT_NATIVE" ]; then
 	# running when hci0 appears, and mgmt opened during it left hci0 out of mgmt's index list for good: so
 	# nothing talks mgmt for 3 s, and if mgmt still does not list hci0 the SDIO function is bound again once.
 	sleep 3
-	bt_listed() { n=0; while [ $n -lt 10 ]; do timeout 3 btmgmt info 2>/dev/null | grep -q '^hci0:' && return 0; sleep 1; n=$((n + 1)); done; return 1; }
+	bt_listed() { n=0; while [ $n -lt 10 ]; do bm 3 info 2>/dev/null | grep -q '^hci0:' && return 0; sleep 1; n=$((n + 1)); done; return 1; }
 	if ! bt_listed; then
 		f=$(basename "$(readlink -f /sys/class/bluetooth/hci0/device 2>/dev/null)")
 		d=$(readlink -f "/sys/bus/sdio/devices/$f/driver" 2>/dev/null)
@@ -143,11 +148,11 @@ if [ -n "$TECHO5_BT_NATIVE" ]; then
 		a=$(echo "$bdaddr" | sed 's/../&:/g; s/:$//' | tr a-f A-F)
 		n=0
 		while [ $n -lt 15 ]; do
-			cur=$(timeout 3 btmgmt -i hci0 info 2>/dev/null | awk '$1 == "addr" { print $2; exit }')
+			cur=$(bm 3 -i hci0 info 2>/dev/null | awk '$1 == "addr" { print $2; exit }')
 			[ "$cur" = "$a" ] && break
-			timeout 3 btmgmt -i hci0 power off > /dev/null 2>&1
-			timeout 5 btmgmt -i hci0 public-addr "$a" > /dev/null 2>&1
-			timeout 5 btmgmt -i hci0 power on > /dev/null 2>&1
+			bm 3 -i hci0 power off > /dev/null 2>&1
+			bm 5 -i hci0 public-addr "$a" > /dev/null 2>&1
+			bm 5 -i hci0 power on > /dev/null 2>&1
 			sleep 1
 			n=$((n + 1))
 		done
@@ -210,18 +215,18 @@ EXPERIMENTAL=
 # hears until it has been powered off and on once.
 n=0
 # 10 s for power on: a native btmtksdio (the Pop) loads its firmware over SDIO at the first one.
-while [ $n -lt 10 ] && ! timeout 3 btmgmt info 2>/dev/null | grep -q "current settings:.*powered"; do
-	timeout 10 btmgmt power on > /dev/null 2>&1
+while [ $n -lt 10 ] && ! bm 3 info 2>/dev/null | grep -q "current settings:.*powered"; do
+	bm 10 power on > /dev/null 2>&1
 	sleep 1
 	n=$((n + 1))
 done
-timeout 5 btmgmt power off > /dev/null 2>&1
+bm 5 power off > /dev/null 2>&1
 sleep 1
-timeout 5 btmgmt power on > /dev/null 2>&1
+bm 5 power on > /dev/null 2>&1
 # A loudspeaker (major 4, audio/video; minor 5, loudspeaker) to a phone looking for one to play to,
 # rather than a miscellaneous device. btmgmt takes the minor as the class byte, shifted left two
 # bits: 5 is 20.
-timeout 5 btmgmt class 4 20 > /dev/null 2>&1
+bm 5 class 4 20 > /dev/null 2>&1
 [ -n "$TECHO5_BT_NATIVE" ] && say "hci0 powered (power-on tries: $n)"
 
 # bluez-alsa registers its A2DP endpoints with bluetoothd, so it comes after it, and it is kept

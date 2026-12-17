@@ -120,30 +120,75 @@ fi
 
 [ -e /sys/class/net/wlan0 ] || { say "no wlan0"; exit 1; }
 
-# Keep the unit's IPv6 addresses from spelling out its MAC. Linux builds the interface identifier
-# out of the hardware address by default, so a global address reads as the prefix the ISP handed out
-# followed by this Dot's own MAC, and goes on naming the hardware through every prefix change the
-# ISP ever makes. A random identifier says nothing and costs nothing here: the daemon is reached
-# over IPv4 and mDNS, never over IPv6.
+# ipv6_secret <file>: set secret to the unit's IPv6 stable secret (ipv6_private), making it the first
+# time: 16 bytes from the kernel's random source, written as an IPv6 address, which is how the kernel
+# takes it. One small file, written once, 0600, beside itself and moved into place, so a power cut
+# leaves either no secret or a whole one. Returns non-zero, secret empty, when none can be kept.
+ipv6_secret() {
+	sf=$1; secret=
+	s=$(cat "$sf" 2>/dev/null)
+	re='^[0-9a-f]{4}(:[0-9a-f]{4}){7}$'
+	if ! printf '%s\n' "$s" | grep -qE "$re"; then
+		sd=${sf%/*}
+		[ -d "$sd" ] || mkdir -p -m 0700 "$sd" 2>/dev/null || return 1
+		s=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' | sed 's/..../&:/g; s/:$//')
+		printf '%s\n' "$s" | grep -qE "$re" || return 1
+		rm -f "$sf.new"
+		if ! (umask 077; printf '%s\n' "$s" > "$sf.new") || ! mv -f "$sf.new" "$sf"; then
+			rm -f "$sf.new"
+			return 1
+		fi
+		say "ipv6: a stable secret made for this unit's addresses"
+	fi
+	secret=$s
+}
+
+# ipv6_private: keep the unit's IPv6 addresses from spelling out its MAC, and keep its own address the
+# same from one boot to the next.
 #
-# addr_gen_mode is the setting that does it and wants Linux 4.5; this unit runs 3.18, so it will not
-# be there and the log says so rather than leaving it a silent difference between devices. Temporary
-# addresses are set either way, for anything the unit itself starts. Before the link comes up: the
-# identifier is chosen when the address is generated, and one already there does not change.
-ipv6mode=
-for w in default wlan0; do
-	d=/proc/sys/net/ipv6/conf/$w
-	[ -d $d ] || continue
-	[ -e $d/use_tempaddr ] && echo 2 > $d/use_tempaddr 2>/dev/null
-	[ -e $d/addr_gen_mode ] || continue
-	echo 3 > $d/addr_gen_mode 2>/dev/null
-	ipv6mode=$(cat $d/addr_gen_mode 2>/dev/null)
-done
-case "$ipv6mode" in
-3) say "ipv6: addresses take a random identifier, not this unit's MAC" ;;
-"") say "ipv6: this kernel has no addr_gen_mode; addresses carry this unit's MAC" ;;
-*) say "ipv6: addr_gen_mode stayed $ipv6mode; addresses may still carry this unit's MAC" ;;
-esac
+# Linux builds the interface identifier out of the hardware address by default, so a global address
+# reads as the prefix the ISP handed out followed by this Dot's own MAC, and goes on naming the
+# hardware through every prefix change the ISP ever makes. Stable privacy addresses (RFC 7217,
+# addr_gen_mode 2) take the identifier from a hash of the prefix, the interface and a secret of the
+# unit's own instead: nothing in it names the hardware, and on one network it stays the same across
+# reboots, so Home Assistant set up with the unit's IPv6 address finds it again (techo5#1063). The
+# secret is made once and kept at /data/misc/echolocal/ipv6-secret, root's alone; a wiped /data makes
+# a new one, and the rescue initramfs, with no /data, keeps none. Without it, addr_gen_mode 3 makes up
+# a new secret every boot, and the address with it. Temporary addresses (RFC 4941) are set either way,
+# for anything the unit itself starts.
+#
+# The secret wants Linux 4.0 and addr_gen_mode 4.5: the Dot 2's 3.18 has neither, and the log says so
+# rather than leaving it a silent difference between devices; the Dot 3's 4.4 has the secret alone,
+# which switches the interface to stable addresses as it is written. On "default" too, so an interface
+# the driver makes again later takes the same secret. Before the link comes up: the identifier is
+# chosen when the address is generated, and one already there does not change.
+ipv6_private() {
+	c=${T5_IPV6_CONF:-/proc/sys/net/ipv6/conf}
+	ipv6mode=; want=3; secret=
+	if [ -e "$c/default/stable_secret" ] && [ -d "${T5_IPV6_DATA:-/data/techo5-linux}" ]; then
+		ipv6_secret "${T5_IPV6_SECRET:-/data/misc/echolocal/ipv6-secret}"
+	fi
+	for w in default wlan0; do
+		d=$c/$w
+		[ -d "$d" ] || continue
+		[ -e "$d/use_tempaddr" ] && echo 2 > "$d/use_tempaddr" 2>/dev/null
+		# The secret first: the kernel refuses mode 2 while there is none.
+		if [ -n "$secret" ] && echo "$secret" > "$d/stable_secret" 2>/dev/null; then
+			want=2
+			ipv6mode=2
+		fi
+		[ -e "$d/addr_gen_mode" ] || continue
+		echo $want > "$d/addr_gen_mode" 2>/dev/null
+		ipv6mode=$(cat "$d/addr_gen_mode" 2>/dev/null)
+	done
+	case "$ipv6mode" in
+	2) say "ipv6: stable private addresses, from this unit's own secret, not its MAC" ;;
+	3) say "ipv6: addresses take a random identifier, not this unit's MAC; a new one each boot" ;;
+	"") say "ipv6: this kernel has no addr_gen_mode; addresses carry this unit's MAC" ;;
+	*) say "ipv6: addr_gen_mode stayed $ipv6mode; addresses may still carry this unit's MAC" ;;
+	esac
+}
+ipv6_private
 
 # A configuration already built is the one to use, networks and all — unless wifi-set has written a
 # network since, which is somebody at the unit saying which one it is to be on.

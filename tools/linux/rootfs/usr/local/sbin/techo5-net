@@ -70,6 +70,40 @@ associate() {
 	return 1
 }
 
+# ipv6_up: whether wlan0 is on an IPv6 network on its own: a global address (a unique local one counts)
+# in use - not temporary, deprecated, still being checked or failed - and a default route out of it, as
+# a router's advertisement gives. Read from the kernel's lists, which every busybox can read. The same
+# test as TECHO5's techo5-lib.sh, t5_ipv6_up.
+ipv6_up() {
+	pn=${T5_PROC_NET:-/proc/net}
+	awk '
+	function hx(s,  n, k) { n = 0; s = tolower(s); for (k = 1; k <= length(s); k++) n = n * 16 + index("0123456789abcdef", substr(s, k, 1)) - 1; return n }
+	# Scope 00 is global; flags 01 temporary, 08 failed, 20 deprecated, 40 tentative.
+	$6 == "wlan0" && $4 == "00" { f = hx($5); if (f % 2 == 0 && int(f / 8) % 2 == 0 && int(f / 32) % 2 == 0 && int(f / 64) % 2 == 0) ok = 1 }
+	END { exit !ok }' "$pn/if_inet6" 2>/dev/null || return 1
+	awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $10 == "wlan0" { ok = 1 } END { exit !ok }' \
+		"$pn/ipv6_route" 2>/dev/null
+}
+
+# lease_wait <seconds>: wait up to that long for an IPv4 address on wlan0, left in IP. Returns 0 with one,
+# 1 without. A network with no IPv4 at all (techo5#1063) ends the wait early, returning 2, once it is
+# plainly IPv6 only (ipv6_up), with still no lease after T5_V6_GRACE seconds (5), which a router that
+# hands out both has long answered by. It never waits longer than before; the lease client goes on in the
+# background for a lease that comes later.
+lease_wait() {
+	IP=
+	i=0
+	while [ $i -lt "$1" ]; do
+		# ifconfig rather than ip: the static busybox is not built with every applet.
+		IP=$(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1)
+		[ -n "$IP" ] && return 0
+		[ $i -ge ${T5_V6_GRACE:-5} ] && ipv6_up && return 2
+		sleep 1
+		i=$((i + 1))
+	done
+	return 1
+}
+
 # lease asks for one and waits for an address, then prints it.
 lease() {
 	# busybox's client hands a lease to a script or throws it away. It stays running (no -q), so the
@@ -99,15 +133,11 @@ EOF
 	chmod 755 /run/techo5/udhcpc.sh.new && mv -f /run/techo5/udhcpc.sh.new /run/techo5/udhcpc.sh
 	udhcpc -i wlan0 -B -s /run/techo5/udhcpc.sh -b -t 8 -p /run/udhcpc.pid >> $LOG/udhcpc.log 2>&1
 
-	i=0
-	while [ $i -lt 30 ]; do
-		# ifconfig rather than ip: the static busybox is not built with every applet.
-		IP=$(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1)
-		[ -n "$IP" ] && break
-		sleep 1
-		i=$((i + 1))
-	done
-	[ -n "$IP" ] || { say "associated but no lease ($from)"; return 1; }
+	lease_wait 30
+	case $? in
+	2) say "no IPv4 lease after ${T5_V6_GRACE:-5}s, but on IPv6; not waiting longer ($from)"; return 1 ;;
+	1) say "associated but no lease ($from)"; return 1 ;;
+	esac
 	say "address $IP on $(wpa_cli -p /run/wpa status 2>/dev/null | sed -n 's/^ssid=//p') ($from)"
 	echo "$IP"
 }

@@ -120,5 +120,91 @@ class Ipv6PrivateBusybox(Ipv6Private):
     shell = ['busybox', 'sh']
 
 
+def wait_functions():
+    """ipv6_up and lease_wait out of techo5-net."""
+    with open(NET, encoding='utf-8') as f:
+        src = f.read()
+    return src[src.index('ipv6_up() {'):src.index('# lease asks for one')]
+
+
+IF_INET6 = """fd00000000000000a1b2c3d4e5f60718 03 40 00 00     wlan0
+20010db8000000010000000000000101 03 40 00 01     wlan0
+fe80000000000000a1b2c3d4e5f60718 03 40 20 80     wlan0
+"""
+ROUTE6 = ("00000000000000000000000000000000 00 00000000000000000000000000000000 00 "
+          "fe800000000000000000000000000001 00000400 00000001 00000000 00450003    wlan0\n")
+
+
+class LeaseWait(unittest.TestCase):
+    """The boot lease wait on a network with no IPv4 at all (techo5#1063): it stops early on IPv6 only,
+    and a lease is taken as before. ifconfig and sleep are shell functions (busybox sh runs its own
+    applets before anything on PATH)."""
+    shell = ['sh']
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.net = os.path.join(self.tmp.name, 'net')
+        os.makedirs(self.net)
+        self.lib = os.path.join(self.tmp.name, 'lib.sh')
+        with open(self.lib, 'w', encoding='utf-8') as f:
+            f.write(wait_functions())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def proc(self, addrs=IF_INET6, route=ROUTE6):
+        for name, body in (('if_inet6', addrs), ('ipv6_route', route)):
+            path = os.path.join(self.net, name)
+            if body is None:
+                if os.path.exists(path):
+                    os.remove(path)
+            else:
+                with open(path, 'w') as f:
+                    f.write(body)
+
+    def wait(self, ip4='', lease_after=0):
+        script = r'''
+            . "$LIB"
+            SLEPT=0
+            sleep() { SLEPT=$((SLEPT+1)); }
+            ifconfig() {
+                echo "wlan0     Link encap:Ethernet"
+                if [ -n "$IP4" ] && [ $SLEPT -ge "$LEASE_AFTER" ]; then
+                    echo "          inet addr:$IP4  Bcast:198.51.100.255  Mask:255.255.255.0"
+                fi
+            }
+            T5_V6_GRACE=5 lease_wait 30; echo "rc=$? ip=$IP slept=$SLEPT"
+        '''
+        env = dict(os.environ, LIB=self.lib, T5_PROC_NET=self.net, IP4=ip4, LEASE_AFTER=str(lease_after))
+        r = subprocess.run(self.shell + ['-c', script], env=env, capture_output=True, text=True)
+        m = re.search(r'rc=(\d) ip=(\S*) slept=(\d+)', r.stdout)
+        self.assertIsNotNone(m, r.stdout + r.stderr)
+        return int(m.group(1)), m.group(2), int(m.group(3))
+
+    def test_stops_early_on_ipv6_only(self):
+        self.proc()
+        self.assertEqual(self.wait(), (2, '', 5))
+
+    def test_without_ipv6_waits_it_all(self):
+        self.proc(addrs=None, route=None)
+        self.assertEqual(self.wait(), (1, '', 30))
+        self.proc(route=None)
+        self.assertEqual(self.wait(), (1, '', 30))
+        self.proc(addrs='20010db8000000010000000000000101 03 40 00 01     wlan0\n')
+        self.assertEqual(self.wait(), (1, '', 30))
+
+    def test_a_lease_is_taken_as_before(self):
+        self.proc(addrs=None, route=None)
+        self.assertEqual(self.wait(ip4='198.51.100.7', lease_after=12), (0, '198.51.100.7', 12))
+        self.proc()
+        self.assertEqual(self.wait(ip4='198.51.100.7', lease_after=4), (0, '198.51.100.7', 4))
+        self.assertEqual(self.wait(ip4='198.51.100.7'), (0, '198.51.100.7', 0))
+
+
+@unittest.skipUnless(shutil.which('busybox'), 'needs busybox on the host')
+class LeaseWaitBusybox(LeaseWait):
+    shell = ['busybox', 'sh']
+
+
 if __name__ == '__main__':
     unittest.main()

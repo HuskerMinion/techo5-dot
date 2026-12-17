@@ -504,8 +504,9 @@ slots onto Fire OS's old `system_a` and `system_b` UBI volumes ([docs/install-ca
 > exported-symbol CRCs, so TECHO5's kernel modules load on both). No 8888 unit has run TECHO5 yet, so the
 > first installs on 8888 are new ground. Units on 6574.1 (8149, 8138) already carry 8349's protected
 > volumes and unlock directly; older launch builds take a one-way upgrade to 8349 through firebreak after
-> asking; a stock 8888 unit stops before firebreak's unlock (which would put 8349 in slot A) and is
-> rooted first with firebreak's own route, and other newer builds stop with nothing written.
+> asking; a stock 8888 unit whose adb the installer can read stops before firebreak's unlock (which would put
+> 8349 in slot A) and is rooted first with firebreak's own route (a locked unit's build can't be read
+> before that unlock, so root a locked 8888 unit with firebreak's route before running the installer), and other newer builds stop with nothing written.
 > Which builds firebreak's unlock works on is in its
 > [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md). Keep the unit off
 > Wi-Fi until it's installed, so it takes no update past the build it is on.

@@ -167,7 +167,12 @@ def update(a, ssh, remote, repo_root):
     with open(boot_a, 'rb') as f:
         mine = f.read()
     if mine[:4] == b'\xd0\x0d\xfe\xed' and len(mine) >= 8:
-        mine = mine[:int.from_bytes(mine[4:8], 'big')]
+        fit = int.from_bytes(mine[4:8], 'big')
+        if fit < 8 or fit > len(mine):
+            fail('%s is cut short (its FIT says %d bytes, the file has %d); nothing was written' % (boot_a, fit, len(mine)))
+        mine = mine[:fit]
+    elif not mine:
+        fail('%s is empty; nothing was written' % boot_a)
     an, aroom = volume_named(vols, 'boot_a')
     rc, out = remote('head -c %d /dev/ubi0_%d | sha256sum' % (len(mine), an))
     if len(mine) > aroom or rc != 0 or out.split()[:1] != [hashlib.sha256(mine).hexdigest()]:

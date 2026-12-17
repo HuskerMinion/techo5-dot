@@ -476,6 +476,33 @@ class Update(unittest.TestCase):
         self.assertEqual(self.unit.writes, [self.new])
         self.assertIn('head -c 20 /dev/ubi0_5 | sha256sum', self.unit.sent)
 
+    def test_a_bundle_fit_cut_short_is_refused(self):
+        # A FIT whose header claims more bytes than the file holds would otherwise match the live volume
+        # over the file's own shorter length.
+        live = FIT + (8 + 12).to_bytes(4, 'big') + b'stock-8888-k' + b'\xff' * 40
+        self.unit.boot_a = live
+        self.rows.append('u_5-20260101-000000\tboot_a\t6\t' + sha(b'boot-a'))
+        self.manifest()
+        bundle = os.path.join(self.d, 'firebreak-bundle')
+        os.makedirs(bundle)
+        open(os.path.join(bundle, 'boot_a.img'), 'wb').write(live[:12])
+        open(os.path.join(bundle, 'uboot_b.img'), 'wb').write(self.unit.uboot)
+        self.args.bundle = bundle
+        self.refused('is cut short')
+        self.assertEqual(self.built, [])
+
+    def test_an_empty_bundle_boot_a_is_refused(self):
+        self.unit.boot_a = b'live-boot-a-in-no-backup'
+        self.rows.append('u_5-20260101-000000\tboot_a\t6\t' + sha(b'boot-a'))
+        self.manifest()
+        bundle = os.path.join(self.d, 'firebreak-bundle')
+        os.makedirs(bundle)
+        open(os.path.join(bundle, 'boot_a.img'), 'wb').write(b'')
+        open(os.path.join(bundle, 'uboot_b.img'), 'wb').write(self.unit.uboot)
+        self.args.bundle = bundle
+        self.refused('is empty')
+        self.assertEqual(self.built, [])
+
     def test_multiple_copies_of_uboot_b_picks_live_match(self):
         old_uboot = b'%d' % (55 * 1024)
         open(os.path.join(self.m0, 'u_6.bin'), 'wb').write(old_uboot)

@@ -82,7 +82,9 @@ everything on your computer from Amazon's public 8349 OTA, which it fetches from
   python3 tools/linux/build-dot-rootfs.py --board brownie --daemon <echod-brownie> --release <version> \
       --out build/techo5-brownie-rootfs.tar.gz
   ```
-  It has no Bluetooth stack yet (none is built for the Dot 4's 4.9 kernel).
+  The stock 4.9 kernel has no Bluetooth stack. `tools/linux/build-brownie-bt-modules.sh` builds one as
+  modules for it (its header lists what it needs); with its output in `build/brownie-bt-modules` the
+  rootfs build puts the modules in and the Dot starts Bluetooth at boot.
 - **Keep the unit off Wi-Fi** under Fire OS until it is installed.
 
 ## Run it
@@ -141,7 +143,9 @@ excursion limiter (#913).
 
 Known limits:
 
-- Bluetooth is not working yet (the stack needs building for the 4.9 kernel).
+- Bluetooth is not in the release yet. Its modules build with `tools/linux/build-brownie-bt-modules.sh`
+  and were tried on one unit (a phone playing to the Dot); the Dot playing to a speaker and the
+  Bluetooth proxy are untested.
 - The 3.5 mm jack is not wired.
 - With Fire OS kept, userdata holds one slot, so Home Assistant updates replace the running slot in place
   instead of A/B (no automatic rollback to the old version; see "Updates with Fire OS kept (in place)"

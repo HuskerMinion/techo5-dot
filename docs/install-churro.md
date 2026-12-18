@@ -1,6 +1,6 @@
 # Installing on the Echo Pop 1st gen (churro)
 
-`tools/install-churro.py` takes an Amazon Echo Pop 1st gen (2023, model C2N6L4, `churro`, MediaTek MT8519,
+`tools/install-churro.py` takes an Amazon Echo Pop 1st gen (2023, model C2H4R9, `churro`, MediaTek MT8519,
 SPI NAND with UBI) from stock Fire OS to **mainline Linux 6.18 (arm64)** TECHO5 in slot B, with a verified
 read-only backup of `mtd0..mtd6` and the 13 bootloader/firmware/identity UBI volumes before the first write,
 plus A/B root filesystem rollback across `userdata` and `system_b`.
@@ -41,12 +41,12 @@ Fire OS 6562 through 8888 (NS6575/8349, NS65751/8888) are supported.
 
 - **USB to the pads under the rubber foot.** Peel back the glued bottom rubber foot to expose the test
   pad array. Connect **D+, D-, and GND only** from an ordinary USB data cable (leave the red **+5 V** wire
-  disconnected and insulated; the Pop's own 15 V barrel adapter powers the unit). Plug the USB cable
+  disconnected and insulated; the Pop's own 12 V barrel adapter powers the unit). Plug the USB cable
   directly into a port on your computer rather than through a hub, because MediaTek BL2's `0e8d:2000`
   download window is open for under a second at power-on.
   - Soldering D+, D-, and GND to a short pigtailed micro-USB or USB-A lead routed out under the foot edge
     lets you keep USB reachable after reassembly; 3D-printable pogo-pin and Dupont pad guides for the
-    C2N6L4 pad array also exist (keep probes completely still during writes).
+    C2H4R9 pad array also exist (keep probes completely still during writes).
 - **Linux (x86_64 or arm64)** with:
   - Python 3, `uv`, `ssh`, and an SSH key pair (`ssh-keygen -t ed25519`),
   - Android `fastboot` **34.0.x** (`android-sdk-platform-tools` / platform-tools 34.0.4 or 34.0.5; the
@@ -171,7 +171,7 @@ Assistant under **Settings -> Devices & services -> Add integration -> ESPHome**
 ## Troubleshooting
 
 - **No preloader caught (`0e8d:2000`):** Confirm D+ and D- are not swapped, GND is solid, +5 V is
-  disconnected, the cable goes directly to a host USB port (no hub), udev rules are loaded, and the 15 V
+  disconnected, the cable goes directly to a host USB port (no hub), udev rules are loaded, and the 12 V
   power barrel is unplugged for 5 full seconds before plugging back in after `"listening for MT8519 BL2"`.
 - **`fastboot` version rejected:** Install Android platform-tools 34.0.x (`34.0.4` or `34.0.5`) and put it
   first on `PATH`.

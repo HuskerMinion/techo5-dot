@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Take an Echo Pop 1st gen (churro, C2N6L4) from stock Fire OS to TECHO5 Linux 6.18 in slot B.
+"""Take an Echo Pop 1st gen (churro, C2H4R9) from stock Fire OS to TECHO5 Linux 6.18 in slot B.
 
     python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \\
         --echo64 ../echo64 --boot-fit boot-churro-techo5.fit --ro-fit boot-churro-flash.fit \\

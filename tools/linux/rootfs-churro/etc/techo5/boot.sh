@@ -187,7 +187,9 @@ say "wlan0 $([ -e /sys/class/net/wlan0 ] && echo up || echo missing) after ${i}s
 # --- The network: the one set with wifi-set, or the one the ramdisk seeded from the tee2 config blob
 # (usr/local/sbin/techo5-net). wlan0 keeps the address the kernel gives it: the unit's factory address is
 # Fire OS's, which the home network refuses on purpose.
-IP=$(/usr/local/sbin/techo5-net)
+# T5_V6_EARLY: on a network with no IPv4 at all, stop waiting for a lease once it is plainly IPv6 only
+# (techo5#1063); this boot only logs the address. The rescue and wifi-set wait for IPv4 as before.
+IP=$(T5_V6_EARLY=1 /usr/local/sbin/techo5-net)
 say "address ${IP:-none}"
 
 # --- SSH belongs to the daemon (feature/security); here it only gets its places on userdata.

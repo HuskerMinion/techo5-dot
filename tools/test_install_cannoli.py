@@ -723,7 +723,7 @@ class Simulated(unittest.TestCase):
         return ran
 
     def hwfixup_args(self, dry_run=False):
-        return SimpleNamespace(hwfixup=None, no_hwfixup=False, dry_run=dry_run, unit=os.path.join(self.d, 'unit'))
+        return SimpleNamespace(hwfixup=None, no_hwfixup=False, hwfixup_args='', dry_run=dry_run, unit=os.path.join(self.d, 'unit'))
 
     def test_hwfixup_is_found_in_build_then_the_unit_folder(self):
         repo = os.path.join(self.d, 'repo')
@@ -771,6 +771,15 @@ class Simulated(unittest.TestCase):
         with self.assertRaises(techo5lib.Fail) as e:
             ic.find_hwfixup(a, os.path.join(self.d, 'repo'))
         self.assertIn('cannot go together', str(e.exception))
+
+    def test_no_hwfixup_with_hwfixup_args_is_refused(self):
+        os.remove(self.hwfixup)
+        a = self.hwfixup_args()
+        a.no_hwfixup = True
+        a.hwfixup_args = 'ring=none'
+        with self.assertRaises(techo5lib.Fail) as e:
+            ic.find_hwfixup(a, os.path.join(self.d, 'repo'))
+        self.assertIn('give one or the other', str(e.exception))
 
     def test_a_missing_hwfixup_file_is_refused(self):
         a = self.hwfixup_args()

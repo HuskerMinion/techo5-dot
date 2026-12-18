@@ -1616,6 +1616,9 @@ def find_hwfixup(a, repo):
     sound card and no LED ring. build-cannoli-image.py takes an image without it with only a note."""
     if a.hwfixup and a.no_hwfixup:
         fail('--hwfixup and --no-hwfixup cannot go together. Nothing was written.')
+    if a.no_hwfixup and a.hwfixup_args:
+        fail('--hwfixup-args is for cannoli_hwfixup.ko, and --no-hwfixup leaves it out: give one or the other. '
+             'Nothing was written.')
     if a.hwfixup:
         if not os.path.isfile(a.hwfixup):
             fail('no %s (--hwfixup). Nothing was written.' % a.hwfixup)

@@ -214,6 +214,9 @@ def update(a, ssh, remote, repo_root):
     no_hw = getattr(a, 'no_hwfixup', False)
     if hwfixup and no_hw:
         fail('--hwfixup and --no-hwfixup cannot go together; nothing was written')
+    if no_hw and a.hwfixup_args is not None:
+        fail('--hwfixup-args is for cannoli_hwfixup.ko, and --no-hwfixup leaves it out: give one or the other; '
+             'nothing was written')
     if hwfixup and not os.path.isfile(hwfixup):
         fail('no %s (--hwfixup); nothing was written' % hwfixup)
     if has_hw and no_hw:

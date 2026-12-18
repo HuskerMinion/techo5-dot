@@ -547,6 +547,11 @@ class Update(unittest.TestCase):
         self.args.no_hwfixup = True
         self.refused('--no-hwfixup would take it out')
 
+    def test_no_hwfixup_with_hwfixup_args_is_refused(self):
+        self.args.no_hwfixup = True
+        self.args.hwfixup_args = 'ring=none'
+        self.refused('give one or the other')
+
     def test_a_missing_hwfixup_file_is_refused(self):
         self.args.hwfixup = os.path.join(self.d, 'nothing.ko')
         self.refused('nothing.ko (--hwfixup)')

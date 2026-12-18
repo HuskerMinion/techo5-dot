@@ -29,6 +29,7 @@
   <a href="#echo-input">Echo Input</a> ·
   <a href="#echo-dot-4th-gen">Echo Dot 4th gen</a> ·
   <a href="#echo-dot-5th-gen">Echo Dot 5th gen</a> ·
+  <a href="#echo-pop">Echo Pop</a> ·
   <a href="#credits">Credits</a> ·
   <a href="https://github.com/HuskerMinion/techo5">TECHO5 for the Echo Show 5</a>
 </p>
@@ -152,7 +153,9 @@ now Bluetooth comes up in the background and a paired speaker reconnects when it
   has every command. For an Echo 2nd gen, see [Echo 2nd gen](#echo-2nd-gen): it's unlocked the same
   way, over wires soldered inside. For an Echo Dot 3rd gen, unlocked with kamakiri-donut, see
   [Echo Dot 3rd gen](#echo-dot-3rd-gen) for what differs. For an Echo Dot 5th gen, unlocked with firebreak,
-  see [Echo Dot 5th gen](#echo-dot-5th-gen) and [docs/install-cannoli.md](docs/install-cannoli.md).
+  see [Echo Dot 5th gen](#echo-dot-5th-gen) and [docs/install-cannoli.md](docs/install-cannoli.md). For an Echo
+  Pop, which needs no unlock or rooting first, see [Echo Pop](#echo-pop) and
+  [docs/install-churro.md](docs/install-churro.md).
 - Two files for the unlock, both linked from the amonet-biscuit XDA thread (see Getting started): the amonet-biscuit release ZIP (it holds `boot-root.zip`) and the Fire OS update file `update-kindle-biscuit_puffin-NS6574_user_7623_0013121734532.bin`. The installer downloads everything else.
 - The Dot joined to Wi-Fi once in Fire OS (optional). If it hasn't been, or you pass `--wifi "<network name>"`, the installer asks for the passphrase.
 - A Windows, Linux or macOS computer with Python 3, adb and git
@@ -524,14 +527,35 @@ installed, Home Assistant updates go into the spare root filesystem slot like an
 [docs/install-cannoli.md](docs/install-cannoli.md) has what you need first (USB connected to the 3×3 test
 pads under the rubber foot, straight into a computer port rather than a hub) and every step.
 
-### Echo Pop (coming soon)
+### Echo Pop
 
 <img src="images/churro.png" alt="CHURRO" width="90" align="right">
 
-The Echo Pop (2022, `churro`) is close to the Echo Dot 5th gen inside, and it's next. Our own Linux 6.18
-kernel already runs on a test unit from its flash. It isn't installable yet: there's no installer or
-release for it, so there's nothing to download or try for now. Its progress shows up here and in
-TECHO5's discussion [#893](https://github.com/HuskerMinion/techo5/discussions/893).
+The Echo Pop 1st gen (2023, `churro`) is close to the Echo Dot 5th gen inside. It runs TECHO5 on our own
+Linux 6.18 kernel from its flash, with every driver in it (Wi-Fi, Bluetooth, the microphones, the speaker
+amplifier, the LED bar and buttons) and nothing of Fire OS adopted. It doesn't need rooting first, and
+factory 2023 units and units updated through Fire OS 8888 are both supported. Slot A's Fire OS boot chain
+is never written, so `--select-a` or `--restore` takes the unit back to stock.
+
+The installer takes the unit over USB from stock: it backs up everything read-only first, writes slot B,
+reads it back, then installs TECHO5 into both root filesystem slots over Wi-Fi. It needs the release's
+three Echo Pop files (`boot-churro-techo5.fit`, `boot-churro-flash.fit` and `techo5-churro-rootfs`) and
+[firebreak](https://github.com/Gamer92000/firebreak),
+[laser-os-builder](https://github.com/Gamer92000/laser-os-builder) and
+[echo64](https://github.com/b0bs0n/echo64) beside this repository. Rehearse first with `--dry-run`, which
+touches no hardware:
+
+```
+python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \
+    --echo64 ../echo64 --boot-fit boot-churro-techo5.fit --ro-fit boot-churro-flash.fit \
+    --rootfs techo5-churro-rootfs-<version>.tar.gz --dry-run
+```
+
+Then run it again with `--wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub` in place of `--dry-run`, and
+follow its three power cycles. Once installed, Home Assistant updates go into the spare root filesystem slot
+and roll back by themselves if a new release doesn't come up healthy.
+[docs/install-churro.md](docs/install-churro.md) has what you need first (USB on the test pads, udev rules
+on Linux) and every step.
 
 For working on its USB test pads without soldering there's a 3D-printable pogo pin guide for the Pop,
 [Echo Pop pogo pin guide](https://makerworld.com/en/models/3844095-echo-pop-pogo-pin-guide#profileId-4441507)
@@ -553,7 +577,7 @@ on MakerWorld, made by us.
   pinned to Fire OS 8349 and 8888, and the other projects and sources it depends on.
 - [docs/microphones.md](docs/microphones.md): the array measurements, echo cancellation, and the
   LED whine that turned out to be Fire OS's.
-- `tools/`: the installers (`install-dot.py`, `install-cannoli.py`), the Echo Dot 5 boot-default tool
+- `tools/`: the installers (`install-dot.py`, `install-cannoli.py`, `install-churro.py`), the Echo Dot 5 boot-default tool
   (`cannoli-boot-default.py`), the Wi-Fi tool, the boot image updater (`update-boot.py`) and SSH backup
   tool (`backup-dot.py`), and `tools/linux/` (initramfs,
   root filesystem overlays, slot tool, firewall, kernel, `cannoli_hwfixup`, `wpa_supplicant` and

@@ -434,7 +434,22 @@ say "ready at $($BB date)"
 		fi
 		case "$($BB cat $S/slots/$SLOT.state 2>/dev/null)" in
 		trial*)
-			echo "techo5-cannoli boot: slot $SLOT on trial never became healthy" > /dev/kmsg
+			# A slot on trial goes back to the good one by itself: init-cannoli's next boot asks slotctl,
+			# which leaves a trial whose tries are used up. Nothing else would restart the unit when the
+			# kernel feeds the watchdog until a program opens it and a daemon that never starts never opens
+			# it. A good slot is not restarted here (no restart loop); its failed boots count toward the
+			# rescue instead.
+			# Not while someone holds the daemon off for maintenance (techo5-run's /run/techo5/hold): an
+			# unhealthy trial is then expected, and SSH stays up for the look.
+			if [ -e /run/techo5/hold ]; then
+				echo "techo5-cannoli boot: slot $SLOT on trial never became healthy; held for maintenance, not restarting" > /dev/kmsg
+			else
+				echo "techo5-cannoli boot: slot $SLOT on trial never became healthy; restarting to leave it" > /dev/kmsg
+				[ -d /data/techo5-linux ] && echo recovery > /data/techo5-linux/restart-reason
+				$BB sync
+				$BB sleep 2
+				$BB reboot
+			fi
 			;;
 		*)
 			echo "techo5-cannoli boot: daemon not staying up; this boot counts as a failed try" > /dev/kmsg

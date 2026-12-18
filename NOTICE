@@ -164,6 +164,34 @@ cannoli_hwfixup, tools/linux/cannoli-hwfixup/cannoli_hwfixup.c (GPL-2.0)
   modules above, and goes only into the slot-B image each owner builds for their own unit; this
   repository is its source.
 
+Echo Pop 1st gen (churro): kernel and boot images (GPL-2.0 and others)
+  Releases from dot-v1.0.110 ship two U-Boot boot images for the Echo Pop, boot-churro-techo5.fit
+  and boot-churro-flash.fit. Each holds TECHO5's Linux 6.18.56 kernel for the MT8519, its device tree
+  and a small initramfs. Every release that ships them carries the kernel's complete source beside
+  them: linux-6.18.56-techo5-mt8519-source.tar.xz.
+    - Base: Linux 6.18.56 from kernel.org, with the patch series in TECHO5's
+      tools/linux/mt8519/kernel/patches. Patches 0001 to 0024 are forward-ported from echo64 by
+      b0bs0n, https://github.com/b0bs0n/echo64 (GPL-2.0, a Linux 6.12 port); 0025 to 0027 are TECHO5's.
+      The device tree is echo64's, changed as its file notes.
+    - Configuration: tools/linux/mt8519/kernel/mt8519.config in TECHO5 (allnoconfig, the upstream and
+      TECHO5 hardening fragments and the board fragment); no modules are built.
+    - The script that does all of it is TECHO5's tools/linux/mt8519/kernel/build.sh. The source
+      archive holds the patched tree, the device tree and the final configuration.
+  The initramfs in both images carries:
+    - BusyBox: Alpine Linux's busybox-static package (armv7, busybox-static-1.37.0-r32 from Alpine
+      v3.24), unmodified, GPL-2.0. Its source is https://busybox.net/downloads/busybox-1.37.0.tar.bz2
+      with Alpine's build files and patches,
+      https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable/main/busybox. (The images'
+      own SOURCES file points to TECHO5's repository for it; this entry is the exact source.)
+    - Dropbear 2026.95, wpa_supplicant 2.11, libnl 3 and musl, for SSH over Wi-Fi: their versions,
+      licenses and source links (with SHA-256) are in the images' SOURCES file and in TECHO5's
+      tools/linux/mt8519/kernel/initramfs/SOURCES.
+    - The MT7663 Wi-Fi and Bluetooth firmware from linux-firmware, as separate files under the
+      MediaTek license (LICENCE.mediatek).
+    - TECHO5's own scripts and t5-ubiattach (MIT).
+  The Echo Pop's root filesystem (techo5-churro-rootfs-<version>.tar.gz) is assembled from Alpine
+  3.24 aarch64 packages, unmodified, among them busybox-static-1.37.0-r32; see Alpine Linux below.
+
 wpa_supplicant, https://w1.fi/wpa_supplicant/
   Copyright (c) Jouni Malinen and contributors, BSD license. The Echo Dot 3rd gen's root filesystem
   carries Alpine's 2.11 rebuilt with tools/linux/wpa-patches/0100-donut-no-wmm-replay-counters.patch
@@ -228,8 +256,8 @@ The Go programming language, https://go.dev (BSD 3-Clause)
   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Alpine Linux, https://alpinelinux.org
-  The release root filesystem is assembled from Alpine 3.24 armv7 packages, unmodified except
-  bluealsa; each package keeps its own license (several GPL, among them e2fsprogs and iptables), and
+  The release root filesystems are assembled from Alpine 3.24 packages (armv7; aarch64 for the
+  Echo Pop), unmodified except bluealsa; each package keeps its own license (several GPL, among them e2fsprogs and iptables), and
   its source is published by Alpine.
 
 docs/dumps/*.config are kernel configurations generated from Amazon's GPL 3.18.19 kernel for

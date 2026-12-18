@@ -70,9 +70,13 @@ everything on your computer from Amazon's public 8349 OTA, which it fetches from
   SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", MODE="0660", GROUP="dialout", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
   ```
   The last line is the TECHO5 rescue's USB console (step 4); ModemManager is told to leave it alone.
-- **The build inputs** from [building.md](building.md): `inputs/` filled by TECHO5's `tools/fetch-inputs.py --device dot`, and the
-  patched `wpa_supplicant` (`tools/linux/build-wpa-supplicant.sh`). Alpine's stock one does not join Wi-Fi
-  on the Dot 4's MT7663.
+- **The build inputs** from [building.md](building.md): `inputs/` filled by TECHO5's `tools/fetch-inputs.py --device dot`.
+  The rescue joins Wi-Fi with the patched `wpa_supplicant` (Alpine's stock one does not join on the Dot 4's
+  MT7663), and the installer takes it from the root filesystem given as `--rootfs`: the release's carries
+  it, so there is nothing to build. Without `--rootfs` (a dry run) it uses
+  `build/wpa_supplicant/wpa_supplicant` from `tools/linux/build-wpa-supplicant.sh`, and `--wpa-supplicant
+  <file>` gives another. Whichever it is, the build stops unless it is an armv7 wpa_supplicant for Alpine's
+  musl.
 - **The root filesystem**: the latest release at
   https://github.com/HuskerMinion/techo5-dot/releases carries `techo5-brownie-rootfs-<version>.tar.gz`,
   its root filesystem, and `echod-arm-brownie`, its daemon (built `-tags dot,cannoli,brownie`). Download
@@ -109,6 +113,16 @@ It stops at the first thing not right, and asks for the Dot to be **power-cycled
    Home Assistant key and name, your SSH key and Wi-Fi (the passphrase is asked for and only WPA's key
    leaves your computer), pushes the root filesystem into the store over SSH, reboots into it and waits
    for a healthy boot.
+
+**If the rescue does not join Wi-Fi** at step 4 (`the Dot did not get an address on Wi-Fi`), the
+rescue's `wpa_supplicant` is the first thing to check. The installer up to dot-v1.0.110 put in whatever
+file was at `build/wpa_supplicant/wpa_supplicant`, checking only that it was there; it now takes the
+release's from `--rootfs` and checks it, and running the installer again writes the new payload to
+`system_b`. To send a file to the rescue by hand over its USB console (it has no network yet): the
+console's shell drops a line longer than about 2 KB (BusyBox's line editing), so send it as base64 in
+lines of at most 1024 characters (`echo <line> >> /tmp/f.b64`), then `base64 -d /tmp/f.b64 > /tmp/f` and
+compare its `sha256sum` with the one on your computer. The rescue copies its tree from `system_b` at
+every start, so a file replaced there lasts until the next restart.
 
 **A Dot that has never been updated** (one kept in its box since 2021, say) may refuse the access
 loader: the installer keeps printing `BL2 response mismatch (expected 00 00, got ff f3)` at every power

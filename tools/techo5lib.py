@@ -956,10 +956,34 @@ def at_continuation(raw):
     return text.split('\n')[-1] == '> '
 
 
+# The longest line a unit's console shell takes as typed. The rescues' shell is Alpine's BusyBox ash,
+# whose line editing (FEATURE_EDITING_MAX_LEN=2048) drops what is typed past about 2 KB: the line never
+# runs, and the run would only end at its wait as "no answer". Measured with inputs/busybox.static on a
+# pty: 2060 bytes ran, 2062 did not (techo5-dot#119, where 2048-character base64 lines sent by hand
+# failed and 1024-character ones worked). Kept below that, markers and serial guard included.
+CONSOLE_LINE_MAX = 2000
+
+
+def console_line(command, tag):
+    """The line console_exchange types: the command between two markers printed from variables."""
+    return 'b=__T5BEGIN%s__; m=__T5END%s__; echo $b; %s; echo $m\n' % (tag, tag, command)
+
+
+def check_console_line(command, shown=None):
+    """Stops, before anything is typed, on a command the console's shell would drop as too long. The
+    message names only the first word of shown (default the command): the rest can hold a key."""
+    n = len(console_line(command, '0' * 8).encode('utf-8'))
+    if n > CONSOLE_LINE_MAX:
+        word = ((shown or command).split(None, 1) or [''])[0].rstrip(';')[:24]
+        fail('a console command (%s ...) is %d bytes on one line, more than the unit\'s console shell takes '
+             '(%d); nothing was sent' % (word, n, CONSOLE_LINE_MAX))
+
+
 def console_exchange(port, command, wait):
     """Runs one command on a console and returns what it printed, or None when no answer came. The
     markers are printed from variables and matched as whole lines, so the shell echoing the typed line
     (wrapped at 80 columns) never matches one."""
+    check_console_line(command)
     sp = SerialPort(port)
     try:
         sp.write(b'\n')
@@ -975,7 +999,7 @@ def console_exchange(port, command, wait):
             sp.read()
         tag = secrets.token_hex(4)
         begin, end = '__T5BEGIN%s__' % tag, '__T5END%s__' % tag
-        sp.write(('b=%s; m=%s; echo $b; %s; echo $m\n' % (begin, end, command)).encode('utf-8'))
+        sp.write(console_line(command, tag).encode('utf-8'))
         buf = b''
         lines = []
         deadline = time.time() + wait
@@ -1099,7 +1123,13 @@ class Console:
                 return port
         return None
 
+    def _guarded(self, command):
+        return ('if grep -q androidboot.serialno=%s /proc/cmdline; then '
+                'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; ( %s ); fi'
+                % (self.serial, command))
+
     def run(self, command, wait=8):
+        check_console_line(self._guarded(command), shown=command)
         sim = os.environ.get('TECHO5_CONSOLE_SIM')
         if sim:  # installer rehearsals: the command goes to a simulated unit
             r = subprocess.run([sys.executable, sim, self.serial, command], stdout=subprocess.PIPE)
@@ -1112,11 +1142,8 @@ class Console:
         if not port:
             return None
         self.gone = ''
-        guarded = ('if grep -q androidboot.serialno=%s /proc/cmdline; then '
-                   'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; ( %s ); fi'
-                   % (self.serial, command))
         try:
-            out = console_exchange(port, guarded, wait)
+            out = console_exchange(port, self._guarded(command), wait)
         except ConsoleGone as e:
             # Not a port we could not open: it went while the command ran. Said apart from no answer,
             # since what the command did on the unit before it went is not known.

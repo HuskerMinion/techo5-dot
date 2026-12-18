@@ -182,6 +182,40 @@ def read(path):
         return f.read()
 
 
+WPA_HINT = ("The release's root filesystem (techo5-brownie-rootfs-<version>.tar.gz) carries the patched one:\n"
+            "install-brownie.py takes it from --rootfs, or give it here with --wpa-supplicant. To build it\n"
+            "instead: tools/linux/build-wpa-supplicant.sh (WSL/Linux).")
+MUSL_ARMHF = b"/lib/ld-musl-armhf.so.1"
+
+
+def wpa_supplicant_problem(data):
+    """Why data is not a wpa_supplicant the rescue can run, or None: a 32-bit little-endian ARM ELF,
+    static or linked against Alpine's musl (the payload has no other C library), that says it is
+    wpa_supplicant. A build for the computer itself, for arm64 or against glibc fails only on the Dot,
+    where the rescue then never joins Wi-Fi."""
+    if data[:4] != b"\x7fELF" or len(data) < 52:
+        return "not an ELF executable"
+    if data[4] != 1 or data[5] != 1:
+        return "not a 32-bit little-endian ELF (the Dot 4 runs armv7)"
+    if struct.unpack_from("<H", data, 18)[0] != 40:
+        return "built for machine %d, not ARM (40)" % struct.unpack_from("<H", data, 18)[0]
+    phoff, = struct.unpack_from("<I", data, 28)
+    phentsize, phnum = struct.unpack_from("<HH", data, 42)
+    for i in range(phnum):
+        off = phoff + i * phentsize
+        if off + 32 > len(data):
+            return "its program headers are cut short"
+        p_type, p_offset, _, _, p_filesz = struct.unpack_from("<IIIII", data, off)
+        if p_type == 3:  # PT_INTERP
+            interp = data[p_offset:p_offset + p_filesz].rstrip(b"\0")
+            if interp != MUSL_ARMHF:
+                return "linked for %s, not Alpine's musl (%s)" % (interp.decode(errors="replace"),
+                                                                    MUSL_ARMHF.decode())
+    if b"wpa_supplicant v" not in data:
+        return "it does not say it is wpa_supplicant"
+    return None
+
+
 def initramfs(a, unit_m0):
     mk = load_mkimage()
     c = mk.Cpio()
@@ -205,14 +239,19 @@ def initramfs(a, unit_m0):
     if a.shell_only:
         print("shell-only: no wpa_supplicant, rescue packages or Wi-Fi in the ramdisk (brownie's boot volume is 12.4 MiB)")
     elif os.path.exists(a.wpa_supplicant):
+        data = read(a.wpa_supplicant)
+        problem = wpa_supplicant_problem(data)
+        if problem:
+            # Only the file's presence was checked before: a binary for another machine went into the
+            # payload without a word, and the rescue never joined Wi-Fi (techo5-dot#119).
+            sys.exit("%s is not a wpa_supplicant the Dot can run (%s).\n%s" % (a.wpa_supplicant, problem, WPA_HINT))
         c.add_parents("sbin/wpa_supplicant")
-        c.file("sbin/wpa_supplicant", read(a.wpa_supplicant), 0o755)
-        print("wpa_supplicant: %s (patched)" % a.wpa_supplicant)
+        c.file("sbin/wpa_supplicant", data, 0o755)
+        print("wpa_supplicant: %s (patched, sha256 %s)" % (a.wpa_supplicant, hashlib.sha256(data).hexdigest()))
     else:
         # A stop, not a note: Alpine's one would go in and never join, and install-brownie.py builds this
         # before it writes anything, so stopping here leaves the unit untouched.
-        sys.exit("no %s: Alpine's wpa_supplicant will not join on this driver.\n"
-                 "Build the patched one first with tools/linux/build-wpa-supplicant.sh (WSL/Linux)." % a.wpa_supplicant)
+        sys.exit("no %s: Alpine's wpa_supplicant will not join on this driver.\n%s" % (a.wpa_supplicant, WPA_HINT))
     rootfs_build = load_module("build_dot_rootfs", os.path.join(HERE, "build-dot-rootfs.py"))
     apkdir = os.path.join(a.inputs, "apks-dot")
     problem = None if a.shell_only else rootfs_build.apkdir_problem(os.path.join(HERE, "packages-rescue.txt"), apkdir)
@@ -331,7 +370,8 @@ def main():
     ap.add_argument("--inputs", default=os.environ.get("TECHO5_INPUTS") or j(REPO, "inputs"))
     ap.add_argument("--release", default="first", help="what /etc/techo5-release says")
     ap.add_argument("--wpa-supplicant", default=j(REPO, "build", "wpa_supplicant", "wpa_supplicant"),
-                    help="build-wpa-supplicant.sh's, in place of Alpine's")
+                    help="the patched one, in place of Alpine's: build-wpa-supplicant.sh's, or the release "
+                         "root filesystem's /sbin/wpa_supplicant (install-brownie.py passes that one)")
     ap.add_argument("--busybox-static", default=None,
                     help="static busybox for /bin/busybox.static (default <inputs>/busybox.static)")
     ap.add_argument("--keep-cpio", default=None,

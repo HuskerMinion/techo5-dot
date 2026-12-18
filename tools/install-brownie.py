@@ -19,7 +19,8 @@ What it does, stopping at the first thing not right:
      and nothing of Amazon's is redistributed: everything is built on this computer
   2. builds the two loaders (access: RAM only; techo5b: slot B's U-Boot, which boots the boot image's
      ramdisk), each checked against its pinned hash; slot B's boot image (tools/linux/
-     build-brownie-image.py) and the rescue payload for system_b; misc's boot-control block for slot B
+     build-brownie-image.py) and the rescue payload for system_b, whose wpa_supplicant is --rootfs's (the
+     release's carries the patched one); misc's boot-control block for slot B
   3. waits for the preloader window (power the Dot on when asked), uploads the access loader into RAM,
      checks the unit's identity and partition sizes, and writes boot_b, system_b, uboot_b and, last,
      misc. Slot A, the LK, the TEE and userdata are never written
@@ -46,6 +47,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -53,8 +55,9 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from techo5lib import (CONSOLE_TECHO5, Console, ask_name, ask_wifi, check_serial_access, fail,  # noqa: E402
-                       interactive, new_api_key, note, repo_root, run_main, step, valid_api_key, write_private)
+from techo5lib import (CONSOLE_TECHO5, Console, Fail, ask_name, ask_wifi, check_console_line,  # noqa: E402
+                       check_serial_access, fail, interactive, new_api_key, note, repo_root, run_main, step,
+                       valid_api_key, write_private)
 
 # --- What everything is built from: brownie's Fire OS 6.5.7.5 (NS6575/8349) OTA.
 OTA_NAME = 'update-kindle-brownie_mt8512_nand-NS6575_user_8349_0013323246980.bin'
@@ -237,6 +240,40 @@ def misc_image(slot):
     return bytes(image)
 
 
+def rootfs_wpa_supplicant(rootfs, dest):
+    """The root filesystem's /sbin/wpa_supplicant, written to dest. The release's carries the patched one
+    (build-wpa-supplicant.sh's, as build-dot-rootfs.py --board brownie puts it in), so the rescue joins
+    Wi-Fi with the same binary the installed system does, without one built on this computer."""
+    with tarfile.open(rootfs, 'r:gz') as t:
+        member = None
+        for m in t:  # the last entry of a name is the one an unpack leaves
+            if (m.name[2:] if m.name.startswith('./') else m.name) == 'sbin/wpa_supplicant':
+                member = m
+        if member is None or not member.isfile():
+            fail('%s has no /sbin/wpa_supplicant to give the rescue; is it a TECHO5 Echo Dot 4 root '
+                 'filesystem? (or give --wpa-supplicant)' % rootfs)
+        data = t.extractfile(member).read()
+    with open(dest, 'wb') as f:
+        f.write(data)
+    os.chmod(dest, 0o755)
+    return dest
+
+
+def payload_wpa_supplicant(a, out):
+    """The wpa_supplicant the rescue payload gets: --wpa-supplicant's, else --rootfs's, else None, which
+    leaves build-brownie-image.py's default (build/wpa_supplicant/wpa_supplicant, a dry run's case)."""
+    if a.wpa_supplicant:
+        if not os.path.isfile(a.wpa_supplicant):
+            fail('--wpa-supplicant: no %s' % a.wpa_supplicant)
+        note('wpa_supplicant for the rescue: %s' % a.wpa_supplicant)
+        return os.path.abspath(a.wpa_supplicant)
+    if a.rootfs:
+        path = rootfs_wpa_supplicant(a.rootfs, os.path.join(out, 'wpa_supplicant'))
+        note('wpa_supplicant for the rescue: the root filesystem\'s (%s)' % sha_file(path)[:16])
+        return path
+    return None
+
+
 def build(a, work):
     img, unit, out = (os.path.join(work, d) for d in ('img', 'unit', 'out'))
     os.makedirs(out, exist_ok=True)
@@ -262,7 +299,9 @@ def build(a, work):
     images['boot_b'] = os.path.join(out, 'techo5-brownie-boot_b.img')
     images['payload'] = os.path.join(out, 'techo5-brownie-payload.sqfs')
     release = 'install-brownie'
-    for args in (['-o', images['boot_b']], ['--payload', images['payload']]):
+    wpa = payload_wpa_supplicant(a, out)
+    payload = ['--payload', images['payload']] + (['--wpa-supplicant', wpa] if wpa else [])
+    for args in (['-o', images['boot_b']], payload):
         r = subprocess.run([sys.executable, builder, '--unit', unit, '--release', release] + args)
         if r.returncode:
             fail('build-brownie-image.py failed')
@@ -434,6 +473,24 @@ def wait_rescue(console):
     run_ok(console, "grep -q ' /data ' /proc/mounts", 10, 'userdata is not mounted in the rescue, so checking it')
 
 
+def ssh_key_command(pub):
+    """The console command that adds the SSH key to the rescue's and the root filesystem's lists."""
+    q = shlex.quote(pub)
+    return ('umask 077; mkdir -p %s/ssh /data/techo5-linux && for f in %s/ssh/authorized_keys '
+            '/data/techo5-linux/authorized_keys; do grep -qxF -- %s $f 2>/dev/null || echo %s >> $f || exit 1; done; sync'
+            % (STATE, STATE, q, q))
+
+
+def check_ssh_key_fits(pub):
+    """Stops, before the Dot is touched, on a key too long for one line of the rescue's console (an RSA
+    key of 8192 bits, say): it would be lost at step 4, after slot B is written."""
+    try:
+        check_console_line(Console('G' * 16, CONSOLE_TECHO5)._guarded(ssh_key_command(pub)))
+    except Fail:
+        fail('--ssh-key: the key is %d characters, too long to send over the Dot\'s USB console; use an '
+             'ed25519 key (ssh-keygen -t ed25519) or an RSA key of 4096 bits or fewer' % len(pub))
+
+
 def rescue_setup(a, serial, console, pub, name):
     """Over the rescue's USB console: the Home Assistant key and name, the SSH key, Wi-Fi and SSH. Returns
     the address, the key and a known_hosts file holding the rescue's host key."""
@@ -456,10 +513,7 @@ def rescue_setup(a, serial, console, pub, name):
            % (STATE, STATE, shlex.quote(key), STATE, shlex.quote(name), STATE, STATE, STATE), 15,
            'writing the key and name', secrets=(key,))
     note('Home Assistant key kept in %s' % keep)
-    q = shlex.quote(pub)
-    run_ok(console, 'umask 077; mkdir -p %s/ssh /data/techo5-linux && for f in %s/ssh/authorized_keys '
-           '/data/techo5-linux/authorized_keys; do grep -qxF -- %s $f 2>/dev/null || echo %s >> $f || exit 1; done; sync'
-           % (STATE, STATE, q, q), 15, 'writing the SSH key')
+    run_ok(console, ssh_key_command(pub), 15, 'writing the SSH key')
 
     wifi_key = None
     if a.wifi:
@@ -517,6 +571,8 @@ def main():
     ap.add_argument('--firebreak', required=True, help="a firebreak checkout (Gamer92000's, with the laser route), uv synced")
     ap.add_argument('--laser-os-builder', required=True, help="a laser-os-builder checkout (Gamer92000's)")
     ap.add_argument('--rootfs', help="build-dot-rootfs.py --board brownie's tarball (needed unless --dry-run or --select-a)")
+    ap.add_argument('--wpa-supplicant', help="the patched wpa_supplicant for the rescue's Wi-Fi (default: the one "
+                    "in --rootfs, else build/wpa_supplicant/wpa_supplicant from build-wpa-supplicant.sh)")
     ap.add_argument('--work', default=os.path.join(repo_root(), 'brownie-work'), help='where the OTA and the built images go')
     ap.add_argument('--name', help='the name Home Assistant shows (default: asked, "Echo Dot")')
     ap.add_argument('--wifi', help="the Wi-Fi network's name; its passphrase is asked for (default: the one the rescue already has)")
@@ -562,6 +618,7 @@ def main():
         if not a.ssh_key:
             fail('--ssh-key is needed: the root filesystem goes over SSH to the rescue')
         pub = read_pubkey(a.ssh_key)
+        check_ssh_key_fits(pub)
         a.identity = os.path.expanduser(a.identity or (a.ssh_key[:-4] if a.ssh_key.endswith('.pub') else ''))
         if not a.identity or not os.path.isfile(a.identity):
             fail('the private key for the push was not found; give --identity')

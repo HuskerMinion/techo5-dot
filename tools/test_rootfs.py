@@ -417,6 +417,21 @@ class Image(unittest.TestCase):
         self.assertIn('vendorwake-exec', rsrc)
         self.assertIn('techo5-vendor-wake-adopt', rsrc)
 
+    def test_release_ships_the_echo_pop(self):
+        # The Echo Pop's daemon, root filesystem, two kernels and their source are published, signed into
+        # the manifest under its own key, and the kernels only with the sha256 their build logged.
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        names = rsrc[rsrc.index('$names = '):rsrc.index('if ($ThirdPartySources) {', rsrc.index('$names = '))]
+        for asset in ("'echod-arm64-churro'", '"techo5-churro-rootfs-$Version.tar.gz"', "'boot-churro-techo5.fit'",
+                      "'boot-churro-flash.fit'", "'linux-6.18.56-techo5-mt8519-source.tar.xz'"):
+            self.assertIn(asset, names)
+        self.assertIn("-arm64-churro (Join-Path $out 'echod-arm64-churro') -rootfs-arm64-churro $rootfsChurro", rsrc)
+        self.assertIn("-asset (Join-Path $out 'boot-churro-techo5.fit') -asset (Join-Path $out 'boot-churro-flash.fit')", rsrc)
+        self.assertIn('Sha256 is required', rsrc)
+        self.assertIn("Assert-PrebuiltIs $PrebuiltArm64Churro 'echod-arm64-churro'", rsrc)
+        self.assertIn('--board churro --daemon', rsrc)
+
     def test_churro_boot_panics_on_oops(self):
         import subprocess
         path = os.path.join(HERE, 'linux', 'rootfs-churro', 'etc', 'techo5', 'boot.sh')

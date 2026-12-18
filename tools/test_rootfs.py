@@ -417,6 +417,21 @@ class Image(unittest.TestCase):
         self.assertIn('vendorwake-exec', rsrc)
         self.assertIn('techo5-vendor-wake-adopt', rsrc)
 
+    def test_churro_boot_panics_on_oops(self):
+        import subprocess
+        path = os.path.join(HERE, 'linux', 'rootfs-churro', 'etc', 'techo5', 'boot.sh')
+        r = subprocess.run(['sh', '-n', path], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(path, encoding='utf-8') as f:
+            boot = f.read()
+        panic_line = '[ -w /proc/sys/kernel/panic ] && echo 10 > /proc/sys/kernel/panic'
+        oops_line = '[ -w /proc/sys/kernel/panic_on_oops ] && echo 1 > /proc/sys/kernel/panic_on_oops'
+        self.assertIn(panic_line, boot)
+        self.assertIn(oops_line, boot)
+        self.assertLess(boot.index('mounted /proc'), boot.index(panic_line))
+        self.assertLess(boot.index(panic_line), boot.index(oops_line))
+        self.assertLess(boot.index(oops_line), boot.index('mounted /sys'))
+
 
 if __name__ == '__main__':
     unittest.main()

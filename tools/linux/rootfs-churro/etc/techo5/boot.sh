@@ -35,6 +35,10 @@ done
 # Kernel addresses hidden from everyone, root included (as TECHO5's Show images): the Pop runs the mainline
 # hardening rules, which echod's security check holds it to.
 [ -w /proc/sys/kernel/kptr_restrict ] && echo 2 > /proc/sys/kernel/kptr_restrict
+# An oops that dies holding a kernel lock (such as sysctl_lock) otherwise leaves Wi-Fi and SSH spun up
+# until the power is pulled: set the 10-second panic timeout and turn oopses into panics so it restarts.
+[ -w /proc/sys/kernel/panic ] && echo 10 > /proc/sys/kernel/panic
+[ -w /proc/sys/kernel/panic_on_oops ] && echo 1 > /proc/sys/kernel/panic_on_oops
 mounted /sys || $BB mount -t sysfs sysfs /sys
 mounted /dev || $BB mount -t devtmpfs devtmpfs /dev 2>/dev/null || $BB mount -t tmpfs -o mode=0755 tmpfs /dev
 # /dev/null has to be the device, first thing on the fresh /dev: everything from here on writes to

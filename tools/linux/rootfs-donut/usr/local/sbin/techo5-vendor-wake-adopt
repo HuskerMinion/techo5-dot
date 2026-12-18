@@ -1,5 +1,5 @@
 #!/bin/sh
-# techo5-vendor-wake-adopt [--locales en-US,en-GB]: adopt Amazon's Pryon wake-word
+# techo5-vendor-wake-adopt [--locales en-US,en-GB] [--words COMPUTER,ECHO]: adopt Amazon's Pryon wake-word
 # engine and Alexa models from Fire OS's active A/B system partition on the Echo Dot
 # 3rd gen (donut) and Echo Input (cupcake) into /store/techo5/vendor-wake, on demand.
 #
@@ -27,7 +27,7 @@ MNT_MADE=
 MOUNTED=
 
 usage() {
-	echo "usage: techo5-vendor-wake-adopt [--locales en-US,en-GB]" >&2
+	echo "usage: techo5-vendor-wake-adopt [--locales en-US,en-GB] [--words COMPUTER,ECHO]" >&2
 	exit 2
 }
 
@@ -93,8 +93,18 @@ lock_vendor_wake() {
 	fi
 }
 
+# Validate --words: keyword folder names (A-Z, 0-9, _), comma-separated; vendorwake-exec checks them again.
+valid_words() {
+	case "$1" in
+	"" | ,* | *, | *,,* | *[!A-Z0-9_,]*) return 1 ;;
+	esac
+	return 0
+}
+
 LOCALES=
 seen_locales=
+WORDS=
+seen_words=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--locales)
@@ -109,6 +119,18 @@ while [ $# -gt 0 ]; do
 		seen_locales=1
 		shift
 		;;
+	--words)
+		[ -z "$seen_words" ] && [ $# -ge 2 ] || usage
+		WORDS=$2
+		seen_words=1
+		shift 2
+		;;
+	--words=*)
+		[ -z "$seen_words" ] || usage
+		WORDS=${1#--words=}
+		seen_words=1
+		shift
+		;;
 	*)
 		usage
 		;;
@@ -117,6 +139,9 @@ done
 
 if [ -n "$seen_locales" ]; then
 	valid_locales "$LOCALES" || { echo "techo5-vendor-wake-adopt: invalid --locales value" >&2; exit 2; }
+fi
+if [ -n "$seen_words" ]; then
+	valid_words "$WORDS" || { echo "techo5-vendor-wake-adopt: invalid --words value" >&2; exit 2; }
 fi
 
 [ "$(bb id -u)" = 0 ] || { echo "techo5-vendor-wake-adopt: must run as root" >&2; exit 2; }
@@ -171,11 +196,11 @@ if [ ! -e "$MNT/system/lib/libpryon.so" ]; then
 fi
 
 rc=0
-if [ -n "$LOCALES" ]; then
-	bb timeout -s KILL 120 /usr/local/lib/techo5/vendorwake-exec adopt --system "$MNT/system" --store "$S" --locales "$LOCALES" || rc=$?
-else
-	bb timeout -s KILL 120 /usr/local/lib/techo5/vendorwake-exec adopt --system "$MNT/system" --store "$S" || rc=$?
-fi
+set -- --system "$MNT/system" --store "$S"
+[ -n "$LOCALES" ] && set -- "$@" --locales "$LOCALES"
+# The words the store holds are kept by vendorwake-exec; these are the ones newly ticked.
+[ -n "$WORDS" ] && set -- "$@" --words "$WORDS"
+bb timeout -s KILL 120 /usr/local/lib/techo5/vendorwake-exec adopt "$@" || rc=$?
 
 unmount_system
 if [ "$rc" = 0 ]; then

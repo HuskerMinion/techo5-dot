@@ -328,6 +328,18 @@ class Image(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, board)
                 self.assertIn('must run as root', r.stderr, board)
 
+
+    def test_vendorwake_reader_data(self):
+        """The setup page's reader goes in from beside pryon_stream when built, and is left out when not."""
+        with tempfile.TemporaryDirectory() as d:
+            ps = os.path.join(d, 'pryon_stream')
+            open(ps, 'wb').close()
+            self.assertEqual(build.vendorwake_reader_data(ps), [])
+            for n in build.VENDORWAKE_READER:
+                open(os.path.join(d, n), 'wb').close()
+            self.assertEqual(build.vendorwake_reader_data(ps), [
+                '--data', os.path.join(d, 'vendorwake.wasm.gz') + '=/usr/local/lib/techo5/vendorwake.wasm.gz',
+                '--data', os.path.join(d, 'wasm_exec.js') + '=/usr/local/lib/techo5/wasm_exec.js'])
     def test_vendor_wake_helpers_go_in_image(self):
         import sys
         import tarfile

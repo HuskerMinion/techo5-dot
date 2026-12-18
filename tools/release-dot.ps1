@@ -302,6 +302,7 @@ if ($IsLinux) {
     }
     Copy-Item (Join-Path $vwOut 'pryon_stream') $pryonOut -Force
     Copy-Item (Join-Path $vwOut 'vendorwake-exec') $vwExecOut -Force
+    foreach ($f in 'vendorwake.wasm.gz', 'wasm_exec.js') { Copy-Item (Join-Path $vwOut $f) (Join-Path (Join-Path $root 'bin') $f) -Force }
 } else {
     $hostTag = if ($IsMacOS) { 'darwin-x86_64' } else { 'windows-x86_64' }
     $toolchain = Join-Path (Join-Path (Join-Path (Join-Path $Ndk 'toolchains') 'llvm') 'prebuilt') (Join-Path $hostTag 'bin')
@@ -329,6 +330,24 @@ if ($IsLinux) {
     } finally {
         $env:GOOS = $null; $env:GOARCH = $null; $env:GOARM = $null; $env:CGO_ENABLED = $null
     }
+    # The setup page's reader: the same extractor as WebAssembly, read in the owner's browser.
+    $wasmBuilt = Join-Path $vwOut 'vendorwake.wasm'
+    $env:GOOS = 'js'; $env:GOARCH = 'wasm'; $env:CGO_ENABLED = '0'
+    try {
+        Push-Location (Join-Path $Techo5 'echod')
+        & $Go build -trimpath -ldflags '-s -w' -o $wasmBuilt ./cmd/vendorwake-wasm
+        if ($LASTEXITCODE -ne 0) { throw 'vendorwake-wasm build failed' }
+        Pop-Location
+    } finally {
+        $env:GOOS = $null; $env:GOARCH = $null; $env:CGO_ENABLED = $null
+    }
+    $wasmBytes = [IO.File]::ReadAllBytes($wasmBuilt)
+    $gzOut = [IO.File]::Create((Join-Path (Join-Path $root 'bin') 'vendorwake.wasm.gz'))
+    try {
+        $gz = New-Object IO.Compression.GZipStream($gzOut, [IO.Compression.CompressionLevel]::Optimal)
+        $gz.Write($wasmBytes, 0, $wasmBytes.Length); $gz.Dispose()
+    } finally { $gzOut.Dispose() }
+    Copy-Item (Join-Path (& $Go env GOROOT) 'lib/wasm/wasm_exec.js') (Join-Path (Join-Path $root 'bin') 'wasm_exec.js') -Force
     Copy-Item $pryonBuilt $pryonOut -Force
     Copy-Item $execBuilt $vwExecOut -Force
 }

@@ -106,6 +106,22 @@ def resolve_vendorwake(pryon_stream=None, vendorwake_exec=None, techo5=None, bui
     return ps, ve
 
 
+# The setup page's reader (TECHO5 cmd/vendorwake-wasm and Go's loader for it), served from beside the
+# helpers: a Fire OS file is read on the owner's computer instead of the Dot (0644).
+VENDORWAKE_READER = ('vendorwake.wasm.gz', 'wasm_exec.js')
+
+
+def vendorwake_reader_data(pryon_stream):
+    """mkrootfs.py --data arguments for the setup page's reader, from beside pryon_stream (build.sh
+    writes them there). A build without them still works: the page reads files on the Dot instead."""
+    out = []
+    for name in VENDORWAKE_READER:
+        src = os.path.join(os.path.dirname(os.path.abspath(pryon_stream)), name)
+        if os.path.isfile(src):
+            out += ['--data', '%s=/usr/local/lib/techo5/%s' % (src, name)]
+    return out
+
+
 def vendorwake_adds(pryon_stream, vendorwake_exec):
     """mkrootfs.py --add arguments (mode 0755, root-owned) for pryon_stream and vendorwake-exec.
     Stops the build with a clear message if either helper binary is missing."""
@@ -237,7 +253,7 @@ def main():
         if not os.path.exists(f):
             sys.exit('missing %s (docs/building.md says how to fetch or build it)' % f)
     pryon_stream, vendorwake_exec = resolve_vendorwake(a.pryon_stream, a.vendorwake_exec, a.techo5)
-    vw_adds = vendorwake_adds(pryon_stream, vendorwake_exec)
+    vw_adds = vendorwake_adds(pryon_stream, vendorwake_exec) + vendorwake_reader_data(pryon_stream)
     print('btbridge: %s' % btbridge_text(a.btbridge))
     # The wake word models every unit offers: boot.sh adds any a unit is missing.
     models = [m for m in sorted(glob.glob(j(a.inputs, 'models', '*.tflite')) + glob.glob(j(a.inputs, 'models', '*.json')))

@@ -29,7 +29,9 @@ back the last image that booted healthy.
 On the Echo Dot 5th gen (cannoli) the boot image is the UBI volume boot_b on NAND. It is built as the installer
 builds it, from the unit's own backup (backups/<serial>/m0, kept by tools/install-cannoli.py), checked against
 the volume and U-Boot's read length, and written with the unit's `ubiblock update` after the old one is kept
-(boot_b-prev.img in the store and here) and read back by sha256. The unit is not rebooted by it.
+(boot_b-prev.img in the store and here) and read back by sha256. The unit is not rebooted by it. An image
+on the unit without cannoli_hwfixup.ko (no sound card, no LED ring) is refused unless --hwfixup adds the
+module (a ramdisk change to accept) or --no-hwfixup keeps it without one.
 
 On the Echo Dot 4th gen (brownie) the boot image is likewise the UBI volume boot_b on NAND (signed 8349
 kernel and device tree, shell-only ramdisk; Wi-Fi, SSH and DSP firmware remain in system_b's payload). It is
@@ -71,7 +73,11 @@ def main():
     ap.add_argument('--inputs', default=default_dir('TECHO5_INPUTS', 'inputs'),
                     help="Echo Dot 4th / 5th gen: the build inputs (docs/building.md)")
     ap.add_argument('--boot', help="Echo Dot 4th gen: Fire OS 8349's stock boot.img (default <backups>/<serial>/ or brownie-work/unit/boot.img)")
-    ap.add_argument('--hwfixup', help='Echo Dot 5th gen: cannoli_hwfixup.ko (default build/cannoli-hwfixup/, else <backups>/<serial>/builds/)')
+    ap.add_argument('--hwfixup', help='Echo Dot 5th gen: cannoli_hwfixup.ko (default build/cannoli-hwfixup/, else <backups>/<serial>/builds/, '
+                    'when the image on the unit has one; added to an image without one only when given)')
+    ap.add_argument('--no-hwfixup', action='store_true',
+                    help='Echo Dot 5th gen: rebuild an image that has no cannoli_hwfixup.ko without one (no speaker, '
+                         'microphones, wake word or LED ring); without this or --hwfixup such an image is refused')
     ap.add_argument('--wpa-supplicant', help="Echo Dot 5th gen: build-wpa-supplicant.sh's (default build/wpa_supplicant/)")
     ap.add_argument('--dry-run', action='store_true',
                     help="Echo Dot 4th / 5th gen: every read-only and local step, then stop: nothing is written to the unit or to --backups")
@@ -142,10 +148,10 @@ def main():
         if a.stage_only:
             if not a.stage:
                 fail('--stage-only requires --stage <rootfs.tar.gz>')
-            if (a.accept_ramdisk_changes or a.hwfixup or a.hwfixup_args is not None or
+            if (a.accept_ramdisk_changes or a.hwfixup or a.no_hwfixup or a.hwfixup_args is not None or
                     a.bundle or a.wpa_supplicant or a.keep):
                 fail('--stage-only does not rebuild boot_b; leave out --accept-ramdisk-changes, --hwfixup, '
-                     '--hwfixup-args, --bundle, --wpa-supplicant and --keep')
+                     '--no-hwfixup, --hwfixup-args, --bundle, --wpa-supplicant and --keep')
             update_boot_cannoli.stage_only(a, ssh, remote, os.path.dirname(HERE))
             return
         update_boot_cannoli.update(a, ssh, remote, os.path.dirname(HERE))
@@ -157,8 +163,9 @@ def main():
         import update_boot_brownie
         if a.kernel or a.no_bluetooth_kernel or a.linux_61 or a.linux_318:
             fail('the Echo Dot 4th gen keeps the unit\'s own kernel; leave out --kernel, --no-bluetooth-kernel, --linux-61 and --linux-318')
-        if a.hwfixup or a.hwfixup_args is not None or a.bundle or a.wpa_supplicant:
-            fail('the Echo Dot 4th gen has no hwfixup, bundle or wpa_supplicant in boot_b; leave out --hwfixup, --hwfixup-args, --bundle and --wpa-supplicant')
+        if a.hwfixup or a.no_hwfixup or a.hwfixup_args is not None or a.bundle or a.wpa_supplicant:
+            fail('the Echo Dot 4th gen has no hwfixup, bundle or wpa_supplicant in boot_b; leave out --hwfixup, --no-hwfixup, '
+                 '--hwfixup-args, --bundle and --wpa-supplicant')
         if a.forget_previous:
             if a.dry_run:
                 fail('--forget-previous removes a file and cannot be combined with --dry-run')

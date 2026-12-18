@@ -26,7 +26,10 @@ What it does, stopping at the first thing not right:
      computes itself; a rooted 8349 unit whose brhgptlk copies still hold the launch BL2 is asked before
      they are written (8349's image checked first)
   5. builds slot B's image from that backup (tools/linux/build-cannoli-image.py) and the Bluetooth
-     payload (tools/linux/build-cannoli-bt-payload.py)
+     payload (tools/linux/build-cannoli-bt-payload.py). The image needs cannoli_hwfixup.ko, built here
+     (tools/linux/build-cannoli-hwfixup.sh, from the step 4 backup) and never in the release: a real run
+     without it stops after step 4, before slot B is built, unless --no-hwfixup is passed, since slot B
+     would have no sound or LED ring
   6. asks for the name, Wi-Fi and Home Assistant key as install-dot.py does
   7. writes any brhgptlk copies from TWRP, then boot_b from Fire OS, each read back, and unpacks the root
      filesystem and the Bluetooth payload onto userdata
@@ -957,7 +960,11 @@ def main():
                     help='answer the question before an earlier slot b is removed to make room with yes')
     ap.add_argument('--rootfs', help="build-dot-rootfs.py --board cannoli's tarball (default build/techo5-cannoli-rootfs.tar.gz)")
     ap.add_argument('--rescue-only', action='store_true', help='no root filesystem: slot B boots the rescue environment')
-    ap.add_argument('--hwfixup', help='cannoli_hwfixup.ko (default build/cannoli-hwfixup/, else <unit>/builds/)')
+    ap.add_argument('--hwfixup', help='cannoli_hwfixup.ko (default build/cannoli-hwfixup/, else <unit>/builds/); '
+                    'a real run stops without one (tools/linux/build-cannoli-hwfixup.sh)')
+    ap.add_argument('--no-hwfixup', action='store_true',
+                    help='build slot B without cannoli_hwfixup.ko: it boots with no speaker, microphones, wake word '
+                         'or LED ring (#132)')
     ap.add_argument('--hwfixup-args', default='',
                     help="the module's parameters at boot, e.g. ring=/soc/i2c@10019100/lp5036@31 (#780)")
     ap.add_argument('--no-bluetooth', action='store_true', help='leave out the Bluetooth payload')
@@ -1008,6 +1015,8 @@ def main():
                                         if not units else 'several are: ' + ', '.join(u[0] for u in units)))
         a.serial = units[0][0]
     a.unit = os.path.abspath(a.unit or os.path.join(os.path.dirname(repo_root()), 'cannoli-' + a.serial))
+    # Said before anything touches the unit: without the module slot B comes up with no sound card and no ring.
+    hwfixup = find_hwfixup(a, repo_root())
     bundle = a.bundle or os.path.join(a.unit, 'bundle')
     if a.bundle:
         check_bundle(a.bundle, a.serial)
@@ -1167,6 +1176,7 @@ def main():
             fail('the unit has no %s volume' % name)
     with open(files['boot_a'], 'rb') as f:
         check_boot_a(fit_image(f.read()), *build_of(props))
+    need_hwfixup(a, hwfixup, m0)
     bl2 = {}
     for name in BRHGPTLK:
         with open(files[name], 'rb') as f:
@@ -1221,14 +1231,15 @@ def main():
     builds = os.path.join(root, 'builds')
     os.makedirs(builds, exist_ok=True)
     image = os.path.join(builds, 'techo5-cannoli-boot_b.img')
-    hwfixup = a.hwfixup or first_file(os.path.join(repo_root(), 'build', 'cannoli-hwfixup', 'cannoli_hwfixup.ko'),
-                                      os.path.join(a.unit, 'builds', 'cannoli_hwfixup.ko'))
     cmd = [sys.executable, os.path.join(HERE, 'linux', 'build-cannoli-image.py'), '--unit', root, '--inputs', a.inputs,
            '--boot', files['boot_a'], '--uboot', files['uboot_b'], '-o', image]
     if hwfixup:
         cmd += ['--hwfixup', hwfixup]
         if a.hwfixup_args:
             cmd += ['--hwfixup-args', a.hwfixup_args]
+    else:
+        # build-cannoli-image.py would take build/cannoli-hwfixup/ by itself: point it at nothing.
+        cmd += ['--hwfixup', os.path.join(builds, 'no-hwfixup.ko')]
     run_tool(cmd, 'the slot-B image')
     with open(image, 'rb') as f:
         if not is_techo5_fit(f.read()):
@@ -1274,6 +1285,8 @@ def main():
         print('\nDry run: checks, backups and builds done; nothing written to %s.' % a.serial)
         print('  backup:          %s' % m0)
         print('  slot-B image:    %s' % image)
+        print('  hwfixup:         %s' % (hwfixup or ('none (--no-hwfixup)' if a.no_hwfixup else
+                                                   'none yet: a real run needs it (tools/linux/build-cannoli-hwfixup.sh)')))
         print('  Bluetooth:       %s' % (bt or 'none'))
         print('  root filesystem: %s' % (rootfs or 'none'))
         if flash_brhgptlk_needed:
@@ -1588,6 +1601,48 @@ def write_bytes(path, data):
     with open(tmp, 'wb') as f:
         f.write(data)
     os.replace(tmp, path)
+
+
+HWFIXUP_MISSING = ('without it slot B boots with no speaker, microphones, wake word or LED ring (#132). It is never '
+                   'in the release: tools/linux/build-cannoli-hwfixup.sh builds it into build/cannoli-hwfixup/ '
+                   '(docs/building.md, "Kernel modules"), from the unit\'s stock boot FIT and modules in the backup '
+                   'this installer takes (backups/<serial>/m0/), or pass --hwfixup <file>')
+
+
+def find_hwfixup(a, repo):
+    """The cannoli_hwfixup.ko slot B is built with: --hwfixup, else build/cannoli-hwfixup/, else <unit>/builds/;
+    None with --no-hwfixup or when there is none yet (said here; need_hwfixup() stops a real run once the backup
+    it is built from is taken). Without the module U-Boot's disabled nodes stay disabled on a slot-B boot: no
+    sound card and no LED ring. build-cannoli-image.py takes an image without it with only a note."""
+    if a.hwfixup and a.no_hwfixup:
+        fail('--hwfixup and --no-hwfixup cannot go together. Nothing was written.')
+    if a.hwfixup:
+        if not os.path.isfile(a.hwfixup):
+            fail('no %s (--hwfixup). Nothing was written.' % a.hwfixup)
+        return a.hwfixup
+    if a.no_hwfixup:
+        note('--no-hwfixup: slot B is built without cannoli_hwfixup.ko, so it has no speaker, microphones, wake '
+             'word or LED ring')
+        return None
+    places = (os.path.join(repo, 'build', 'cannoli-hwfixup', 'cannoli_hwfixup.ko'),
+              os.path.join(a.unit, 'builds', 'cannoli_hwfixup.ko'))
+    found = first_file(*places)
+    if not found:
+        note('no cannoli_hwfixup.ko (%s): %s. %s' % (
+            ' or '.join(places), HWFIXUP_MISSING,
+            'This dry run goes on without it.' if a.dry_run else
+            'This run stops once the backup is taken, before slot B is built or anything is written to it.'))
+    return found
+
+
+def need_hwfixup(a, hwfixup, m0):
+    """A real run stops here without the module, unless --no-hwfixup: after the backup it is built from, before
+    slot B is built, the BL2 question or anything written for TECHO5."""
+    if hwfixup or a.no_hwfixup or a.dry_run:
+        return
+    fail('no cannoli_hwfixup.ko: %s. The backup is in %s now (the boot_a row of ubi-sha256.txt names the stock boot '
+         'FIT, and modules/ holds the stock modules): build the module from it and run this again. --no-hwfixup '
+         'installs without it anyway. Slot B was not written.' % (HWFIXUP_MISSING, m0))
 
 
 def first_file(*paths):

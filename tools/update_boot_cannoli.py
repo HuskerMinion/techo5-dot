@@ -52,6 +52,9 @@ def is_techo5_fit(tool, fit):
     return rd is not None and b'techo5-cannoli' in rd
 
 
+HWFIXUP_FILES = ('lib/modules/techo5/cannoli_hwfixup.ko', 'lib/modules/techo5/cannoli_hwfixup.args')
+
+
 def current_hwfixup(tool, fit):
     """(has the module, its arguments) of the image the unit boots now."""
     rd = ramdisk_of(tool, fit) or b''
@@ -208,18 +211,35 @@ def update(a, ssh, remote, repo_root):
     if kept_libs:
         note('rescue libraries: %d entries kept from the image the unit boots now' % kept_lib_count)
     hwfixup = a.hwfixup
-    if not hwfixup and has_hw:
-        # Only when the unit's image has the module is one picked up from build/; never added to one without.
-        for p in (os.path.join(repo_root, 'build', 'cannoli-hwfixup', 'cannoli_hwfixup.ko'),
-                  os.path.join(unit, 'builds', 'cannoli_hwfixup.ko')):
-            if os.path.exists(p):
-                hwfixup = p
-                break
-    if not has_hw and not a.hwfixup:
-        note('the image on the unit has no cannoli_hwfixup.ko: none is added (--hwfixup adds one)')
+    no_hw = getattr(a, 'no_hwfixup', False)
+    if hwfixup and no_hw:
+        fail('--hwfixup and --no-hwfixup cannot go together; nothing was written')
+    if hwfixup and not os.path.isfile(hwfixup):
+        fail('no %s (--hwfixup); nothing was written' % hwfixup)
+    if has_hw and no_hw:
+        fail('the image on the unit carries cannoli_hwfixup.ko (ring, speaker, microphones): --no-hwfixup would take '
+             'it out; nothing was written')
+    built = [p for p in (os.path.join(repo_root, 'build', 'cannoli-hwfixup', 'cannoli_hwfixup.ko'),
+                         os.path.join(unit, 'builds', 'cannoli_hwfixup.ko')) if os.path.exists(p)]
+    if not hwfixup and has_hw and built:
+        # Only when the unit's image has the module is one picked up from build/; one is added to an image
+        # without it only by --hwfixup, a ramdisk change a --dry-run lists to accept.
+        hwfixup = built[0]
     if has_hw and not hwfixup:
         fail('the image on the unit carries cannoli_hwfixup.ko (ring, speaker, microphones) and there is none to '
              'build the new one with: build it (tools/linux/build-cannoli-hwfixup.sh) or pass --hwfixup; nothing was written')
+    if not has_hw and not hwfixup:
+        if not no_hw:
+            # #132: an image built without the module has no sound card and no ring. Rebuilding it the same
+            # way would keep that without a word, so the choice is asked for.
+            fail('the image on the unit has no cannoli_hwfixup.ko, so slot B runs with no speaker, microphones, wake '
+                 'word or LED ring. Build it (tools/linux/build-cannoli-hwfixup.sh, docs/building.md) and pass '
+                 '--hwfixup %s (a --dry-run lists the ramdisk change to accept with --accept-ramdisk-changes), or '
+                 'pass --no-hwfixup to keep the image without it; nothing was written'
+                 % (built[0] if built else 'build/cannoli-hwfixup/cannoli_hwfixup.ko'))
+        note('--no-hwfixup: the image on the unit has no cannoli_hwfixup.ko and none is added')
+    elif not has_hw:
+        note('cannoli_hwfixup.ko is added: %s (the image on the unit has none)' % hwfixup)
     args = a.hwfixup_args if a.hwfixup_args is not None else hw_args
     cmd = [sys.executable, os.path.join(HERE, 'linux', 'build-cannoli-image.py'), '--unit', unit, '--inputs', a.inputs,
            '--boot', boot_a, '--uboot', uboot_b, '--wpa-supplicant', wpa, '-o', image]
@@ -249,7 +269,10 @@ def update(a, ssh, remote, repo_root):
         fail('the new image is %d bytes; U-Boot reads only %d of boot_b; nothing was written' % (len(new), limit))
     old_idx, new_idx = ramdisk_index(tool, cur), ramdisk_index(tool, new)
     new_rd = ramdisk_of(tool, new) or b''
-    ubi.check_ramdisk_diff(a, old_idx, new_idx, old_rd, new_rd, dry)
+    # The module going into an image without one is an added file under lib/modules/, which the guard would
+    # refuse whatever was accepted: added (never changed or removed), it goes through the digest instead.
+    ubi.check_ramdisk_diff(a, old_idx, new_idx, old_rd, new_rd, dry,
+                           may_add=HWFIXUP_FILES if hwfixup and not has_hw else ())
     stage_unit = None
     if stage_path:
         if not ubi.ramdisk_supports_inplace(new_rd):

@@ -496,10 +496,11 @@ def replaced_libraries(old_ramdisk, new_ramdisk):
     return replaced
 
 
-def split_problems(problems, extra=(), replaced=()):
-    """(critical lines, other lines): the first always stop an update, the second only until accepted."""
+def split_problems(problems, extra=(), replaced=(), may_add=()):
+    """(critical lines, other lines): the first always stop an update, the second only until accepted.
+    may_add names critical files that may be added (never changed or removed), as other lines."""
     crit = [p for p in problems
-            if critical(line_name(p))
+            if (critical(line_name(p)) and not (p.startswith('added: ') and line_name(p) in may_add))
             or (p.startswith('missing: ') and library(line_name(p), extra) and line_name(p) not in replaced)]
     return crit, [p for p in problems if p not in crit]
 
@@ -1077,11 +1078,12 @@ def read_current_boot_b(ssh, remote, tool, dev, read_bytes, out_dir, is_techo5_f
     return cur, prev_local
 
 
-def check_ramdisk_diff(a, old_idx, new_idx, old_rd, new_rd, dry):
-    """Enforce the critical-file guard and the --accept-ramdisk-changes digest against the old ramdisk."""
+def check_ramdisk_diff(a, old_idx, new_idx, old_rd, new_rd, dry, may_add=()):
+    """Enforce the critical-file guard and the --accept-ramdisk-changes digest against the old ramdisk.
+    may_add: critical files the caller allows to be added, which then need the digest like any other change."""
     extra = critical_deps(old_rd) | critical_deps(new_rd)
     replaced = replaced_libraries(old_rd, new_rd)
-    crit, other = split_problems(ramdisk_problems(old_idx, new_idx), extra, replaced)
+    crit, other = split_problems(ramdisk_problems(old_idx, new_idx), extra, replaced, may_add)
     if crit:
         fail('the new ramdisk loses or changes what the rescue environment needs (Wi-Fi, SSH, the shell, the '
              "unit's drivers); nothing was written:\n   " + '\n   '.join(short(l) for l in crit + other))

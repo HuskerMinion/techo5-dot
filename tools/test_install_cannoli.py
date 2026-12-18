@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -354,6 +355,11 @@ class Simulated(unittest.TestCase):
         os.makedirs(self.inputs)
         with open(os.path.join(self.inputs, 'busybox.static'), 'wb') as f:
             f.write(b'\x7fELF busybox')
+        # A unit folder with its cannoli_hwfixup.ko, as a real run needs (#132).
+        self.hwfixup = os.path.join(self.d, 'unit', 'builds', 'cannoli_hwfixup.ko')
+        os.makedirs(os.path.dirname(self.hwfixup))
+        with open(self.hwfixup, 'wb') as f:
+            f.write(b'\x7fELF hwfixup')
         self.env = dict(os.environ, TECHO5_SIM_M0=self.m0, TECHO5_SIM_SERIAL=SERIAL, TECHO5_SIM_DIR=os.path.join(self.d, 'sim'),
                         TECHO5_NO_PROMPT='1', TECHO5_BACKUPS=os.path.join(self.d, 'backups'))
 
@@ -548,13 +554,13 @@ class Simulated(unittest.TestCase):
         self.assertRegex(out, r'firebreak unlock --device cannoli\b')
         self.assertNotIn(ic.FIREBREAK_8888_GUIDE, out)
 
-    def main_rooted(self, build, number, fits):
+    def main_rooted(self, build, number, fits, *extra, dry_run=True):
         """main() in this process on a rooted unit with 8349's protected volumes, the table's boot FITs
         pointed at fits ({build: FIT}), up to the slot-B image build, which stands in by raising."""
         self.sim_env()
         os.environ.update(TECHO5_SIM_STATE='rooted', TECHO5_SIM_BUILD=build, TECHO5_SIM_NUMBER=number)
         table = {k: v[:3] + (hashlib.sha256(fits[k]).hexdigest(),) for k, v in ic.FIRE_OS_BUILDS.items()}
-        built = []
+        built = self.built = []
 
         class Built(Exception):
             pass
@@ -563,8 +569,8 @@ class Simulated(unittest.TestCase):
             built.append(cmd)
             raise Built()
         argv = ['install-cannoli.py', '--adb', SIM, '--serial', SERIAL, '--unit', os.path.join(self.d, 'unit'),
-                '--inputs', self.inputs, '--firebreak', self.d, '--dry-run', '--name', 'Test',
-                '--backups', os.path.join(self.d, 'backups')]
+                '--inputs', self.inputs, '--firebreak', self.d, '--name', 'Test',
+                '--backups', os.path.join(self.d, 'backups')] + (['--dry-run'] if dry_run else []) + list(extra)
         with mock.patch.dict(ic.FIRE_OS_BUILDS, table), \
                 mock.patch.object(ic, 'prerequisites_8349', lambda unit: {k: True for k in ic.PREREQUISITES}), \
                 mock.patch.object(ic, 'check_bl2_image', lambda path: None), \
@@ -715,6 +721,75 @@ class Simulated(unittest.TestCase):
             except Ran:
                 pass
         return ran
+
+    def hwfixup_args(self, dry_run=False):
+        return SimpleNamespace(hwfixup=None, no_hwfixup=False, dry_run=dry_run, unit=os.path.join(self.d, 'unit'))
+
+    def test_hwfixup_is_found_in_build_then_the_unit_folder(self):
+        repo = os.path.join(self.d, 'repo')
+        self.assertEqual(ic.find_hwfixup(self.hwfixup_args(), repo), self.hwfixup)
+        built = os.path.join(repo, 'build', 'cannoli-hwfixup', 'cannoli_hwfixup.ko')
+        os.makedirs(os.path.dirname(built))
+        open(built, 'wb').close()
+        self.assertEqual(ic.find_hwfixup(self.hwfixup_args(), repo), built)
+
+    def test_without_hwfixup_it_is_said_up_front(self):
+        os.remove(self.hwfixup)
+        for dry, then in ((False, 'This run stops once the backup is taken'), (True, 'This dry run goes on without it')):
+            with mock.patch('sys.stdout', io.StringIO()) as out:
+                self.assertIsNone(ic.find_hwfixup(self.hwfixup_args(dry_run=dry), os.path.join(self.d, 'repo')))
+            for text in ('no cannoli_hwfixup.ko', 'no speaker, microphones, wake word or LED ring', 'never in the release',
+                         'tools/linux/build-cannoli-hwfixup.sh', '--hwfixup <file>', then):
+                self.assertIn(text, out.getvalue())
+
+    def test_a_real_run_without_hwfixup_stops_after_the_backup_before_slot_b(self):
+        # #132: a slot B built without the module boots with no sound card and no ring, and the image builder
+        # only notes it. A real run stops once the backup the module is built from is taken.
+        os.remove(self.hwfixup)
+        fits = {8349: self.unit_boot_a(), 8888: ic.fit_image(fit(b'other build' * 30))}
+        with mock.patch.object(ic, 'repo_root', lambda: os.path.join(self.d, 'repo')), \
+                mock.patch('sys.stdout', io.StringIO()):
+            with self.assertRaises(techo5lib.Fail) as e:
+                self.main_rooted('NS6575/8349', '0013323246980', fits, dry_run=False)
+        for text in ('no cannoli_hwfixup.ko', 'tools/linux/build-cannoli-hwfixup.sh', '--no-hwfixup',
+                     os.path.join(self.d, 'backups', SERIAL, 'm0'), 'Slot B was not written'):
+            self.assertIn(text, str(e.exception))
+        self.assertEqual(self.built, [])
+        self.assertTrue(os.path.exists(os.path.join(self.d, 'backups', SERIAL, 'm0', 'ubi-sha256.txt')))
+        # A dry run goes on to the build.
+        built = self.main_rooted('NS6575/8349', '0013323246980', fits)
+        self.assertEqual(len(built), 1)
+
+    def test_no_hwfixup_is_the_explicit_way_without_it(self):
+        os.remove(self.hwfixup)
+        a = self.hwfixup_args()
+        a.no_hwfixup = True
+        with mock.patch('sys.stdout', io.StringIO()) as out:
+            self.assertIsNone(ic.find_hwfixup(a, os.path.join(self.d, 'repo')))
+        self.assertIn('no speaker, microphones, wake word or LED ring', out.getvalue())
+        a.hwfixup = os.path.join(self.d, 'h.ko')
+        with self.assertRaises(techo5lib.Fail) as e:
+            ic.find_hwfixup(a, os.path.join(self.d, 'repo'))
+        self.assertIn('cannot go together', str(e.exception))
+
+    def test_a_missing_hwfixup_file_is_refused(self):
+        a = self.hwfixup_args()
+        a.hwfixup = os.path.join(self.d, 'nothing.ko')
+        with self.assertRaises(techo5lib.Fail) as e:
+            ic.find_hwfixup(a, os.path.join(self.d, 'repo'))
+        self.assertIn('nothing.ko (--hwfixup)', str(e.exception))
+
+    def test_the_slot_b_build_gets_the_module_or_is_pointed_at_nothing(self):
+        fits = {8349: self.unit_boot_a(), 8888: ic.fit_image(fit(b'other build' * 30))}
+        built = self.main_rooted('NS6575/8349', '0013323246980', fits)
+        cmd = built[0]
+        self.assertEqual(cmd[cmd.index('--hwfixup') + 1], self.hwfixup)
+        os.remove(self.hwfixup)
+        built = self.main_rooted('NS6575/8349', '0013323246980', fits, '--no-hwfixup')
+        cmd = built[0]
+        # build-cannoli-image.py would take build/cannoli-hwfixup/ by itself: --no-hwfixup must reach it.
+        self.assertTrue(cmd[cmd.index('--hwfixup') + 1].endswith('no-hwfixup.ko'), cmd)
+        self.assertNotIn('--hwfixup-args', cmd)
 
     def test_unauthorized_typed_8349_goes_to_firebreak(self):
         self.assertEqual(self.main_locked(tty=True, answer=' 8349 '), [['unlock', '--device', 'cannoli']])

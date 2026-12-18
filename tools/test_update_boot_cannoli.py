@@ -312,8 +312,13 @@ class Update(unittest.TestCase):
         open(self.wpa, 'w').close()
         self.index_old = self.index_new = {'init': 'a', 'x': 'b', 'sbin/wpa_supplicant': 'w', 'lib/modules/wlan.ko': 'm'}
         self.args = SimpleNamespace(wpa_supplicant=self.wpa, backups=os.path.join(self.d, 'backups'), serial='G0X', address='198.51.100.7',
-                                    inputs=os.path.join(self.d, 'inputs'), hwfixup=None, hwfixup_args=None, dry_run=False, bundle=None, keep=False)
-        self.hwfixup = False
+                                    inputs=os.path.join(self.d, 'inputs'), hwfixup=None, hwfixup_args=None, dry_run=False, bundle=None, keep=False,
+                                    no_hwfixup=False)
+        # The unit's image carries cannoli_hwfixup.ko, and build/ has one to build the new image with.
+        self.hwfixup = True
+        self.built_hwfixup = os.path.join(self.d, 'build', 'cannoli-hwfixup', 'cannoli_hwfixup.ko')
+        os.makedirs(os.path.dirname(self.built_hwfixup))
+        open(self.built_hwfixup, 'wb').close()
 
     def manifest(self):
         open(os.path.join(self.m0, 'ubi-sha256.txt'), 'w').write('\n'.join(self.rows) + '\n')
@@ -530,11 +535,26 @@ class Update(unittest.TestCase):
 
     def test_hwfixup_in_the_old_image_needs_one_for_the_new(self):
         self.hwfixup = True
+        os.remove(self.built_hwfixup)
         self.refused('cannoli_hwfixup.ko')
+
+    def test_hwfixup_in_the_old_image_is_picked_up_from_build(self):
+        self.go()
+        cmd = self.built[0]
+        self.assertEqual(cmd[cmd.index('--hwfixup') + 1], self.built_hwfixup)
+
+    def test_no_hwfixup_cannot_take_the_module_out(self):
+        self.args.no_hwfixup = True
+        self.refused('--no-hwfixup would take it out')
+
+    def test_a_missing_hwfixup_file_is_refused(self):
+        self.args.hwfixup = os.path.join(self.d, 'nothing.ko')
+        self.refused('nothing.ko (--hwfixup)')
 
     def test_hwfixup_args_are_taken_from_the_old_image(self):
         self.hwfixup = True
         self.args.hwfixup = os.path.join(self.d, 'h.ko')
+        open(self.args.hwfixup, 'wb').close()
         self.go()
         cmd = self.built[0]
         self.assertEqual(cmd[cmd.index('--hwfixup-args') + 1], 'ring=/x')
@@ -836,14 +856,68 @@ class Update(unittest.TestCase):
             self.forget()
         self.assertIn('write time', str(e.exception))
 
-    def test_hwfixup_is_not_added_to_an_image_without_one(self):
-        self.args.hwfixup = None
-        os.makedirs(os.path.join(self.d, 'build', 'cannoli-hwfixup'))
-        open(os.path.join(self.d, 'build', 'cannoli-hwfixup', 'cannoli_hwfixup.ko'), 'w').close()
+    def test_an_image_without_hwfixup_is_refused_without_a_choice(self):
+        # #132: a slot B built without the module has no sound card and no ring; an update that kept that
+        # without a word would leave the unit so. The way to add it, or to keep the image without it, is named.
+        self.hwfixup = False
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go()
+        for text in ('has no cannoli_hwfixup.ko', 'no speaker, microphones, wake word or LED ring',
+                     'tools/linux/build-cannoli-hwfixup.sh', '--hwfixup ' + self.built_hwfixup,
+                     '--accept-ramdisk-changes', '--no-hwfixup', 'nothing was written'):
+            self.assertIn(text, str(e.exception))
+        self.assertEqual(self.unit.writes, [])
+        self.assertEqual(self.built, [])
+
+    def test_hwfixup_is_not_added_to_an_image_without_one_with_no_hwfixup(self):
+        self.hwfixup = False
+        self.args.no_hwfixup = True
         self.go()
         cmd = self.built[0]
         self.assertTrue(cmd[cmd.index('--hwfixup') + 1].endswith('no-hwfixup.ko'))
         self.assertNotIn('--hwfixup-args', cmd)
+
+    def test_hwfixup_is_added_to_an_image_without_one_when_given(self):
+        self.hwfixup = False
+        self.args.hwfixup = self.built_hwfixup
+        seen = []
+        real = ubc.ubi.check_ramdisk_diff
+
+        def check(*args, **kw):
+            seen.append(kw.get('may_add'))
+            return real(*args, **kw)
+        with mock.patch.object(ubc.ubi, 'check_ramdisk_diff', check):
+            self.go()
+        cmd = self.built[0]
+        self.assertEqual(cmd[cmd.index('--hwfixup') + 1], self.built_hwfixup)
+        self.assertEqual(seen, [ubc.HWFIXUP_FILES])
+        self.assertEqual(self.unit.writes, [self.new])
+
+    def test_the_added_module_needs_the_digest_and_nothing_else_is_let_through(self):
+        # Under lib/modules/ every change is refused whatever was accepted; the module going into an image
+        # without one is let through to the digest, only as an addition and only for its own two files.
+        old_idx = {'init': 'a', 'lib/modules/techo5/wlan.ko': 'm'}
+        new_idx = dict(old_idx, **{'lib/modules/techo5/cannoli_hwfixup.ko': 'h',
+                                   'lib/modules/techo5/cannoli_hwfixup.args': 'r'})
+        problems = ubc.ramdisk_problems(old_idx, new_idx)
+        crit, other = ubc.split_problems(problems)
+        self.assertEqual((len(crit), other), (2, []))
+        crit, other = ubc.split_problems(problems, may_add=ubc.HWFIXUP_FILES)
+        self.assertEqual((crit, len(other)), ([], 2))
+        a = SimpleNamespace(accept_ramdisk_changes=None)
+        with self.assertRaises(techo5lib.Fail) as e:
+            ubc.ubi.check_ramdisk_diff(a, old_idx, new_idx, b'', b'', dry=False, may_add=ubc.HWFIXUP_FILES)
+        self.assertIn('--accept-ramdisk-changes', str(e.exception))
+        a.accept_ramdisk_changes = ubc.ubi.changes_digest(other)
+        with mock.patch('sys.stdout', io.StringIO()):
+            ubc.ubi.check_ramdisk_diff(a, old_idx, new_idx, b'', b'', dry=False, may_add=ubc.HWFIXUP_FILES)
+        # A module that changes, or another file under lib/modules/, is still refused.
+        changed = dict(new_idx, **{'lib/modules/techo5/wlan.ko': 'm2'})
+        crit, _ = ubc.split_problems(ubc.ramdisk_problems(old_idx, changed), may_add=ubc.HWFIXUP_FILES)
+        self.assertEqual(crit, ['changed: lib/modules/techo5/wlan.ko m m2'])
+        had = dict(new_idx, **{'lib/modules/techo5/cannoli_hwfixup.ko': 'h0'})
+        crit, _ = ubc.split_problems(ubc.ramdisk_problems(had, new_idx), may_add=ubc.HWFIXUP_FILES)
+        self.assertEqual(crit, ['changed: lib/modules/techo5/cannoli_hwfixup.ko h0 h'])
 
     def test_the_unit_is_locked_and_the_script_releases_it(self):
         self.go()
@@ -1397,7 +1471,8 @@ class Parts(unittest.TestCase):
                               ['--drop-spare-slot'],
                               ['--stage', 'r.tar.gz', '--drop-spare-slot', '--dry-run'],
                               ['--stage-only', '--stage', 'r.tar.gz', '--drop-spare-slot', '--dry-run'],
-                              ['--stage-only', '--stage', 'r.tar.gz', '--hwfixup', 'h.ko']):
+                              ['--stage-only', '--stage', 'r.tar.gz', '--hwfixup', 'h.ko'],
+                              ['--stage-only', '--stage', 'r.tar.gz', '--no-hwfixup']):
                     sys.argv = ['update-boot.py', '--serial', 'G0X', '--address', '198.51.100.7',
                                 '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable] + extra
                     with mock.patch.object(mod.subprocess, 'run', side_effect=fake_cannoli):

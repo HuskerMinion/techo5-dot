@@ -1337,7 +1337,7 @@ class Dispatch(unittest.TestCase):
                 self.assertEqual(called, ['G0B'])
 
                 # Cannoli-only, eMMC-only and conflicting stage flags are refused for brownie.
-                for extra_flag in (['--hwfixup', 'h.ko'], ['--kernel', 'z'], ['--forget-previous', '--dry-run'],
+                for extra_flag in (['--hwfixup', 'h.ko'], ['--no-hwfixup'], ['--kernel', 'z'], ['--forget-previous', '--dry-run'],
                                    ['--forget-previous', '--stage', 'r.tar.gz'],
                                    ['--forget-previous', '--drop-spare-slot'],
                                    ['--drop-spare-slot'],

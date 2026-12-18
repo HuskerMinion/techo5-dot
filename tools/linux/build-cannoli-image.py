@@ -250,6 +250,7 @@ def initramfs(a, unit_m0):
             c.file("lib/modules/techo5/cannoli_hwfixup.args", (a.hwfixup_args + "\n").encode())
             print("hwfixup args: %s" % a.hwfixup_args)
     else:
+        # install-cannoli.py and update-boot.py stop before this unless --no-hwfixup was asked for (#132).
         print("note: no %s: no ring, speaker or microphones on this boot (build-cannoli-hwfixup.sh)" % a.hwfixup)
     if missing:
         print("note: not in the unit's backup, so not in the image (Wi-Fi may not come up):\n  "

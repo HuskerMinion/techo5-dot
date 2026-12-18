@@ -96,7 +96,9 @@ python3 tools/install-cannoli.py --serial <serial> --name Kitchen
 ```
 
 `--dry-run` does the checks, the backups and the builds, and writes nothing to the unit. On a unit that
-isn't rooted yet, it stops after the checks and prints the firebreak commands it would run. Each dry run
+isn't rooted yet, it stops after the checks and prints the firebreak commands it would run. A dry run
+without `cannoli_hwfixup.ko` goes on and says so; a real run stops for it once the backup is taken
+(`--no-hwfixup` installs without it, with no sound or LED ring). Each dry run
 on a rooted unit keeps a new time-stamped copy of every volume that changed since the last one in
 `m0/` (step 4), so a few runs can take several hundred MB there.
 
@@ -414,6 +416,29 @@ Fire OS's logs under `/data/acedropbox` instead—both are safe to free.
 
 The TECHO5-only step below stays optional: it gives each slot a
 volume of its own and so keeps A/B updates with a rollback, at the cost of Fire OS.
+
+## No sound, wake word or LED ring (slot B without `cannoli_hwfixup.ko`)
+
+U-Boot leaves the ring, the amplifier and the microphone converter disabled on a slot-B boot, and
+`cannoli_hwfixup.ko` in slot B's ramdisk brings them up. Installers before this check built slot B without
+it, with only a note, when it had not been built
+([#132](https://github.com/HuskerMinion/techo5-dot/issues/132)). Such a unit joins Wi-Fi and Home Assistant
+but plays nothing, hears nothing and shows no ring: `echod.log` says `open /dev/snd/controlC0: no such file
+or directory` and `no LED ring on this device`, and `/data/techo5-linux/first-boot.log` has no
+`cannoli_hwfixup: N of M parts brought up` line after `init started`. `update-boot.py` now refuses to
+rebuild such an image without a choice. To add the module, with the unit running TECHO5 and its SSH switch
+on (with a key):
+
+1. Build the inputs, the patched `wpa_supplicant` (optional here: without one, the one in the unit's
+   image is kept) and `cannoli_hwfixup.ko` from the installer's backup in `backups/<serial>/m0/`
+   ([building.md](building.md)).
+2. A dry run, which writes nothing:
+   `python3 tools/update-boot.py --serial <serial> --address <address> --hwfixup build/cannoli-hwfixup/cannoli_hwfixup.ko --dry-run`.
+   It lists the ramdisk changes, the module among them, under a short digest.
+3. The same command without `--dry-run`, plus `--accept-ramdisk-changes <digest>` with the digest from
+   step 2. It keeps the old image as `boot_b-prev.img`, writes `boot_b` and reads it back.
+4. Restart the Dot into slot B (Volume-Up held at power-on, unless TECHO5 is the default). `first-boot.log`
+   then has the `cannoli_hwfixup: N of M parts brought up` line.
 
 ## TECHO5 only: no Fire OS, and the slots on its volumes (optional)
 

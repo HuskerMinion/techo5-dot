@@ -486,7 +486,10 @@ working yet and the 3.5 mm jack is not wired. Tested on two units so far.
 > has no room for the new slot" (nothing is changed; the device stays on the version it has). From the
 > release after dot-v1.0.103 updates run in place, after one step from a computer: see
 > [Updates with Fire OS kept](docs/install-cannoli.md#updates-with-fire-os-kept-in-place)
-> ([#113](https://github.com/HuskerMinion/techo5-dot/issues/113)).
+> ([#113](https://github.com/HuskerMinion/techo5-dot/issues/113)). The root filesystem is now smaller (about
+> 93 MB unpacked, from 101.8 MB in dot-v1.0.110), so a unit that still has Fire OS's preinstalled packs has
+> room to update in place too ([#1073](https://github.com/HuskerMinion/techo5/issues/1073);
+> [The root filesystem's size](docs/install-cannoli.md#the-root-filesystems-size)).
 
 The Echo Dot 5th gen (2022, model C2N6L4, `cannoli`) is a different machine: a MediaTek MT8519 with NAND
 under UBI, three microphones, and two boot slots. Fire OS stays in slot A, rooted by

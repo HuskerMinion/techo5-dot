@@ -6,8 +6,7 @@
 Nothing of any one unit goes in: no firmware (each unit adopts its own into the store), no keys, no Wi-Fi,
 no Home Assistant identity, so it can be published. The boot image is not in it: the installer builds that
 per unit. Inputs (docs/building.md): the Alpine base, busybox.static, apks-dot/ and apks-bt-dot/ in
-TECHO5_INPUTS (default inputs/), and bin/wmtup, bin/btbridge, build/bluealsa/bluealsa, and the
-vendor-wake helpers (pryon_stream and vendorwake-exec, built by TECHO5's tools/vendorwake/build.sh
+TECHO5_INPUTS (default inputs/), and bin/wmtup, build/bluealsa/bluealsa, and the vendor-wake helpers (pryon_stream and vendorwake-exec, built by TECHO5's tools/vendorwake/build.sh
 with the Android NDK); bin/techo5-librespot when it is there, and bin/techo5-shairport-sync and
 bin/techo5-nqptp (AirPlay 2) when both are.
 
@@ -20,8 +19,8 @@ The Echo Input (cupcake) is the Dot 3's board and runs this same root filesystem
 
 --board cannoli builds the Echo Dot 5th gen's: echod built with -tags dot,cannoli, its boot scripts
 (rootfs-cannoli, over the Dot 2's), our wpa_supplicant, and the Bluetooth stack for its stock kernel
-(build-cannoli-bt-modules.sh, with their load-order) and bin/ubiblock (cmd/ubiblock, through which boot.sh
-adopts the unit's speaker tuning from system_a); no wmtup. Its Wi-Fi and Bluetooth driver and
+(build-cannoli-bt-modules.sh, with their load-order) and ubiblock (through which boot.sh adopts the unit's
+speaker tuning from system_a); no wmtup. Its Wi-Fi and Bluetooth driver and
 firmware are the unit's own and stay out: the slot-B ramdisk, built from the unit's backup, adopts them
 into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's when built, else Alpine's.
 --board churro builds the Echo Pop's (MT8519, arm64) for TECHO5's own Linux 6.18 kernel: an aarch64 Alpine
@@ -30,6 +29,16 @@ dot,cannoli,churro, its boot scripts (rootfs-churro, over the Dot 2's) and the M
 in /lib/firmware. Every driver is in the kernel, so no modules, no btbridge (hci0 is native), no wmtup, no
 ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's. No receivers built here
 (librespot, shairport-sync, nqptp): AirPlay is Alpine's classic shairport-sync. No ext4 tools (UBIFS only).
+
+btbridge, on every board but the Echo Pop, and ubiblock, on the Echo Dot 5th gen, are echod itself:
+/usr/local/bin/btbridge and /usr/local/bin/ubiblock are hard links to /usr/local/bin/echod, which runs
+as the program it is named for (TECHO5's echod/cmd/internal/multicall), so the image carries one Go
+runtime rather than three (#1073, techo5-dot#113). The daemon must be one that carries them (MULTICALL).
+The image leaves out what its packages bring that nothing on the board uses (DROP_UNUSED), and has one
+busybox: /bin/busybox is a hard link to /bin/busybox.static. After the build, check_image() reads the
+tarball back: every library a program needs is there, nothing left in it names a library left out, and
+the links are links.
+
 Windows, Linux and macOS alike; needs Python 3.
 """
 import argparse
@@ -52,6 +61,107 @@ def btbridge_text(path):
         data = f.read()
     return '%s (sha256 %s, %s -legacy-advertising)' % (path, hashlib.sha256(data).hexdigest(),
                                                        'with' if b'legacy-advertising' in data else 'without')
+
+
+# The programs echod is too (TECHO5 echod/cmd/internal/multicall), found in it by package path: a daemon
+# built before they were folded in has none of them.
+MULTICALL = {'btbridge': b'echod/cmd/internal/btbridge', 'ubiblock': b'echod/cmd/internal/ubiblock'}
+
+
+def multicall_links(daemon, names):
+    """mkrootfs.py --link arguments for the programs in names, each a hard link to /usr/local/bin/echod,
+    after checking the daemon carries them; and the btbridge one's -legacy-advertising, which the Echo Dot
+    5th gen's techo5-bt reads from btbridge -h."""
+    with open(daemon, 'rb') as f:
+        data = f.read()
+    missing = [n for n in names if MULTICALL[n] not in data]
+    if missing:
+        sys.exit('%s does not carry %s: build echod from TECHO5 with echod/cmd/internal/multicall '
+                 '(-tags dot), which the image runs them from' % (daemon, ', '.join(missing)))
+    if 'btbridge' in names and b'legacy-advertising' not in data:
+        sys.exit("%s's btbridge has no -legacy-advertising" % daemon)
+    out = []
+    for n in names:
+        out += ['--link', '/usr/local/bin/%s=/usr/local/bin/echod' % n]
+    return out
+
+
+# What a board's packages bring that nothing on it uses, left out of the image (mkrootfs.py --drop-unused,
+# a pattern each; whichever board has the file). The Echo Dot 5th gen's slot must fit in the store beside
+# Fire OS's data to update in place (#1073, techo5-dot#113). For a library, nothing reaches it through
+# DT_NEEDED (tools/linux/elfdeps.py over the v1.0.110 image) and no file left in the image names it, as
+# dlopen() would; check_image() checks the second again on every build. The sonames are what it looks for.
+DROP_UNUSED = (
+    # A RADIUS test client wpa_supplicant's package builds beside it; the Dots join networks with
+    # wpa_supplicant, and nothing runs eapol_test.
+    ('sbin/eapol_test', ()),
+    # BlueZ's HCI tracer (packages-bt.txt, for the rescue Bluetooth payload); nothing on the board runs it.
+    ('usr/bin/btmon', ()),
+    # GObject introspection: the typelibs and their tools are for language bindings (Python, GJS), and
+    # the image has none; libgirepository is needed only by the gi-* tools.
+    ('usr/bin/gi-*', ()),
+    ('usr/lib/girepository-1.0/*', ()),
+    ('usr/lib/libgirepository-2.0.so*', ('libgirepository-2.0.so',)),
+    # libevent, and avahi's binding to it: avahi-daemon and its clients use avahi's own loop.
+    ('usr/lib/libavahi-libevent.so*', ('libavahi-libevent.so',)),
+    ('usr/lib/libevent*-2.1.so*', ('libevent-2.1.so', 'libevent_core-2.1.so', 'libevent_extra-2.1.so',
+                                   'libevent_openssl-2.1.so', 'libevent_pthreads-2.1.so')),
+    # libnl's netlink families beyond genl (which wpa_supplicant, hostapd and iw use).
+    ('usr/lib/libnl-idiag-3.so*', ('libnl-idiag-3.so',)),
+    ('usr/lib/libnl-nf-3.so*', ('libnl-nf-3.so',)),
+    ('usr/lib/libnl-route-3.so*', ('libnl-route-3.so',)),
+    ('usr/lib/libnl-xfrm-3.so*', ('libnl-xfrm-3.so',)),
+    # ALSA's topology library (for alsatplg, not in the image), GLib's empty libgthread, mpg123's output
+    # and signal libraries (libmpg123 alone decodes), PCRE2's POSIX wrapper, libsoxr's libsamplerate
+    # interface, and e2fsprogs' libss (for debugfs, not in the image).
+    ('usr/lib/libatopology.so*', ('libatopology.so',)),
+    ('usr/lib/libgthread-2.0.so*', ('libgthread-2.0.so',)),
+    ('usr/lib/libout123.so*', ('libout123.so',)),
+    ('usr/lib/libsyn123.so*', ('libsyn123.so',)),
+    ('usr/lib/libpcre2-posix.so*', ('libpcre2-posix.so',)),
+    ('usr/lib/libsoxr-lsr.so*', ('libsoxr-lsr.so',)),
+    ('usr/lib/libss.so*', ('libss.so',)),
+    # The Alpine base's zlib, left behind by the zlib package's newer one: libz.so.1 names the newer.
+    ('usr/lib/libz.so.1.3.*', ()),
+)
+
+
+def drop_unused_args():
+    out = []
+    for pattern, _ in DROP_UNUSED:
+        out += ['--drop-unused', pattern]
+    return out
+
+
+def check_image(path, links):
+    """Reads the built tarball back and stops the build when something left out was still needed: a
+    library a program in it needs through DT_NEEDED that is not there, a file still naming a library
+    DROP_UNUSED left out, or one of links ({path: file it is a hard link to}) not a hard link to it."""
+    import tarfile
+    sys.path.insert(0, HERE)
+    import elfdeps
+    tree = elfdeps.read_tar(path)
+    problems = []
+    elfs, reached, _ = elfdeps.closure(tree)
+    for p in sorted(reached):
+        for n in elfs[p].needed:
+            if n not in elfdeps.MUSL_BUILTIN and not any(elfdeps.resolve(tree, d + '/' + n) for d in elfdeps.LIBDIRS):
+                problems.append('%s needs %s, which is not in the image' % (p, n))
+    gone = [so.encode() for _, sonames in DROP_UNUSED for so in sonames]
+    for p, (kind, data) in sorted(tree.items()):
+        if kind != 'file' or p == 'lib/apk/db/installed':
+            continue
+        for so in gone:
+            if so in data:
+                problems.append('%s names %s, which the image leaves out (DROP_UNUSED)' % (p, so.decode()))
+    with tarfile.open(path, 'r:*') as tf:
+        members = {m.name.strip('/'): m for m in tf}
+    for name, target in sorted(links.items()):
+        m = members.get(name)
+        if m is None or not m.islnk() or m.linkname.strip('/') != target:
+            problems.append('%s is not a hard link to %s' % (name, target))
+    if problems:
+        sys.exit('the image is not whole:\n  ' + '\n  '.join(problems))
 
 
 def notice_data():
@@ -206,10 +316,6 @@ def main():
                          "with --board cannoli the default is build/cannoli-bt-modules, build-cannoli-bt-modules.sh's")
     ap.add_argument('--release', required=True, help='the version this root filesystem is, e.g. v0.6.0')
     ap.add_argument('--wmtup', default=j(REPO, 'bin', 'wmtup'))
-    ap.add_argument('--ubiblock', default=j(REPO, 'bin', 'ubiblock'),
-                    help="with --board cannoli: cmd/ubiblock's, which boot.sh mounts system_a through to adopt "
-                         "the unit's speaker tuning")
-    ap.add_argument('--btbridge', default=None, help='default: bin/btbridge, else build/btbridge/btbridge')
     ap.add_argument('--techo5', default=None,
                     help='TECHO5 checkout (default: $TECHO5 or ../techo5), used to find or build the vendor-wake helpers')
     ap.add_argument('--pryon-stream', default=None,
@@ -238,10 +344,6 @@ def main():
     # with a load-order); without one the image has no Bluetooth.
     brownie = a.board == 'brownie'
     cannoli = a.board == 'cannoli' or brownie
-    if a.btbridge is None:
-        a.btbridge = j(REPO, 'bin', 'btbridge')
-        if not os.path.exists(a.btbridge) and os.path.exists(j(REPO, 'build', 'btbridge', 'btbridge')):
-            a.btbridge = j(REPO, 'build', 'btbridge', 'btbridge')
     busybox = j(a.inputs, 'busybox.static')
     if cannoli:
         if a.bt_modules == j(REPO, 'build', 'bt-modules'):
@@ -261,15 +363,16 @@ def main():
     bluealsa = [] if cannoli and not os.path.exists(a.bluealsa) else [a.bluealsa]
     if not bluealsa:
         print("no %s: Alpine's bluez-alsa 4.3.1 goes in (build-bluealsa.sh has the AAC fix)" % a.bluealsa)
-    needs = [a.daemon, a.btbridge, busybox] + bluealsa + ([a.wpa_supplicant] + modules if donut or cannoli else [a.wmtup])
-    if cannoli and not brownie:
-        needs.append(a.ubiblock)
+    needs = [a.daemon, busybox] + bluealsa + ([a.wpa_supplicant] + modules if donut or cannoli else [a.wmtup])
     for f in needs:
         if not os.path.exists(f):
             sys.exit('missing %s (docs/building.md says how to fetch or build it)' % f)
     pryon_stream, vendorwake_exec = resolve_vendorwake(a.pryon_stream, a.vendorwake_exec, a.techo5)
     vw_adds = vendorwake_adds(pryon_stream, vendorwake_exec) + vendorwake_reader_data(pryon_stream)
-    print('btbridge: %s' % btbridge_text(a.btbridge))
+    # btbridge on every one of these boards, ubiblock on the Echo Dot 5th gen: echod, through a hard link.
+    programs = ['btbridge'] + (['ubiblock'] if cannoli and not brownie else [])
+    links = multicall_links(a.daemon, programs)
+    print('btbridge: %s' % btbridge_text(a.daemon))
     # The wake word models every unit offers: boot.sh adds any a unit is missing.
     models = [m for m in sorted(glob.glob(j(a.inputs, 'models', '*.tflite')) + glob.glob(j(a.inputs, 'models', '*.json')))
               if os.path.basename(m) not in ('terminator.tflite', 'terminator.json')]
@@ -306,11 +409,14 @@ def main():
     cmd = [sys.executable, j(HERE, 'mkrootfs.py'), '--rootfs', alpine[0]]
     for _, d in package_dirs(a.board):
         cmd += ['--apkdir', j(a.inputs, d)]
-    cmd += ['--add', busybox + '=/bin/busybox.static',
-            '--add', a.daemon + '=/usr/local/bin/echod', '--add', a.btbridge + '=/usr/local/bin/btbridge'] + vw_adds + [
+    cmd += ['--add', busybox + '=/bin/busybox.static', '--add', a.daemon + '=/usr/local/bin/echod'] + vw_adds + links + [
+            # One busybox: the static one, which boot.sh, init and slotctl run by name, under Alpine's
+            # name too, which the applet symlinks point at (it has every applet Alpine's has).
+            '--link', '/bin/busybox=/bin/busybox.static',
             '--overlay', overlay,
             # avahi announces only what the AirPlay and Spotify Connect receivers register, not SSH.
             '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
+            ] + drop_unused_args() + [
             '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'cannoli': 'techo5-cannoli',
                                           'brownie': 'techo5-brownie'}.get(a.board, 'techo5-dot'),
                                          a.release, commit), '-o', a.out]
@@ -322,8 +428,6 @@ def main():
             cmd += ['--data', '%s=/usr/lib/techo5/modules/%s' % (m, os.path.basename(m))]
     else:
         cmd += ['--add', a.wmtup + '=/usr/local/bin/wmtup']
-    if cannoli and not brownie:
-        cmd += ['--add', a.ubiblock + '=/usr/local/bin/ubiblock']
     # Each program built from others' sources carries its licenses (tools/linux/licenses) in /usr/share/licenses.
     def licenses(name):
         for f in sorted(glob.glob(j(HERE, 'licenses', name, '*'))):
@@ -351,6 +455,8 @@ def main():
         shutil.rmtree(tmp, ignore_errors=True)
     if rc != 0:
         sys.exit('building the root filesystem failed')
+    check_image(a.out, dict({'usr/local/bin/%s' % n: 'usr/local/bin/echod' for n in programs},
+                            **{'bin/busybox': 'bin/busybox.static'}))
     print('rootfs for release %s -> %s' % (a.release, a.out))
 
 
@@ -403,8 +509,10 @@ def main_churro(a):
         for _, d in package_dirs('churro'):
             cmd += ['--apkdir', j(inputs, d)]
         cmd += ['--add', busybox + '=/bin/busybox.static', '--add', a.daemon + '=/usr/local/bin/echod',
+                '--link', '/bin/busybox=/bin/busybox.static',
                 '--overlay', overlay,
                 '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
+                ] + drop_unused_args() + [
                 '--release', 'techo5-churro %s (%s)' % (a.release, commit), '-o', out]
         for p in firmware:
             rel = os.path.relpath(p, j(inputs, 'firmware')).replace(os.sep, '/')
@@ -417,6 +525,7 @@ def main_churro(a):
         shutil.rmtree(tmp, ignore_errors=True)
     if rc != 0:
         sys.exit('building the root filesystem failed')
+    check_image(out, {'bin/busybox': 'bin/busybox.static'})
     print('rootfs (churro, arm64) for release %s -> %s' % (a.release, out))
 
 

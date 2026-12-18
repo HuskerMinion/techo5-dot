@@ -11,7 +11,7 @@ What goes in:
                               load-order
   lib/firmware/bt.cfg         the driver's settings, from the unit's backup (its patch,
                               mt7663_patch_e2_hdr.bin, is already in the ramdisk for Wi-Fi)
-  usr/local/bin/btbridge      TECHO5's cmd/btbridge (/dev/stpbt to hci0 through /dev/vhci)
+  usr/local/bin/btbridge      TECHO5's echod/cmd/btbridge (/dev/stpbt to hci0 through /dev/vhci)
   usr/local/sbin/techo5-bt    the Dot's Bluetooth start script (bluetoothd, bluez-alsa)
   BlueZ, dbus, bluez-alsa     Alpine's packages, inputs/apks-bt-dot as for the Dot's root filesystem
   usr/bin/bluealsa            build-bluealsa.sh's, when built, in place of Alpine's 4.3.1
@@ -110,7 +110,7 @@ def main():
     ap.add_argument("--modules", default=j(REPO, "build", "cannoli-bt-modules"),
                     help="build-cannoli-bt-modules.sh's output")
     ap.add_argument("--btbridge", default=j(REPO, "build", "btbridge", "btbridge"),
-                    help="TECHO5's cmd/btbridge for linux/arm (GOARM=7)")
+                    help="TECHO5's echod/cmd/btbridge for linux/arm (GOARM=7): on its own, as the ramdisk has no echod")
     ap.add_argument("--bluealsa", default=os.environ.get("TECHO5_BLUEALSA") or j(REPO, "build", "bluealsa", "bluealsa"))
     ap.add_argument("-o", "--output", default=None, help="default: <unit>/builds/techo5-cannoli-bt.tar.gz")
     a = ap.parse_args()

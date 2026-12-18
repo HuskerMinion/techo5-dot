@@ -196,12 +196,14 @@ gzip_unpacked() {
 
 # slot_bytes <dir>: apparent size of regular files in a slot (stat -c %s, not st_blocks: UBIFS
 # reports st_blocks rounded up to 4 KiB uncompressed, which would over-credit what emptying frees).
+# A file with several names counts once (by inode; -xdev keeps to one filesystem): btbridge and
+# ubiblock are hard links to echod, and counting each name would credit room that emptying never frees.
 slot_bytes() {
 	[ -d "$1" ] || { echo 0; return 0; }
 	if command -v stat >/dev/null 2>&1; then
-		bx find "$1" -xdev -type f -exec stat -c %s {} + 2>/dev/null | bx awk '{s+=$1} END {printf "%.0f\n", s+0}'
+		bx find "$1" -xdev -type f -exec stat -c '%i %s' {} + 2>/dev/null | bx awk '!seen[$1]++ {s+=$2} END {printf "%.0f\n", s+0}'
 	elif [ -x "$BBX" ]; then
-		bx find "$1" -xdev -type f -exec "$BBX" stat -c %s {} + 2>/dev/null | bx awk '{s+=$1} END {printf "%.0f\n", s+0}'
+		bx find "$1" -xdev -type f -exec "$BBX" stat -c '%i %s' {} + 2>/dev/null | bx awk '!seen[$1]++ {s+=$2} END {printf "%.0f\n", s+0}'
 	else
 		echo 0
 	fi

@@ -15,6 +15,7 @@ this is unpacked by an unprivileged-looking untar on the device rather than rest
 """
 
 import argparse
+import fnmatch
 import io
 import os
 import sys
@@ -60,6 +61,15 @@ class Root:
         self.parents(name)
         self.entries.pop(name, None)
         self.entries[name] = (self._info(name, mode, size=len(data)), data)
+        self.seen.add(name)
+
+    def hardlink(self, name, target):
+        """name as a second name for the file target (a hard link in the tar). finish() writes every hard
+        link after every file, so the file is on disk when busybox tar or Python's tarfile link to it."""
+        name, target = name.strip("/"), target.strip("/")
+        self.parents(name)
+        self.entries.pop(name, None)
+        self.entries[name] = (self._info(name, 0o755, tarfile.LNKTYPE, link=target), None)
         self.seen.add(name)
 
     def symlink(self, name, target):
@@ -110,9 +120,19 @@ class Root:
     def finish(self, path):
         import gzip
 
+        # A hard link names a file written before it, and a file of its own (never another link, nor
+        # a symlink, whose target busybox tar would create last).
+        for info, _ in self.entries.values():
+            if info.type == tarfile.LNKTYPE:
+                target = self.entries.get(info.linkname)
+                if target is None or target[0].type != tarfile.REGTYPE:
+                    sys.exit(f"hard link {info.name} -> {info.linkname}: no such file in the image")
+                # Its mode and owner are the file's; tar reports them as the link's.
+                info.mode = target[0].mode
+        order = sorted(self.entries.values(), key=lambda e: e[0].type == tarfile.LNKTYPE)
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as tf:
-            for info, data in self.entries.values():
+            for info, data in order:
                 tf.addfile(info, io.BytesIO(data) if data is not None else None)
         with gzip.open(path, "wb", compresslevel=6) as out:
             out.write(buf.getvalue())
@@ -160,9 +180,14 @@ def main():
                     help="directory of .apk packages to unpack (repeatable)")
     ap.add_argument("--add", action="append", default=[], metavar="SRC=DEST", help="an executable")
     ap.add_argument("--data", action="append", default=[], metavar="SRC=DEST", help="a data file (0644)")
+    ap.add_argument("--link", action="append", default=[], metavar="DEST=FILE",
+                    help="DEST as a hard link to FILE, a file in the image (repeatable)")
     ap.add_argument("--overlay", help="directory copied in as it stands")
     ap.add_argument("--drop", action="append", default=[], metavar="PATH",
                     help="a file a package brings that the image leaves out (repeatable)")
+    ap.add_argument("--drop-unused", action="append", default=[], metavar="PATTERN",
+                    help="leave out every file or symlink whose path matches PATTERN (fnmatch), when there is "
+                         "one: what a board's packages bring that nothing on it uses (repeatable)")
     ap.add_argument("--release", default="", help="what to write in /etc/techo5-release")
     ap.add_argument("-o", "--output", required=True)
     a = ap.parse_args()
@@ -191,6 +216,19 @@ def main():
     for path in a.drop:
         if r.entries.pop(path.strip("/"), None) is None:
             sys.exit(f"--drop {path}: no such file in the image")
+    dropped = 0
+    for pattern in a.drop_unused:
+        for name in [n for n, (info, _) in r.entries.items() if not info.isdir() and fnmatch.fnmatchcase(n, pattern.strip("/"))]:
+            dropped += r.entries[name][0].size
+            del r.entries[name]
+    if a.drop_unused:
+        print(f"left out as unused: {dropped} bytes")
+
+    for spec in a.link:
+        dest, _, target = spec.partition("=")
+        if not target:
+            sys.exit(f"--link wants DEST=FILE, got {spec!r}")
+        r.hardlink(dest, target)
 
     # Directories the boot script expects to exist, since it mounts into them.
     for d in ("proc", "sys", "dev", "dev/pts", "run", "tmp", "data", "android", "store", "mnt"):

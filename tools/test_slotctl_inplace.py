@@ -1,6 +1,7 @@
 """Tests for the in-place install in slotctl (a store with room for one slot only), run against a store
 of its own in a temporary directory. Run: python3 -m unittest tools/test_slotctl_inplace.py"""
 import gzip
+import io
 import os
 import shlex
 import shutil
@@ -319,6 +320,44 @@ class InPlace(unittest.TestCase):
         self.assertEqual(self.release(), 'new')
         self.assertEqual(self.get('slots/a.state'), 'trial 2')
         self.assertIsNone(self.get('inplace.pending'))
+
+    def test_a_file_with_several_names_is_credited_once(self):
+        # btbridge and ubiblock are hard links to echod: the running slot frees echod's size once.
+        pad = os.path.join(self.store, 'slots', 'a', 'pad.bin')
+        with open(pad, 'wb') as f:
+            f.write(b'\x00' * (4 << 20))
+        for n in ('pad-link-1', 'pad-link-2'):
+            os.link(pad, os.path.join(self.store, 'slots', 'a', n))
+        self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)
+        # 1000 KiB free and 4 MiB credited is below the ~8.4 MiB needed; three names would be 13 MiB.
+        self.fake_df(1000)
+        r = self.run_ctl('inplace-apply')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('in-place update skipped: not enough room to unpack; nothing was changed', r.stderr)
+        self.assertEqual(self.release(), 'old')
+
+    def test_hard_links_in_the_tarball_stay_hard_links(self):
+        # As build-dot-rootfs.py writes them: the file first, then its other names as hard links.
+        with tarfile.open(self.tar, 'w:gz') as t:
+            for f in REQUIRED + ['etc/techo5-release']:
+                data = b'new' if f == 'etc/techo5-release' else b'echod' * 100
+                ti = tarfile.TarInfo('./' + f)
+                ti.size, ti.mode = len(data), 0o755
+                t.addfile(ti, io.BytesIO(data))
+            for n in ('btbridge', 'ubiblock'):
+                ti = tarfile.TarInfo('./usr/local/bin/' + n)
+                ti.type, ti.linkname, ti.mode = tarfile.LNKTYPE, './usr/local/bin/echod', 0o755
+                t.addfile(ti)
+        self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)
+        r = self.run_ctl('inplace-apply')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.release(), 'new')
+        bin_dir = os.path.join(self.store, 'slots', 'a', 'usr', 'local', 'bin')
+        echod = os.stat(os.path.join(bin_dir, 'echod'))
+        for n in ('btbridge', 'ubiblock'):
+            st = os.lstat(os.path.join(bin_dir, n))
+            self.assertEqual((st.st_ino, st.st_dev), (echod.st_ino, echod.st_dev), n)
+        self.assertEqual(echod.st_nlink, 3)
 
     def test_apply_tolerates_marker_without_unpacked_and_uses_gzip_isize(self):
         self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)

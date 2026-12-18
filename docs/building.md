@@ -68,11 +68,19 @@ In bash (Linux, macOS, or Git Bash on Windows):
 ```
 export GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0
 (cd ../techo5/echod && go build -tags dot -o ../../techo5-dot/bin/echod-dot ./cmd/echod)
-(cd ../techo5 && go build -o ../techo5-dot/bin/btbridge ./cmd/btbridge)
+(cd ../techo5/echod && go build -o ../../techo5-dot/bin/btbridge ./cmd/btbridge)   # for the Echo Dot 5th gen's rescue Bluetooth payload
 go build -o bin/wmtup ./cmd/wmtup
-go build -o bin/ubiblock ./cmd/ubiblock   # for the Echo Dot 5th gen's root filesystem and cannoli-boot-default.py --ssh
+go build -o bin/ubiblock ./cmd/ubiblock   # for install-cannoli.py from TWRP and cannoli-boot-default.py --ssh
 unset GOOS GOARCH GOARM CGO_ENABLED
 ```
+
+The root filesystems carry no `btbridge` or `ubiblock` of their own: echod is both (TECHO5's
+`echod/cmd/internal/multicall`), and `build-dot-rootfs.py` makes `/usr/local/bin/btbridge` (every board but the
+Echo Pop) and `/usr/local/bin/ubiblock` (the Echo Dot 5th gen) hard links to `/usr/local/bin/echod`, stopping when
+the daemon does not carry them. It also leaves out what the packages bring that nothing on the board uses
+(`DROP_UNUSED`: `eapol_test`, `btmon`, the GObject introspection files and a few libraries no program loads), makes
+`/bin/busybox` a hard link to the static busybox, and reads the tarball back to check that every library a program
+needs is in it (`tools/linux/elfdeps.py`).
 
 The vendor-wake helpers (`pryon_stream` and `vendorwake-exec`, installed at
 `/usr/local/lib/techo5/` in every Dot root filesystem) are built in TECHO5 with the Android NDK
@@ -264,7 +272,7 @@ after Wi-Fi. Build the stack's modules in WSL, then the payload:
 ```
 FILL=<6.5.5.5 kernel tree> \
   tools/linux/build-cannoli-bt-modules.sh [--source-tarball build/techo5-cannoli-bt-modules-source.tar.xz] <6.5.7.1 drop>/platform.tar backups/<serial>/m0/u_<N>.bin backups/<serial>/m0/modules/*.ko
-GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -trimpath -o ../techo5-dot/build/btbridge/btbridge ./cmd/btbridge   # in TECHO5
+GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -trimpath -o ../../techo5-dot/build/btbridge/btbridge ./cmd/btbridge   # in TECHO5's echod
 python3 tools/linux/build-cannoli-bt-payload.py --unit backups/<serial>
 ```
 

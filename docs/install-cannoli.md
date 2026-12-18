@@ -22,7 +22,11 @@ Keep its backups, and please open an issue with what worked and what didn't.
 > has no room for the new slot" (nothing is changed; the device stays on the version it has). From the
 > release after dot-v1.0.103 updates run in place, after one step from a computer: see
 > [Updates with Fire OS kept](#updates-with-fire-os-kept-in-place)
-> ([#113](https://github.com/HuskerMinion/techo5-dot/issues/113)).
+> ([#113](https://github.com/HuskerMinion/techo5-dot/issues/113)). A unit that still has Fire OS's
+> preinstalled packs on userdata could not update in place to dot-v1.0.109 and dot-v1.0.110 either ("the new
+> root filesystem needs ... bytes once unpacked"): the root filesystem has since been made smaller to fit, see
+> [The root filesystem's size](#the-root-filesystems-size)
+> ([#1073](https://github.com/HuskerMinion/techo5/issues/1073)).
 
 [hardware-cannoli.md](hardware-cannoli.md) has the board, why the unit is pinned to Fire OS 8349 and 8888, and which
 other projects and sources the install depends on. The device's exploration is in TECHO5's discussion
@@ -424,6 +428,32 @@ filesystem, or go back to Fire OS.
 Fire OS is untouched throughout: power on with Volume-Up (or without it, on a unit not set to boot TECHO5
 by default) to reach it. There is no previous version to roll back to with one slot, since the old tree
 is gone once the unpack starts.
+
+### The root filesystem's size
+
+What decides whether a unit with Fire OS kept can update in place is the new tree's unpacked size (the
+tarball's, as gzip records it): it needs that plus a tenth plus 8 MB, against the store's free space plus the
+running slot minus the tarball. Fire OS's own files on userdata differ from unit to unit; a unit that still
+has the preinstalled packs Fire OS keeps in `/data/davs` (about 28 MB) had 110.9 MB, where dot-v1.0.109's
+tree needed 116.9 MB and dot-v1.0.110's 120.3 MB (101.8 MB unpacked)
+([#1073](https://github.com/HuskerMinion/techo5/issues/1073)). So the root filesystem was made smaller, with
+nothing taken away that the unit uses:
+
+- `btbridge` and `ubiblock` are no longer programs of their own: they are hard links to the daemon, which
+  runs as either when started by that name (3.5 MB). The rescue Bluetooth payload and `install-cannoli.py`
+  still use stand-alone builds of them, since those run without the daemon.
+- `/bin/busybox` is the static busybox under a second name (0.7 MB); it has every applet the other had.
+- Left out: `eapol_test` and `btmon` (2.1 MB), which nothing on the unit runs, the GObject introspection
+  files, which only language bindings the image does not have would read (1.1 MB), and libraries that no
+  program in the image loads (1.3 MB). The build checks, on every image, that every library a program needs
+  is still in it.
+- The Spotify Connect receiver (`techo5-librespot`) is built for size.
+
+Built from dot-v1.0.110's inputs, the tree is 93.0 MB unpacked (91.8 MB in files) and needs 110.7 MB in
+place, and the tarball is 44.1 MB instead of 48.2 MB. That is before `techo5-librespot` is rebuilt for size,
+which should take it to about 89 MB unpacked and 106.4 MB needed. A unit on dot-v1.0.110 also gets back the
+4 MB the smaller tarball does not take. A unit's own numbers are in the update card's message when an update
+does not fit.
 
 This needs both a `boot_b` whose ramdisk knows `inplace-apply` and a running release whose daemon and
 `slotctl` know in-place updates (this release or later). A unit already in the field runs a release that

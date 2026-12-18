@@ -452,5 +452,208 @@ class Image(unittest.TestCase):
         self.assertLess(boot.index(oops_line), boot.index('mounted /sys'))
 
 
+def tiny_elf(needed=(), soname=None, interp=None):
+    """A 32-bit little-endian ELF with just what elfdeps.py reads: PT_INTERP for a program, and a dynamic
+    section with DT_NEEDED, DT_SONAME and DT_STRTAB, all inside one PT_LOAD at address 0."""
+    import struct
+    strtab = b'\0'
+    offs = {}
+    for n in list(needed) + ([soname] if soname else []) + ([interp] if interp else []):
+        offs[n] = len(strtab)
+        strtab += n.encode() + b'\0'
+    nph = 3 if interp else 2
+    str_off = 52 + 32 * nph
+    dyn = [(1, offs[n]) for n in needed] + ([(14, offs[soname])] if soname else []) + [(5, str_off), (0, 0)]
+    dyn_off = str_off + len(strtab)
+    dyn_bytes = b''.join(struct.pack('<iI', t, v) for t, v in dyn)
+    total = dyn_off + len(dyn_bytes)
+    ph = struct.pack('<IIIIIIII', 1, 0, 0, 0, total, total, 5, 0x1000)
+    ph += struct.pack('<IIIIIIII', 2, dyn_off, dyn_off, 0, len(dyn_bytes), len(dyn_bytes), 6, 4)
+    if interp:
+        ph += struct.pack('<IIIIIIII', 3, str_off + offs[interp], 0, 0, len(interp) + 1, len(interp) + 1, 4, 1)
+    head = b'\x7fELF' + bytes([1, 1, 1]) + bytes(9)
+    head += struct.pack('<HHIIIIIHHHHHH', 3 if soname else 2, 40, 1, 0, 52, 0, 0, 52, 32, nph, 40, 0, 0)
+    return head + ph + strtab + dyn_bytes
+
+
+class SmallerImage(unittest.TestCase):
+    """What keeps the Echo Dot 5th gen's root filesystem small enough to update in place with Fire OS kept
+    (#1073, techo5-dot#113): btbridge and ubiblock as hard links to echod, one busybox, and what nothing on
+    the board uses left out, with the image read back to make sure nothing needed went with it."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+
+    def path(self, name, data=b''):
+        p = os.path.join(self.d, name)
+        with open(p, 'wb') as f:
+            f.write(data)
+        return p
+
+    def members(self, tarball):
+        import tarfile
+        with tarfile.open(tarball, 'r:gz') as tf:
+            return [(m.name, m) for m in tf]
+
+    def test_a_hard_link_follows_its_file_and_takes_its_mode(self):
+        import tarfile
+        r = mkrootfs.Root()
+        r.hardlink('/usr/local/bin/btbridge', '/usr/local/bin/echod')  # before the file: still written after it
+        r.file('/usr/local/bin/echod', b'echod', 0o755)
+        r.file('/etc/x', b'x')
+        out = os.path.join(self.d, 'a.tar.gz')
+        r.finish(out)
+        got = self.members(out)
+        names = [n for n, _ in got]
+        self.assertLess(names.index('usr/local/bin/echod'), names.index('usr/local/bin/btbridge'))
+        link = dict(got)['usr/local/bin/btbridge']
+        self.assertEqual(link.type, tarfile.LNKTYPE)
+        self.assertEqual(link.linkname, 'usr/local/bin/echod')
+        self.assertEqual(link.mode & 0o7777, 0o755)
+        self.assertEqual((link.uid, link.gid), (0, 0))
+
+    def test_a_hard_link_to_nothing_stops_the_build(self):
+        r = mkrootfs.Root()
+        r.hardlink('/usr/local/bin/ubiblock', '/usr/local/bin/echod')
+        with self.assertRaises(SystemExit) as e:
+            r.finish(os.path.join(self.d, 'b.tar.gz'))
+        self.assertIn('no such file in the image', str(e.exception.code))
+        r = mkrootfs.Root()
+        r.symlink('/usr/local/bin/echod', 'echod.real')
+        r.hardlink('/usr/local/bin/ubiblock', '/usr/local/bin/echod')
+        with self.assertRaises(SystemExit):
+            r.finish(os.path.join(self.d, 'c.tar.gz'))
+
+    def test_the_daemon_must_carry_the_programs_it_is_linked_as(self):
+        both = self.path('echod', b'x echod/cmd/internal/btbridge y echod/cmd/internal/ubiblock -legacy-advertising')
+        self.assertEqual(build.multicall_links(both, ['btbridge', 'ubiblock']),
+                         ['--link', '/usr/local/bin/btbridge=/usr/local/bin/echod',
+                          '--link', '/usr/local/bin/ubiblock=/usr/local/bin/echod'])
+        old = self.path('echod-old', b'an echod from before the programs were folded in')
+        with self.assertRaises(SystemExit) as e:
+            build.multicall_links(old, ['btbridge'])
+        self.assertIn('does not carry btbridge', str(e.exception.code))
+        no_legacy = self.path('echod-nl', b'echod/cmd/internal/btbridge')
+        with self.assertRaises(SystemExit):
+            build.multicall_links(no_legacy, ['btbridge'])
+
+    def test_which_boards_link_which_program(self):
+        with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
+            src = f.read()
+        # btbridge on the Dots that bridge /dev/stpbt, ubiblock on the Echo Dot 5th gen (not the Dot 4, whose
+        # mtd-utils-ubi has its own), neither on the Echo Pop; the standalone ones are no longer added.
+        self.assertIn("programs = ['btbridge'] + (['ubiblock'] if cannoli and not brownie else [])", src)
+        self.assertNotIn("'=/usr/local/bin/btbridge'", src)
+        self.assertNotIn("'=/usr/local/bin/ubiblock'", src)
+        churro = src[src.index('def main_churro'):]
+        self.assertNotIn('multicall_links', churro)
+        self.assertIn("'--link', '/bin/busybox=/bin/busybox.static'", churro)
+        self.assertIn('drop_unused_args()', churro)
+
+    def image(self, extra_args=(), programs=None):
+        """A small image through mkrootfs.py's command line as build-dot-rootfs.py runs it: a base with
+        Alpine's busybox, its applet symlinks, a program needing libraries, and files DROP_UNUSED leaves out."""
+        import subprocess
+        import sys
+        import tarfile
+        base = os.path.join(self.d, 'base.tar.gz')
+        files = {
+            'lib/ld-musl-armhf.so.1': tiny_elf(soname='libc.musl-armv7.so.1'),
+            'bin/busybox': b'alpine busybox',
+            'usr/sbin/avahi-daemon': tiny_elf(['libavahi-core.so.7', 'libc.musl-armv7.so.1'], interp='/lib/ld-musl-armhf.so.1'),
+            'usr/lib/libavahi-core.so.7.1.0': tiny_elf(['libc.so'], soname='libavahi-core.so.7'),
+            'usr/lib/libevent-2.1.so.7.0.2': tiny_elf(['libc.so'], soname='libevent-2.1.so.7'),
+            'usr/lib/libavahi-libevent.so.1.0.0': tiny_elf(['libevent-2.1.so.7'], soname='libavahi-libevent.so.1'),
+            'usr/lib/libz.so.1.4': tiny_elf(['libc.so'], soname='libz.so.1'),
+            'usr/lib/libz.so.1.3.2': tiny_elf(['libc.so'], soname='libz.so.1'),
+            'usr/lib/girepository-1.0/GLib-2.0.typelib': b'typelib',
+            'usr/bin/gi-inspect-typelib': tiny_elf(['libgirepository-2.0.so.0'], interp='/lib/ld-musl-armhf.so.1'),
+            'usr/lib/libgirepository-2.0.so.0.8800.4': tiny_elf(['libc.so'], soname='libgirepository-2.0.so.0'),
+            'sbin/eapol_test': tiny_elf(['libc.musl-armv7.so.1'], interp='/lib/ld-musl-armhf.so.1'),
+            'usr/bin/btmon': tiny_elf(['libc.musl-armv7.so.1'], interp='/lib/ld-musl-armhf.so.1'),
+        }
+        links = {'lib/libc.musl-armv7.so.1': 'ld-musl-armhf.so.1', 'bin/sh': '/bin/busybox', 'bin/ls': '/bin/busybox',
+                 'usr/lib/libavahi-core.so.7': 'libavahi-core.so.7.1.0', 'usr/lib/libz.so.1': 'libz.so.1.4',
+                 'usr/lib/libevent-2.1.so.7': 'libevent-2.1.so.7.0.2',
+                 'usr/lib/libavahi-libevent.so.1': 'libavahi-libevent.so.1.0.0',
+                 'usr/lib/libgirepository-2.0.so.0': 'libgirepository-2.0.so.0.8800.4'}
+        import io
+        with tarfile.open(base, 'w:gz') as t:
+            for n, data in files.items():
+                ti = tarfile.TarInfo('./' + n)
+                ti.size, ti.mode = len(data), 0o755
+                t.addfile(ti, io.BytesIO(data))
+            for n, target in links.items():
+                ti = tarfile.TarInfo('./' + n)
+                ti.type, ti.linkname = tarfile.SYMTYPE, target
+                t.addfile(ti)
+        echod = self.path('echod', b'echod/cmd/internal/btbridge echod/cmd/internal/ubiblock -legacy-advertising')
+        bbs = self.path('busybox.static', b'static busybox')
+        out = os.path.join(self.d, 'rootfs.tar.gz')
+        programs = ['btbridge', 'ubiblock'] if programs is None else programs
+        cmd = [sys.executable, os.path.join(HERE, 'linux', 'mkrootfs.py'), '--rootfs', base,
+               '--add', bbs + '=/bin/busybox.static', '--add', echod + '=/usr/local/bin/echod',
+               '--link', '/bin/busybox=/bin/busybox.static'] + build.multicall_links(echod, programs) + \
+            build.drop_unused_args() + list(extra_args) + ['--release', 'test', '-o', out]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return out
+
+    def test_the_tree(self):
+        import tarfile
+        out = self.image()
+        got = dict(self.members(out))
+        for gone in ('sbin/eapol_test', 'usr/bin/btmon', 'usr/bin/gi-inspect-typelib',
+                     'usr/lib/girepository-1.0/GLib-2.0.typelib', 'usr/lib/libgirepository-2.0.so.0.8800.4',
+                     'usr/lib/libgirepository-2.0.so.0', 'usr/lib/libevent-2.1.so.7.0.2', 'usr/lib/libevent-2.1.so.7',
+                     'usr/lib/libavahi-libevent.so.1.0.0', 'usr/lib/libz.so.1.3.2'):
+            self.assertNotIn(gone, got)
+        for kept in ('usr/sbin/avahi-daemon', 'usr/lib/libavahi-core.so.7.1.0', 'usr/lib/libz.so.1.4', 'bin/sh'):
+            self.assertIn(kept, got)
+        for name, target in (('usr/local/bin/btbridge', 'usr/local/bin/echod'),
+                             ('usr/local/bin/ubiblock', 'usr/local/bin/echod'),
+                             ('bin/busybox', 'bin/busybox.static')):
+            self.assertEqual(got[name].type, tarfile.LNKTYPE, name)
+            self.assertEqual(got[name].linkname, target, name)
+        self.assertEqual(got['bin/ls'].linkname, '/bin/busybox')  # the applets reach the static busybox
+        build.check_image(out, {'usr/local/bin/btbridge': 'usr/local/bin/echod',
+                                'usr/local/bin/ubiblock': 'usr/local/bin/echod', 'bin/busybox': 'bin/busybox.static'})
+
+    def test_the_check_stops_an_image_missing_what_a_program_needs(self):
+        # A program still needing a library DROP_UNUSED leaves out: its DT_NEEDED is unmet, and it names it.
+        prog = self.path('needs-libevent', tiny_elf(['libevent-2.1.so.7'], interp='/lib/ld-musl-armhf.so.1'))
+        out = self.image(['--add', prog + '=/usr/bin/needs-libevent'])
+        with self.assertRaises(SystemExit) as e:
+            build.check_image(out, {})
+        self.assertIn('usr/bin/needs-libevent needs libevent-2.1.so.7, which is not in the image', str(e.exception.code))
+        self.assertIn('names libevent-2.1.so', str(e.exception.code))
+
+    def test_the_check_stops_an_image_that_would_dlopen_what_is_left_out(self):
+        conf = self.path('plugins.conf', b'load libnl-route-3.so.200\n')
+        out = self.image(['--data', conf + '=/etc/plugins.conf'])
+        with self.assertRaises(SystemExit) as e:
+            build.check_image(out, {})
+        self.assertIn('etc/plugins.conf names libnl-route-3.so', str(e.exception.code))
+
+    def test_the_check_stops_an_image_whose_links_are_copies(self):
+        out = self.image(programs=['btbridge'])
+        with self.assertRaises(SystemExit) as e:
+            build.check_image(out, {'usr/local/bin/ubiblock': 'usr/local/bin/echod'})
+        self.assertIn('usr/local/bin/ubiblock is not a hard link to usr/local/bin/echod', str(e.exception.code))
+
+    def test_every_drop_says_why(self):
+        with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
+            src = f.read()
+        table = src[src.index('DROP_UNUSED = ('):src.index('def drop_unused_args')]
+        for pattern, sonames in build.DROP_UNUSED:
+            self.assertNotIn('..', pattern)
+            self.assertFalse(pattern.startswith('/'), pattern)
+            for so in sonames:
+                self.assertTrue(so.endswith('.so'), so)
+        # A comment above every group.
+        self.assertGreaterEqual(table.count('    # '), 7)
+
+
 if __name__ == '__main__':
     unittest.main()

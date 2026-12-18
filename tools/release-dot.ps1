@@ -325,13 +325,17 @@ if ($PrebuiltArm64Churro) {
 }
 $env:GOOS = 'linux'; $env:GOARCH = 'arm'; $env:GOARM = '7'; $env:CGO_ENABLED = '0'
 try {
-    Push-Location $Techo5
+    # btbridge on its own, for the Echo Dot 5th gen's rescue Bluetooth payload (build-cannoli-bt-payload.py):
+    # the root filesystems run the one inside echod (echod/cmd/internal/multicall), through a hard link.
+    Push-Location (Join-Path $Techo5 'echod')
     & $Go build -trimpath -ldflags '-s -w' -o (Join-Path (Join-Path $root 'bin') 'btbridge') ./cmd/btbridge
     if ($LASTEXITCODE -ne 0) { throw 'btbridge build failed' }
     Pop-Location
     Push-Location $root
     & $Go build -trimpath -ldflags '-s -w' -o (Join-Path (Join-Path $root 'bin') 'wmtup') ./cmd/wmtup
     if ($LASTEXITCODE -ne 0) { throw 'wmtup build failed' }
+    # For install-cannoli.py from TWRP and cannoli-boot-default.py; the Echo Dot 5th gen's root filesystem runs
+    # the one inside echod.
     & $Go build -trimpath -ldflags '-s -w' -o (Join-Path (Join-Path $root 'bin') 'ubiblock') ./cmd/ubiblock
     if ($LASTEXITCODE -ne 0) { throw 'ubiblock build failed' }
     Pop-Location

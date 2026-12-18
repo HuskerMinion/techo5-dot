@@ -7,7 +7,10 @@ bin/
 Thumbs.db
 __pycache__/
 
-# Per-unit backups, build inputs and downloads: never committed.
+# Per-unit backups, build inputs, installer work folders and downloads: never committed.
 backups/
+brownie-work/
 build/
+churro-work/
 inputs/
+inputs-churro/

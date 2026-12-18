@@ -1,0 +1,2436 @@
+#!/usr/bin/env python3
+"""Take an Echo Pop 1st gen (churro, C2N6L4) from stock Fire OS to TECHO5 Linux 6.18 in slot B.
+
+    python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \\
+        --echo64 ../echo64 --boot-fit boot-churro-techo5.fit --ro-fit boot-churro-flash.fit \\
+        --rootfs techo5-churro-rootfs.tar.gz --dry-run
+
+    python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \\
+        --echo64 ../echo64 --boot-fit boot-churro-techo5.fit --ro-fit boot-churro-flash.fit \\
+        --rootfs techo5-churro-rootfs.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
+
+The Echo Pop runs mainline Linux 6.18 on MT8519 (arm64) without rooting Fire OS first and without
+adopting any vendor kernel modules or firmware from the unit. At power-on, MediaTek's BL2 opens its
+USB download window (0e8d:2000) before reading UBI; the installer uploads a RAM-only U-Boot loader
+(re-sealed through laser-os-builder's archive node and armed with echo64's EL3-to-EL2 handoff stub),
+boots a read-only Linux 6.18 verification kernel in RAM first to back up mtd0..mtd6 and the 13
+bootloader/firmware/identity UBI volumes, writes slot B (boot_b, tee2, uboot_b, and misc last),
+verifies every written byte and every untouched slot-A partition from a fresh read-only RAM boot
+before the first flash boot, and finally formats userdata and system_b as UBIFS from the rescue to
+populate both TECHO5 A/B root filesystem slots.
+
+Slot A's boot chain (mtd0..mtd6, uboot_a, tee1, boot_a, system_a, scp_a, mcupm_a) is never written.
+Read docs/install-churro.md first for the USB pad pinout under the rubber foot.
+"""
+import argparse
+import base64
+import contextlib
+import gzip
+import hashlib
+import importlib
+import importlib.util
+import io
+import lzma
+import os
+import pathlib
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import techo5lib  # noqa: E402
+from techo5lib import (ask_name, ask_wifi, check_serial_access, confirm, fail,  # noqa: E402
+                       interactive, new_api_key, note, repo_root, run_main, step,
+                       valid_api_key, wifi_conf, write_private)
+
+PRODUCT = 'churro'
+COMPATIBLE = 'amazon,churro'
+CONSOLE_POP = ('0525', 'a4a7')
+FASTBOOT_USB = ('1949', '0690')
+
+UBOOT_SLOT_SIZE = 1032192
+UBOOT_LOAD_VMA = 0x44E00000
+LEB_SIZE = 258048
+BOOT_LIMIT = 13676544
+UBOOT_ANTI_ROLLBACK = 2
+PKCS1_SHA256_DER = bytes.fromhex('3031300d060960864801650304020105000420')
+T5CONF_HDR = 128
+T5CONF_MAX = LEB_SIZE - T5CONF_HDR
+DEFAULT_HOSTNAME = 'churro'
+HOSTNAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
+
+# Fire OS 6.5.7.5 (NS6575/8349) OTA: uboot and brhgptlk_0 are byte-identical across Fire OS 6562..8888
+# (firebreak's churro-partitions.csv). Factory launch units (2023 NS6559) carry the 2023 U-Boot below;
+# both boot the 8349 RAM access loader (anti-rollback version 2) for the read-only backup, after which
+# slot B's loader is built from the unit's own backed-up uboot_a.img.
+OTA_NAME = 'update-kindle-churro-NS6575_user_8349_0013323246980.bin'
+OTA_URL = ('https://d1s31zyz7dcc2d.cloudfront.net/2026/10/27/'
+           '80efe80e-8e0b-4378-9d68-9fe17ff61f68/' + OTA_NAME)
+OTA_MAX_BYTES = 512 << 20
+STOCK_8349 = {
+    'uboot.img': '1d521557b10e7dec02e15938f43ecb1531569c58c6239b823aa48f6ad9565f96',
+    'brhgptlk_0.img': '1d45fbff1bc1f6df07a79c07da237f2f7609c252f4d26d1811932d15c27d93b9',
+}
+
+UBOOT_BUILDS = {
+    '2023': {
+        'payload_len': 976784,
+        'payload_sha256': '8f0ae2eb427adc66996eb7f70b6dc4e52c3e906f385e8fe195e33a09761e299a',
+        'unlock_old': 'fd7bbfa9a0070090',
+        'access_sha256': '95d5f39b4733c9668f178dc7ed81b22f841ece482163731502411506a0e669a3',
+        'techo5b_sha256': 'dde96da0ef9a9bb59147a1ecfd15536922f3e1d458601b9aa76f7877090df1e8',
+    },
+    '8349': {
+        'payload_len': 982128,
+        'payload_sha256': '049031e1284c5d3a3b6a8df7c6e5a3e2428263004116ad0e8ac58f59cdfdc313',
+        'unlock_old': 'fd7bbfa9a00700b0',
+        'access_sha256': None,
+        'techo5b_sha256': None,
+    },
+}
+UNLOCK_OFF = 0x14960
+UNLOCK_NEW = '20008052c0035fd6'
+EL3_OFF = 0x16E54
+EL3_OLD = '06c03ed5'
+FDT_HELP_HEAD = b'addr [-c]  <addr> [<length>]   - Set the [control] fdt location'
+FDT_HELP_TAIL = b'ethernet0.'
+FDT_HELP_LEN = 1834
+FDT_STUB_OFF = 0x260
+FDT_STUB_LEN = 260
+FDT_RAM_NOTE = b'fdt: help omitted in Pop stage1 RAM build\x00'
+
+ENV_BOOT_RD_OLD = b'boot_rd_img=ubi read ${loadaddr} ${boot_partition} ${bootimage_size};iminfo ${loadaddr}\x00'
+ENV_REC_RD_OLD = b'recovery_rd_img=ubi read ${loadaddr} ${recovery_partition} ${recoveryimage_size};iminfo ${loadaddr}\x00'
+ENV_MTK_BOOT_OLD = b'mtk_boot=run boot_rd_img;bootm ${loadaddr}#${loadcfg};reset\x00'
+
+ENV_RAM_S1 = b's1=setenv fastboot.bootimage_size ${bootimage_size};setenv fastboot.boot_part ${boot_partition}'
+ENV_RAM_BOOT = b'mtk_boot=run s1;fastboot usb 0;fastboot usb 0'
+ENV_2CNF_B = b'b=ubi read ${loadaddr} boot_b;bootm ${loadaddr};setenv fastboot.t5 2cnf'
+ENV_2CNF_BOOT = b'mtk_boot=run b;fastboot usb 0'
+
+VOLMAX = {
+    'uboot_a': 1032192, 'uboot_b': 1032192,
+    'tee1': 774144, 'tee2': 774144,
+    'misc': 258048,
+    'boot_a': 13676544, 'boot_b': 13676544,
+    'scp_a': 1290240, 'scp_b': 1290240,
+    'mcupm_a': 516096, 'mcupm_b': 516096,
+    'idme_nand': 258048, 'persist': 1032192,
+    'system_b': 131088384,
+}
+WRITABLE = frozenset({'boot_b', 'tee2', 'uboot_b', 'misc'})
+RAWNAMES = ('mlk1', 'mlk2', 'mlk3', 'mlk4',
+            'brhgptlk_0', 'brhgptlk_1', 'brhgptlk_2', 'brhgptlk_3',
+            'reserve_0', 'reserve_1', 'reserve_2', 'ubi0')
+SPECIAL = ('unlock', 'otucert', 'otucode', 'format_ubi')
+
+# Alternating raw MTD layout from mt8519-amazon-common.dtsi (mtd0..mtd6; mtd7 is ubi0).
+RAW_MTD_PARTITIONS = (
+    ('mtd0', 'brhgptlk_0', 0x40000),
+    ('mtd1', 'reserve_0', 0xC0000),
+    ('mtd2', 'brhgptlk_1', 0x40000),
+    ('mtd3', 'reserve_1', 0xC0000),
+    ('mtd4', 'brhgptlk_2', 0x40000),
+    ('mtd5', 'reserve_2', 0xC0000),
+    ('mtd6', 'brhgptlk_3', 0x40000),
+)
+BACKUP_UBI_VOLUMES = (
+    'uboot_a', 'uboot_b', 'tee1', 'tee2', 'misc',
+    'boot_a', 'boot_b', 'scp_a', 'scp_b', 'mcupm_a', 'mcupm_b',
+    'idme_nand', 'persist',
+)
+PROTECTED_BACKUP_ITEMS = frozenset(
+    {name for _, name, _ in RAW_MTD_PARTITIONS} | {'uboot_a', 'tee1', 'boot_a', 'scp_a', 'mcupm_a'}
+)
+BACKUP_EXPECTED_SIZES = dict(
+    [(name + '.img', sz) for _, name, sz in RAW_MTD_PARTITIONS]
+    + [(v + '.img', VOLMAX[v]) for v in BACKUP_UBI_VOLUMES]
+)
+
+MISC_MAGIC = 0x42424100
+MISC_RECORD_B = bytes.fromhex('00414242018e8f00')
+MISC_RECORD_A_DEFAULT = bytes.fromhex('00414242018f3e00')
+
+STATE = '/data/misc/echolocal'
+STORE = '/data/techo5-store/techo5'
+LINUX_DIR = '/data/techo5-linux'
+
+CONTROL = re.compile(r'[\x00-\x1f\x7f]')
+SERIAL_RE = re.compile(r'^[A-Za-z0-9_-]{4,64}$')
+PUBKEY = re.compile(
+    r'^(ssh-(?:ed25519|rsa)|ecdsa-sha2-nistp\d+) [A-Za-z0-9+/]+={0,3}(?: [^\x00-\x1f\x7f]*)?$'
+)
+HOSTKEY = re.compile(r'^ssh-ed25519 [A-Za-z0-9+/]+={0,3}$')
+IP_RE = re.compile(r'^\d{1,3}(?:\.\d{1,3}){3}$')
+FASTBOOT_34_RE = re.compile(r'\bversion 34\.0\.\d+(?:[^0-9]|$)')
+
+# Under CONFIG_CMDLINE_FORCE=y, /proc/cmdline has no androidboot.serialno; U-Boot's ft_board_setup
+# populates /proc/device-tree/idme/serial/value (plus serial-number and chosen/bootargs).
+UNIT_SERIAL_SH = r'''
+t5_serial() {
+	_p="${T5_PROC:-/proc}"
+	_s=$(tr -d '\000\r\n ' < "$_p/device-tree/idme/serial/value" 2>/dev/null || true)
+	[ -n "$_s" ] || _s=$(tr -d '\000\r\n ' < "$_p/device-tree/serial-number" 2>/dev/null || true)
+	[ -n "$_s" ] || _s=$(tr '\000 ' '\n\n' < "$_p/device-tree/chosen/bootargs" 2>/dev/null | sed -n 's/^androidboot\.serialno=//p' | head -n 1)
+	printf '%s\n' "$_s"
+}
+'''
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def unit_tag_of(serial):
+    """Non-reversible 12-hex per-unit directory tag so local paths never expose the unit serial."""
+    return sha(('techo5-churro:' + serial).encode('ascii'))[:12]
+
+
+def mask_serial(text, serial):
+    if not text or not serial:
+        return text or ''
+    return text.replace(serial, '<serial>').replace(serial.lower(), '<serial>').replace(serial.upper(), '<serial>')
+
+
+def hide(text, *secrets_list):
+    out = text or ''
+    for s in secrets_list:
+        if s:
+            out = out.replace(s, '<hidden>')
+    return out
+
+
+@contextlib.contextmanager
+def uninterrupted():
+    """Defer Ctrl-C across an individual flash command so a UBI volume write is never cut in half."""
+    pending = []
+
+    def handler(sig, frame):
+        pending.append((sig, frame))
+
+    previous = signal.signal(signal.SIGINT, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    if pending:
+        if callable(previous):
+            previous(*pending[-1])
+        elif previous == signal.SIG_DFL:
+            raise KeyboardInterrupt()
+
+
+def load_os_builder(checkout):
+    """Import laser_os (or cannoli_os, which exposes the same Fit/images/signature/ota modules)."""
+    root = os.path.abspath(checkout)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    for pkg in ('laser_os', 'cannoli_os'):
+        if os.path.isdir(os.path.join(root, pkg)):
+            return (
+                importlib.import_module(pkg + '.fit'),
+                importlib.import_module(pkg + '.images'),
+                importlib.import_module(pkg + '.signature'),
+                importlib.import_module(pkg + '.ota'),
+            )
+    fail('no laser_os or cannoli_os package found in %s' % checkout)
+
+
+def load_push():
+    spec = importlib.util.spec_from_file_location(
+        'push_churro_rootfs', os.path.join(HERE, 'linux', 'push-churro-rootfs.py')
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_fastboot_version(exe='fastboot'):
+    try:
+        r = subprocess.run([exe, '--version'], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        fail('cannot run %s --version (%s)' % (exe, e))
+    ver = ((r.stdout or '') + (r.stderr or '')).strip()
+    if r.returncode != 0 or not FASTBOOT_34_RE.search(ver):
+        fail('fastboot must be Android platform-tools 34.0.x (got %r): its pre-flash getvar sequence '
+             'is the one verified against the Pop U-Boot' % (ver.splitlines()[0] if ver else 'no output'))
+    return ver.splitlines()[0]
+
+
+def check_avb_absent(data, label):
+    if len(data) >= 64 and data[-64:-60] == b'AVBf':
+        fail('%s carries an AVB footer (AVBf): fastboot would relocate it and alter the image' % label)
+
+
+def check_flash_volume(vol, size):
+    if not vol or not re.fullmatch(r'[a-z0-9_]+', vol):
+        fail('refusing malformed volume name %r' % (vol,))
+    for raw in RAWNAMES:
+        if vol == raw or raw.startswith(vol) or vol.startswith(raw):
+            fail('refusing volume %r: matches or prefixes raw MTD/BL2 partition %r' % (vol, raw))
+    if vol in SPECIAL:
+        fail('refusing special fastboot target %r' % vol)
+    if vol not in WRITABLE:
+        fail('refusing to write non-allowlisted volume %r (allowed: %s)' % (vol, ', '.join(sorted(WRITABLE))))
+    if vol not in VOLMAX or not (0 < size <= VOLMAX[vol]):
+        fail('%s (%d bytes) exceeds volume %s limit (%d bytes)' % (vol, size, vol, VOLMAX.get(vol, 0)))
+
+
+def parse_cpio_names(blob):
+    """Decompress an xz/gzip/raw newc initramfs image and return its set of normalized entry paths."""
+    if blob.startswith(b'\xfd7zXZ\x00'):
+        raw = lzma.decompress(blob)
+    elif blob.startswith(b'\x1f\x8b'):
+        raw = gzip.decompress(blob)
+    else:
+        raw = blob
+    names = set()
+    pos = 0
+    while pos + 110 <= len(raw):
+        magic = raw[pos:pos + 6]
+        if magic not in (b'070701', b'070702'):
+            fail('ramdisk-1 is not a newc cpio archive')
+        try:
+            filesize = int(raw[pos + 54:pos + 62], 16)
+            namesize = int(raw[pos + 94:pos + 102], 16)
+        except ValueError:
+            fail('malformed newc cpio header in ramdisk-1')
+        nstart = pos + 110
+        nend = nstart + namesize
+        if nend > len(raw):
+            fail('truncated cpio filename in ramdisk-1')
+        entry = raw[nstart:nend].rstrip(b'\0').decode('utf-8', 'replace').lstrip('./')
+        pos = (nend + 3) & ~3
+        if pos + filesize > len(raw):
+            fail('truncated cpio payload in ramdisk-1')
+        if entry == 'TRAILER!!!':
+            break
+        if entry:
+            names.add(entry)
+        pos = (pos + filesize + 3) & ~3
+    return names
+
+
+def check_kernel_fit(fit_mod, path, want_ro, flag_name):
+    """Offline check of --ro-fit or --boot-fit: size, FIT magic, AVB absence, component hashes,
+    amazon,churro compatible, MTD partition read-only flags, and initramfs cpio contents."""
+    if not os.path.isfile(path) or os.path.islink(path):
+        fail('%s: %s must be an existing regular file' % (flag_name, path))
+    raw = pathlib.Path(path).read_bytes()
+    if len(raw) < 40 or raw[:4] != b'\xd0\x0d\xfe\xed':
+        fail('%s: %s is not a FIT image' % (flag_name, path))
+    if len(raw) > BOOT_LIMIT:
+        fail('%s: %s (%d bytes) exceeds boot_b limit (%d bytes)' % (flag_name, path, len(raw), BOOT_LIMIT))
+    check_avb_absent(raw, path)
+    try:
+        top = fit_mod.Fit(raw)
+    except Exception as e:
+        fail('%s: malformed FIT (%s)' % (flag_name, e))
+    checked_imgs = 0
+    for node in list(top.nodes):
+        if node.count('/') == 2 and node.startswith('/images/'):
+            if (node, 'data') not in top.props or (node + '/hash-1', 'value') not in top.props:
+                fail('%s: %s lacks data or hash-1/value' % (flag_name, node))
+            algo = top.prop(node + '/hash-1', 'algo').rstrip(b'\0')
+            if algo != b'sha256':
+                fail('%s: %s hash-1 uses %r, expected sha256' % (flag_name, node, algo))
+            data = top.prop(node, 'data')
+            if hashlib.sha256(data).digest() != top.prop(node + '/hash-1', 'value'):
+                fail('%s: %s SHA-256 does not match its FIT hash-1' % (flag_name, node))
+            checked_imgs += 1
+    if checked_imgs == 0 or ('/images/fdt-1', 'data') not in top.props:
+        fail('%s: FIT has no /images/fdt-1' % flag_name)
+    if ('/images/ramdisk-1', 'data') not in top.props:
+        fail('%s: FIT has no /images/ramdisk-1' % flag_name)
+    try:
+        dtb = fit_mod.Fit(top.prop('/images/fdt-1', 'data'))
+    except Exception as e:
+        fail('%s: malformed fdt-1 DTB (%s)' % (flag_name, e))
+    if ('/', 'compatible') not in dtb.props:
+        fail('%s: fdt-1 DTB lacks root compatible' % flag_name)
+    compat = [s.decode('ascii', 'replace') for s in dtb.prop('/', 'compatible').split(b'\0') if s]
+    if COMPATIBLE not in compat:
+        fail('%s: fdt-1 compatible is %r, expected %s' % (flag_name, compat, COMPATIBLE))
+    labels = {}
+    for (node, prop) in dtb.props:
+        if prop == 'label' and '/partitions/' in node:
+            lbl = dtb.prop(node, 'label').rstrip(b'\0').decode('ascii', 'replace')
+            labels[lbl] = (node, 'read-only') in dtb.props
+    want_parts = {name for _, name, _ in RAW_MTD_PARTITIONS} | {'ubi0'}
+    if set(labels) != want_parts:
+        fail('%s: fdt-1 MTD partitions are %s, expected %s' % (flag_name, sorted(labels), sorted(want_parts)))
+    for _, raw_name, _ in RAW_MTD_PARTITIONS:
+        if not labels[raw_name]:
+            fail('%s: raw partition %s is not marked read-only in fdt-1' % (flag_name, raw_name))
+
+    cpio_entries = parse_cpio_names(top.prop('/images/ramdisk-1', 'data'))
+    if want_ro:
+        if not labels['ubi0']:
+            fail('%s: ubi0 is writable in %s (pass boot-churro-flash.fit)' % (flag_name, path))
+        if 'sbin/t5-ubiattach' not in cpio_entries or 'bin/bench-net' not in cpio_entries:
+            fail('%s: ramdisk lacks sbin/t5-ubiattach or bin/bench-net (pass boot-churro-flash.fit, not plain boot-churro.fit)'
+                 % flag_name)
+        if 'sbin/slotctl' in cpio_entries:
+            fail('%s: ramdisk is a slot-boot FIT, not the read-only verification FIT' % flag_name)
+    else:
+        if labels['ubi0']:
+            fail('%s: ubi0 is read-only in %s (pass boot-churro-techo5.fit)' % (flag_name, path))
+        for req in ('sbin/t5-ubiattach', 'sbin/slotctl', 'init.rescue'):
+            if req not in cpio_entries:
+                fail('%s: ramdisk lacks %s (pass boot-churro-techo5.fit, not a bench or RAM-only FIT)'
+                     % (flag_name, req))
+    return len(raw), sha(raw)
+
+
+def find_el3_handoff_source(echo64_dir):
+    for rel in (os.path.join('scripts', 'uboot-el3-handoff.S'), 'uboot-el3-handoff.S'):
+        cand = os.path.join(os.path.abspath(echo64_dir), rel)
+        if os.path.isfile(cand) and not os.path.islink(cand):
+            return cand
+    fail('no scripts/uboot-el3-handoff.S in %s (pass a b0bs0n/echo64 checkout to --echo64)' % echo64_dir)
+
+
+def assemble_el3_stub(echo64_dir, as_exe='aarch64-linux-gnu-as', objcopy_exe='aarch64-linux-gnu-objcopy'):
+    """Assemble echo64's GPL-2.0 scripts/uboot-el3-handoff.S at build time without embedding its bytes."""
+    src = find_el3_handoff_source(echo64_dir)
+    with tempfile.TemporaryDirectory(prefix='churro-el3-') as d:
+        obj = os.path.join(d, 'el3.o')
+        out = os.path.join(d, 'el3.bin')
+        r1 = subprocess.run([as_exe, '-o', obj, src], capture_output=True, text=True)
+        if r1.returncode != 0:
+            fail('assembling %s failed: %s' % (src, (r1.stderr or r1.stdout).strip()))
+        r2 = subprocess.run([objcopy_exe, '-O', 'binary', '-j', '.text', obj, out], capture_output=True, text=True)
+        if r2.returncode != 0:
+            fail('objcopy on %s failed: %s' % (src, (r2.stderr or r2.stdout).strip()))
+        stub = pathlib.Path(out).read_bytes()
+    if len(stub) != FDT_STUB_LEN or stub[-4:] != bytes.fromhex('e0039fd6'):
+        fail('assembled EL3 handoff stub has unexpected size (%d, want %d) or lacks trailing eret'
+             % (len(stub), FDT_STUB_LEN))
+    return stub
+
+
+def build_ubiwipe(out_path, cc_exe='aarch64-linux-gnu-gcc'):
+    src = os.path.join(HERE, 'linux', 'churro-ubiwipe.c')
+    if not os.path.isfile(src):
+        fail('missing %s' % src)
+    tmp = out_path + '.tmp'
+    r = subprocess.run([cc_exe, '-static', '-O2', '-Wall', '-Wextra', '-Werror', '-o', tmp, src],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        fail('compiling churro-ubiwipe failed: %s' % (r.stderr or r.stdout).strip())
+    os.replace(tmp, out_path)
+    return out_path
+
+
+def find_uboot_fireos_key(uboot_payload):
+    """Extract Amazon U-Boot's compiled-in key-fireos-production (2048-bit modulus, exponent)
+    via its R_AARCH64_RELATIVE (.rela.dyn) table so stock boot_a / boot_b FITs can be verified."""
+    needle = b'key-fireos-production\x00'
+    if uboot_payload.count(needle) != 1:
+        fail('expected unique key-fireos-production entry in stock U-Boot payload')
+    kfp_vma = UBOOT_LOAD_VMA + uboot_payload.index(needle)
+    matches = []
+    for off in range(0, len(uboot_payload) - 72, 8):
+        ro, ri, ra = struct.unpack_from('<3Q', uboot_payload, off)
+        if ri != 0x403 or ra != kfp_vma:
+            continue
+        mod_off = exp_off = None
+        for off2 in range(off, min(off + 240, len(uboot_payload) - 24), 24):
+            ro2, ri2, ra2 = struct.unpack_from('<3Q', uboot_payload, off2)
+            if ri2 == 0x403 and ro2 == ro + 40:
+                mod_off = ra2 - UBOOT_LOAD_VMA
+            elif ri2 == 0x403 and ro2 == ro + 64:
+                exp_off = ra2 - UBOOT_LOAD_VMA
+        if (mod_off is not None and exp_off is not None
+                and 0 <= mod_off <= len(uboot_payload) - 256
+                and 0 <= exp_off <= len(uboot_payload) - 8):
+            mod = int.from_bytes(uboot_payload[mod_off:mod_off + 256], 'big')
+            exp = int.from_bytes(uboot_payload[exp_off:exp_off + 8], 'big')
+            if mod.bit_length() == 2048 and (mod & 1) == 1 and exp >= 3:
+                matches.append((mod, exp))
+    if len(matches) != 1:
+        fail('expected unique key-fireos-production RSA-2048 key in stock U-Boot payload, found %d'
+             % len(matches))
+    return matches[0]
+
+
+def extract_t5conf_host_pubkey(img):
+    """Extract the OpenSSH host public key line from a verified T5CONF01 tee2 image, if present."""
+    check_t5conf(img)
+    nl = img.find(b'\n', 0, T5CONF_HDR)
+    plen = int(img[:nl].split(b' ')[1])
+    payload = img[T5CONF_HDR:T5CONF_HDR + plen]
+    with tarfile.open(fileobj=io.BytesIO(payload), mode='r:') as tf:
+        for ti in tf.getmembers():
+            if ti.name == 'dropbear_ed25519_host_key':
+                return dropbear_pubkey_line(tf.extractfile(ti).read())
+    return None
+
+
+def find_key_fit(fit_mod, bl2_bytes):
+    """Locate the embedded FDT holding /signature/key-fit inside brhgptlk_0.img."""
+    pos = 0
+    found = []
+    while True:
+        idx = bl2_bytes.find(b'\xd0\x0d\xfe\xed', pos)
+        if idx < 0:
+            break
+        try:
+            cand = fit_mod.Fit(bl2_bytes[idx:])
+            if ('/signature/key-fit', 'rsa,modulus') in cand.props and ('/signature/key-fit', 'rsa,exponent') in cand.props:
+                found.append(cand)
+        except Exception:
+            pass
+        pos = idx + 4
+    if len(found) != 1:
+        fail('expected exactly one /signature/key-fit FDT in brhgptlk_0, found %d' % len(found))
+    return found[0]
+
+
+def fetch_ota(work, given_ota=None, force_redownload=False):
+    if given_ota:
+        path = os.path.abspath(os.path.expanduser(given_ota))
+        if not os.path.isfile(path):
+            fail('--ota: no %s' % path)
+        return path
+    path = os.path.join(work, OTA_NAME)
+    if os.path.isfile(path) and not force_redownload:
+        return path
+    note('fetching the 8349 OTA (%s)' % OTA_NAME)
+    tmp = path + '.part'
+    req = urllib.request.Request(OTA_URL, headers={'User-Agent': 'techo5-install-churro'})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as src, open(tmp, 'wb') as out:
+            total = 0
+            while True:
+                chunk = src.read(1 << 20)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > OTA_MAX_BYTES:
+                    raise OSError('download exceeded %d MiB safety limit' % (OTA_MAX_BYTES >> 20))
+                out.write(chunk)
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        fail('fetching %s failed (%s); download it by hand and pass --ota' % (OTA_NAME, e))
+    os.replace(tmp, path)
+    return path
+
+
+def extract_8349(ota_mod, work, img_dir, given_ota=None):
+    """Extract uboot.img and brhgptlk_0.img from the 8349 OTA, verifying both pinned SHA-256 digests."""
+    os.makedirs(img_dir, exist_ok=True)
+    have = all(
+        os.path.isfile(os.path.join(img_dir, name)) and sha_file(os.path.join(img_dir, name)) == want
+        for name, want in STOCK_8349.items()
+    )
+    if have:
+        return
+    for attempt in (1, 2):
+        ota_path = fetch_ota(work, given_ota, force_redownload=(attempt == 2))
+        with tempfile.TemporaryDirectory(prefix='churro-ota-', dir=img_dir) as tmp:
+            try:
+                with zipfile.ZipFile(ota_path) as archive:
+                    ota_mod.extract_payload(archive=archive, wanted=('uboot', 'brhgptlk_0'), work=pathlib.Path(tmp))
+            except Exception as e:
+                if attempt == 1 and not given_ota:
+                    note('cached %s could not be extracted (%s); downloading it again' % (OTA_NAME, e))
+                    continue
+                fail('extracting uboot and brhgptlk_0 from %s failed (%s)' % (ota_path, e))
+            bad = False
+            for name, want in STOCK_8349.items():
+                cand = os.path.join(tmp, name)
+                if not os.path.isfile(cand) or sha_file(cand) != want:
+                    bad = True
+                    if attempt == 2 or given_ota:
+                        got = sha_file(cand) if os.path.isfile(cand) else 'missing'
+                        fail('%s from %s has sha256 %s, want %s' % (name, ota_path, got, want))
+            if bad:
+                note('cached %s failed inner checksum; downloading it again' % OTA_NAME)
+                continue
+            for name in STOCK_8349:
+                os.replace(os.path.join(tmp, name), os.path.join(img_dir, name))
+            return
+
+
+def _b_insn(frm, to):
+    if (to - frm) % 4 != 0:
+        fail('unaligned AArch64 branch target 0x%x -> 0x%x' % (frm, to))
+    imm = (to - frm) >> 2
+    if not (-(1 << 25) <= imm < (1 << 25)):
+        fail('AArch64 branch out of range 0x%x -> 0x%x' % (frm, to))
+    return struct.pack('<I', 0x14000000 | (imm & 0x3FFFFFF))
+
+
+def _pad_env(entry, slot_len):
+    if b'$' in entry.replace(b'${', b''):
+        fail('bare $variable is not expanded by Pop U-Boot simple parser: %r' % entry)
+    if entry.rstrip(b' ').endswith(b';'):
+        fail('trailing semicolon in U-Boot environment entry: %r' % entry)
+    if len(entry) > slot_len - 1:
+        fail('environment entry %r (%d bytes) exceeds %d-byte slot' % (entry, len(entry), slot_len))
+    return entry + b' ' * (slot_len - 1 - len(entry)) + b'\x00'
+
+
+def _replace_unique_nul_framed(buf, old_entry, new_entry, label):
+    needle = b'\x00' + old_entry
+    if buf.count(needle) != 1:
+        fail('%s: expected unique environment entry %r in U-Boot payload, found %d'
+             % (label, old_entry[:24], buf.count(needle)))
+    off = buf.index(needle) + 1
+    padded = _pad_env(new_entry, len(old_entry))
+    buf[off:off + len(old_entry)] = padded
+
+
+def loader_version_of(payload):
+    matches = re.findall(rb'\x00(U-Boot 2019\.04-g[0-9a-f]+)\x00', bytes(payload))
+    uniq = sorted(set(m.decode('ascii') for m in matches))
+    if len(uniq) != 1:
+        fail('could not identify unique U-Boot version string in loader payload (found %r)' % (uniq,))
+    return uniq[0]
+
+
+def identify_stock_uboot(fit_mod, sig_mod, uboot_raw, bl2_raw):
+    """Parse a stock uboot.img or uboot_a.img volume dump, refuse shadowed FITs, verify RSA-PSS
+    signature under BL2's key-fit and anti-rollback version 2, and match the known 2023/8349 builds."""
+    if len(uboot_raw) < 40 or uboot_raw[:4] != b'\xd0\x0d\xfe\xed':
+        fail('stock U-Boot does not start with FIT magic')
+    key = find_key_fit(fit_mod, bl2_raw)
+    try:
+        total = struct.unpack('>I', uboot_raw[4:8])[0]
+        if total < 40 or total > len(uboot_raw):
+            fail('stock U-Boot FIT totalsize %d out of range' % total)
+        stock = fit_mod.Fit(uboot_raw[:total])
+    except Exception as e:
+        fail('cannot parse stock U-Boot FIT (%s)' % e)
+    if '/images/archive' in stock.nodes or '/images/archive/kernel-1' in stock.nodes:
+        fail('U-Boot FIT already carries an archive shadow node (not a stock U-Boot)')
+    if ('/configurations/conf-1', 'anti-rollback-version') in stock.props:
+        ar = struct.unpack('>I', stock.prop('/configurations/conf-1', 'anti-rollback-version'))[0]
+        if ar != UBOOT_ANTI_ROLLBACK:
+            fail('U-Boot anti-rollback-version is %d, expected %d' % (ar, UBOOT_ANTI_ROLLBACK))
+    if not sig_mod.verify_pss(stock, key):
+        fail('stock U-Boot does not verify under BL2 key-fit')
+    payload = stock.prop(sig_mod.IMAGE, 'data')
+    psha = sha(payload)
+    for build_id, spec in UBOOT_BUILDS.items():
+        if len(payload) == spec['payload_len'] and psha == spec['payload_sha256']:
+            return build_id, spec, stock, key, payload
+    fail('unsupported Pop U-Boot payload (len %d, sha256 %s); refusing to patch unknown bootloader'
+         % (len(payload), psha))
+
+
+def build_loaders_from_bytes(fit_mod, img_mod, sig_mod, uboot_raw, bl2_raw, el3_stub):
+    """Build both 'access' (RAM fastboot + EL3->EL2 handoff) and 'techo5b' (slot B 2c-nofallback)
+    from a verified stock Pop U-Boot + BL2 pair. Returns (build_id, version_str, access_bytes, techo5b_bytes)."""
+    build_id, spec, stock, key, orig_payload = identify_stock_uboot(fit_mod, sig_mod, uboot_raw, bl2_raw)
+    unlock_old = bytes.fromhex(spec['unlock_old'])
+    unlock_new = bytes.fromhex(UNLOCK_NEW)
+    if orig_payload[UNLOCK_OFF:UNLOCK_OFF + len(unlock_old)] != unlock_old:
+        fail('U-Boot %s unlock preimage mismatch at +0x%x' % (build_id, UNLOCK_OFF))
+
+    def seal(patched_payload, kind, pinned_sha):
+        built = img_mod.shadow(stock, key, bytes(patched_payload))
+        final = fit_mod.Fit(built)
+        if (final.signed_stream(sig_mod.SIG) != stock.signed_stream(sig_mod.SIG)
+                or not sig_mod.verify_pss(final, key)
+                or final.prop(sig_mod.IMAGE + '/hash-1', 'value') != hashlib.sha256(bytes(patched_payload)).digest()):
+            fail('%s (%s): re-sealed loader failed verification' % (kind, build_id))
+        if ('/configurations/conf-1', 'anti-rollback-version') in final.props:
+            ar = struct.unpack('>I', final.prop('/configurations/conf-1', 'anti-rollback-version'))[0]
+            if ar != UBOOT_ANTI_ROLLBACK:
+                fail('%s (%s): anti-rollback-version %d != %d' % (kind, build_id, ar, UBOOT_ANTI_ROLLBACK))
+        if final.total > UBOOT_SLOT_SIZE:
+            fail('%s (%s): FIT totalsize %d exceeds %d' % (kind, build_id, final.total, UBOOT_SLOT_SIZE))
+        image = built[:final.total] + b'\xff' * (UBOOT_SLOT_SIZE - final.total)
+        check_avb_absent(image, '%s-%s' % (kind, build_id))
+        if pinned_sha and sha(image) != pinned_sha:
+            fail('%s (%s) sha256 %s did not match hardware-pinned %s'
+                 % (kind, build_id, sha(image), pinned_sha))
+        return image
+
+    # 1. access (RAM-only: P1 unlock + fdt_help_text EL3->EL2 stub + s1/fastboot env).
+    acc = bytearray(orig_payload)
+    acc[UNLOCK_OFF:UNLOCK_OFF + len(unlock_new)] = unlock_new
+    if acc[EL3_OFF:EL3_OFF + 4] != bytes.fromhex(EL3_OLD):
+        fail('U-Boot %s EL3 branch site mismatch at +0x%x' % (build_id, EL3_OFF))
+    if acc.count(FDT_HELP_HEAD) != 1:
+        fail('U-Boot %s fdt help text cave not unique' % build_id)
+    cave_off = acc.index(FDT_HELP_HEAD)
+    if (cave_off + FDT_STUB_OFF) % 4 != 0:
+        fail('U-Boot %s fdt help cave at +0x%x is not 4-byte aligned' % (build_id, cave_off))
+    cave_old = bytes(acc[cave_off:cave_off + FDT_HELP_LEN])
+    if not cave_old.endswith(FDT_HELP_TAIL) or acc[cave_off + FDT_HELP_LEN] != 0:
+        fail('U-Boot %s fdt help cave length/tail mismatch at +0x%x' % (build_id, cave_off))
+    if len(el3_stub) != FDT_STUB_LEN:
+        fail('EL3 handoff stub must be %d bytes' % FDT_STUB_LEN)
+    cave = bytearray(FDT_HELP_LEN)
+    cave[:len(FDT_RAM_NOTE)] = FDT_RAM_NOTE
+    cave[FDT_STUB_OFF:FDT_STUB_OFF + len(el3_stub)] = el3_stub
+    acc[cave_off:cave_off + FDT_HELP_LEN] = cave
+    acc[EL3_OFF:EL3_OFF + 4] = _b_insn(EL3_OFF, cave_off + FDT_STUB_OFF)
+    _replace_unique_nul_framed(acc, ENV_MTK_BOOT_OLD, ENV_RAM_BOOT, 'access mtk_boot')
+    _replace_unique_nul_framed(acc, ENV_REC_RD_OLD, ENV_RAM_S1, 'access recovery_rd_img')
+    access_img = seal(acc, 'access', spec['access_sha256'])
+
+    # 2. techo5b (flash uboot_b 2c-nofallback: P1 unlock + boot boot_b or stop in fastboot; NO EL3 stub).
+    t5b = bytearray(orig_payload)
+    t5b[UNLOCK_OFF:UNLOCK_OFF + len(unlock_new)] = unlock_new
+    _replace_unique_nul_framed(t5b, ENV_BOOT_RD_OLD, ENV_2CNF_B, 'techo5b boot_rd_img')
+    _replace_unique_nul_framed(t5b, ENV_MTK_BOOT_OLD, ENV_2CNF_BOOT, 'techo5b mtk_boot')
+    techo5b_img = seal(t5b, 'techo5b', spec['techo5b_sha256'])
+
+    return build_id, loader_version_of(acc), access_img, techo5b_img
+
+
+def make_dropbear_ed25519_host_key(seed=None):
+    """Generate an 83-byte Dropbear Ed25519 private host key and its OpenSSH 'ssh-ed25519 <b64>' public key."""
+    if seed is None:
+        seed = secrets.token_bytes(32)
+    if len(seed) != 32:
+        fail('Ed25519 seed must be 32 bytes')
+    h = bytearray(hashlib.sha512(seed).digest()[:32])
+    h[0] &= 248
+    h[31] &= 127
+    h[31] |= 64
+    scalar = int.from_bytes(h, 'little')
+    px, py, pz, _ = techo5lib._point_mul(scalar, techo5lib._G)
+    inv_z = pow(pz, techo5lib._P - 2, techo5lib._P)
+    x = (px * inv_z) % techo5lib._P
+    y = (py * inv_z) % techo5lib._P
+    pub = (y | ((x & 1) << 255)).to_bytes(32, 'little')
+    priv_blob = struct.pack('>I', 11) + b'ssh-ed25519' + struct.pack('>I', 64) + seed + pub
+    ssh_wire = struct.pack('>I', 11) + b'ssh-ed25519' + struct.pack('>I', 32) + pub
+    pub_line = 'ssh-ed25519 ' + base64.b64encode(ssh_wire).decode('ascii')
+    return priv_blob, pub_line
+
+
+def dropbear_pubkey_line(priv_blob):
+    if len(priv_blob) != 83 or priv_blob[:19] != b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00@':
+        fail('invalid Dropbear Ed25519 host key blob')
+    pub = priv_blob[51:83]
+    ssh_wire = struct.pack('>I', 11) + b'ssh-ed25519' + struct.pack('>I', 32) + pub
+    return 'ssh-ed25519 ' + base64.b64encode(ssh_wire).decode('ascii')
+
+
+def wpa_network_block(wifi_conf_text):
+    """Turn techo5lib.wifi_conf's ssid=<hex>\\npsk=<hex> into a WPA2-PSK wpa_supplicant block."""
+    kv = dict(line.split('=', 1) for line in wifi_conf_text.strip().splitlines() if '=' in line)
+    ssid_hex = kv.get('ssid', '')
+    psk_hex = kv.get('psk', '')
+    if not re.fullmatch(r'(?:[0-9a-f]{2}){1,32}', ssid_hex) or not re.fullmatch(r'[0-9a-f]{64}', psk_hex):
+        fail('malformed derived Wi-Fi configuration')
+    return 'network={\n\tscan_ssid=1\n\tkey_mgmt=WPA-PSK\n\tssid=%s\n\tpsk=%s\n}\n' % (ssid_hex, psk_hex)
+
+
+def norm_hostname(value):
+    text = value.decode('ascii', 'strict') if isinstance(value, (bytes, bytearray)) else str(value)
+    if text.endswith('\n'):
+        text = text[:-1]
+    if not HOSTNAME_RE.fullmatch(text):
+        fail('hostname must match [a-z0-9][a-z0-9-]{0,31} (got %r)' % (text,))
+    return (text + '\n').encode('ascii')
+
+
+def build_t5conf(wpa_conf_text, authorized_keys_text, host_key_bytes, hostname=DEFAULT_HOSTNAME):
+    """Build and self-check the 1-LEB (258,048 B) T5CONF01 config image for tee2."""
+    if '\r' in wpa_conf_text or 'network={' not in wpa_conf_text:
+        fail('wpa.conf must contain a LF-only network={ ... } block')
+    if re.search(r'^\s*key_mgmt=.*SAE', wpa_conf_text, re.M):
+        fail('wpa.conf requests SAE (WPA3): the rescue supplicant supports WPA2-PSK only')
+    if not re.search(r'^\s*ssid=', wpa_conf_text, re.M) or not re.search(r'^\s*psk=', wpa_conf_text, re.M):
+        fail('wpa.conf lacks ssid= or psk=')
+    if '\r' in authorized_keys_text or 'PRIVATE KEY' in authorized_keys_text:
+        fail('authorized_keys is malformed or contains a private key')
+    key_lines = [l.strip() for l in authorized_keys_text.splitlines() if l.strip() and not l.startswith('#')]
+    if not key_lines or not all(PUBKEY.fullmatch(l) for l in key_lines):
+        fail('authorized_keys must contain valid SSH public key lines (ed25519, rsa, or ecdsa)')
+    dropbear_pubkey_line(host_key_bytes)
+    members = [
+        ('authorized_keys', ('\n'.join(key_lines) + '\n').encode('ascii')),
+        ('dropbear_ed25519_host_key', bytes(host_key_bytes)),
+        ('hostname', norm_hostname(hostname)),
+        ('wpa.conf', wpa_conf_text.encode('utf-8')),
+    ]
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w', format=tarfile.USTAR_FORMAT) as tf:
+        for mname, mdata in sorted(members):
+            ti = tarfile.TarInfo(mname)
+            ti.size = len(mdata)
+            ti.mode = 0o600
+            ti.mtime = 0
+            ti.uid = 0
+            ti.gid = 0
+            ti.uname = ''
+            ti.gname = ''
+            tf.addfile(ti, io.BytesIO(mdata))
+    payload = buf.getvalue()
+    if not (0 < len(payload) <= T5CONF_MAX):
+        fail('T5CONF01 payload size %d out of range' % len(payload))
+    psha = sha(payload)
+    hdr = ('T5CONF01 %d %s\n' % (len(payload), psha)).encode('ascii')
+    if len(hdr) > T5CONF_HDR:
+        fail('T5CONF01 header overflow')
+    img = hdr + b'\0' * (T5CONF_HDR - len(hdr)) + payload
+    img += b'\xff' * (LEB_SIZE - len(img))
+    check_t5conf(img)
+    return img
+
+
+def check_t5conf(img):
+    """Verify a 258,048-byte T5CONF01 image under the exact rules t5-flash enforces."""
+    if len(img) != LEB_SIZE:
+        fail('T5CONF01 image is %d bytes, expected %d' % (len(img), LEB_SIZE))
+    check_avb_absent(img, 'T5CONF01')
+    nl = img.find(b'\n', 0, T5CONF_HDR)
+    if nl < 0:
+        fail('T5CONF01 header lacks newline')
+    fields = img[:nl].split(b' ')
+    if (len(fields) != 3 or fields[0] != b'T5CONF01' or not fields[1].isdigit()
+            or fields[1].startswith(b'0') or not re.fullmatch(rb'[0-9a-f]{64}', fields[2])):
+        fail('T5CONF01 bad header')
+    if any(img[nl + 1:T5CONF_HDR]):
+        fail('T5CONF01 header padding is not NUL')
+    plen = int(fields[1])
+    if plen > T5CONF_MAX:
+        fail('T5CONF01 payload length out of range')
+    payload = img[T5CONF_HDR:T5CONF_HDR + plen]
+    if sha(payload).encode('ascii') != fields[2]:
+        fail('T5CONF01 payload SHA-256 mismatch')
+    if img[T5CONF_HDR + plen:] != b'\xff' * (LEB_SIZE - T5CONF_HDR - plen):
+        fail('T5CONF01 tail is not 0xFF')
+    allowed = {'authorized_keys', 'dropbear_ed25519_host_key', 'hostname', 'wpa.conf'}
+    seen = set()
+    with tarfile.open(fileobj=io.BytesIO(payload), mode='r:') as tf:
+        for ti in tf.getmembers():
+            if not ti.isreg() or ti.name not in allowed or ti.name in seen:
+                fail('T5CONF01 unexpected tar member %r' % (ti.name,))
+            seen.add(ti.name)
+            if ti.name == 'hostname':
+                hb = tf.extractfile(ti).read()
+                if norm_hostname(hb) != hb:
+                    fail('T5CONF01 hostname is not normalized')
+    if not {'authorized_keys', 'wpa.conf'}.issubset(seen):
+        fail('T5CONF01 lacks required authorized_keys or wpa.conf')
+    return seen
+
+
+def ensure_private_dir(folder):
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    st_dir = os.lstat(folder)
+    if stat.S_ISLNK(st_dir.st_mode) or not stat.S_ISDIR(st_dir.st_mode):
+        fail('%s is not a plain directory' % folder)
+    os.chmod(folder, 0o700)
+    return folder
+
+
+def write_private_exclusive(folder, filename, data):
+    """Write secret bytes to folder/filename with mode 0700/0600 and O_NOFOLLOW."""
+    ensure_private_dir(folder)
+    path = os.path.join(folder, filename)
+    if os.path.lexists(path):
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            fail('refusing symlink at %s' % path)
+        os.remove(path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        if hasattr(os, 'fchmod'):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data if isinstance(data, (bytes, bytearray)) else data.encode('utf-8'))
+    except Exception:
+        if os.path.exists(path):
+            os.remove(path)
+        raise
+    return path
+
+
+def unit_private_dir(work, serial):
+    """Per-unit mode-0700 folder keyed by unit_tag_of(serial), isolating host and HA keys across units."""
+    ensure_private_dir(work)
+    priv_root = ensure_private_dir(os.path.join(work, 'private'))
+    return ensure_private_dir(os.path.join(priv_root, unit_tag_of(serial)))
+
+
+def build_misc_image(slot, stock_misc=None):
+    """Build misc (258,048 B) for slot 'b' or 'a', preserving stock_misc bytes outside +0x365..+0x366."""
+    if slot not in ('a', 'b'):
+        fail('unknown slot %r' % (slot,))
+    if stock_misc is not None:
+        if len(stock_misc) != LEB_SIZE:
+            fail('backed-up misc.img is %d bytes, expected %d' % (len(stock_misc), LEB_SIZE))
+        if struct.unpack_from('<I', stock_misc, 0x360)[0] != MISC_MAGIC or stock_misc[0x364] != 1:
+            fail('backed-up misc.img has unexpected A/B header at +0x360 (%s)'
+                 % stock_misc[0x360:0x368].hex())
+        img = bytearray(stock_misc)
+        if slot == 'b':
+            img[0x360:0x368] = MISC_RECORD_B
+        else:
+            if (img[0x365] & 15) <= (img[0x366] & 15) or not (img[0x365] & 0x80):
+                img[0x360:0x368] = MISC_RECORD_A_DEFAULT
+    else:
+        img = bytearray(b'\x00' * 0x400 + b'\xff' * (LEB_SIZE - 0x400))
+        img[0x360:0x368] = MISC_RECORD_B if slot == 'b' else MISC_RECORD_A_DEFAULT
+    a_prio, b_prio = img[0x365] & 15, img[0x366] & 15
+    a_ok, b_ok = bool(img[0x365] & 0x80), bool(img[0x366] & 0x80)
+    if slot == 'b' and not (b_prio > a_prio and b_ok and a_ok):
+        fail('misc slot B record %s would not select slot B safely' % img[0x360:0x368].hex())
+    if slot == 'a' and not (a_prio > b_prio and a_ok):
+        fail('misc slot A record %s would not select slot A safely' % img[0x360:0x368].hex())
+    check_avb_absent(img, 'misc_' + slot)
+    return bytes(img)
+
+
+def find_pop_fastboot_usb():
+    """On Linux, verify sysfs has at most one 1949:0690 device and return its USB serial list."""
+    usb_root = '/sys/bus/usb/devices'
+    if not os.path.isdir(usb_root):
+        return None
+    serials = []
+    for entry in sorted(os.listdir(usb_root)):
+        d = os.path.join(usb_root, entry)
+        try:
+            with open(os.path.join(d, 'idVendor')) as fv, open(os.path.join(d, 'idProduct')) as fp:
+                vid, pid = fv.read().strip().lower(), fp.read().strip().lower()
+        except OSError:
+            continue
+        if (vid, pid) == FASTBOOT_USB:
+            try:
+                with open(os.path.join(d, 'serial')) as fs:
+                    s = fs.read().strip()
+            except OSError:
+                s = ''
+            serials.append(s)
+    return serials
+
+
+@contextlib.contextmanager
+def private_snapshot(path_or_bytes, label):
+    """Copy an image into a mode-0600 temporary file, verify no AVB footer, and yield (path, size, sha256)."""
+    data = pathlib.Path(path_or_bytes).read_bytes() if isinstance(path_or_bytes, (str, pathlib.Path)) else bytes(path_or_bytes)
+    if not data:
+        fail('%s is empty' % label)
+    check_avb_absent(data, label)
+    digest = sha(data)
+    fd, snap = tempfile.mkstemp(prefix='churro-snap-', suffix='.img')
+    try:
+        if hasattr(os, 'fchmod'):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+        yield snap, len(data), digest
+    finally:
+        if os.path.exists(snap):
+            os.remove(snap)
+
+
+class RamLoader:
+    """The Pop's RAM-loaded access U-Boot over fastboot: enforces Pop volume/getvar safety rules."""
+
+    def __init__(self, fastboot_exe='fastboot', expected_serial=None):
+        self.exe = fastboot_exe
+        self.serial = None
+        self.expected_serial = expected_serial
+        self.expected_version = None
+
+    def _run_fb(self, args, timeout):
+        target = ['-s', self.serial] if self.serial else []
+        try:
+            r = subprocess.run([self.exe] + target + list(args), capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            fail('fastboot %s timed out after %d seconds; power-cycle the Pop and start over'
+                 % (' '.join(args[:2]), timeout))
+        return r.returncode, ((r.stdout or '') + (r.stderr or '')).strip()
+
+    def getvar_raw(self, name):
+        if name.startswith('partition-size:'):
+            fail('refusing direct getvar %s on Pop U-Boot' % name)
+        return self._run_fb(['getvar', name], timeout=30)
+
+    def var(self, name):
+        rc, text = self.getvar_raw(name)
+        if rc != 0 or 'FAILED' in text:
+            fail('fastboot getvar %s failed: %s' % (name, mask_serial(text, self.serial)[-300:]))
+        for line in text.splitlines():
+            if line.startswith(name + ': '):
+                return line[len(name) + 2:].strip()
+        fail('no %s in fastboot answer' % name)
+
+    def verify_session(self, expected_version):
+        """Confirm sole 1949:0690 device, pinned serial, product churro, expected U-Boot version,
+        absence of flash-U-Boot marker t5, and presence of RAM-access marker bootimage_size."""
+        if not expected_version:
+            fail('RamLoader session has no expected bootloader version')
+        sysfs_serials = find_pop_fastboot_usb()
+        if sysfs_serials is not None:
+            if len(sysfs_serials) != 1:
+                fail('expected exactly one %s:%s USB device, found %d'
+                     % (FASTBOOT_USB[0], FASTBOOT_USB[1], len(sysfs_serials)))
+            if not sysfs_serials[0] or not SERIAL_RE.fullmatch(sysfs_serials[0]):
+                fail('fastboot USB device reported an invalid serial')
+        rc, listing = self._run_fb(['devices'], timeout=20)
+        if rc != 0:
+            fail('fastboot devices failed')
+        devs = [line.split()[0] for line in listing.splitlines() if line.strip()]
+        if len(devs) != 1:
+            fail('expected exactly one fastboot device, found %d; unplug any other Android/Echo device first'
+                 % len(devs))
+        ser = devs[0]
+        if not SERIAL_RE.fullmatch(ser):
+            fail('fastboot reported malformed serial')
+        if sysfs_serials is not None and ser != sysfs_serials[0]:
+            fail('fastboot device does not match the Pop on USB (%s:%s)' % FASTBOOT_USB)
+        if self.expected_serial and ser != self.expected_serial:
+            fail('fastboot USB unit changed across phases; refusing to continue')
+        self.serial = ser
+        self.expected_serial = ser
+        self.expected_version = expected_version
+
+        got_ver = self.var('version-bootloader')
+        if got_ver != expected_version:
+            fail('version-bootloader is %r, expected %r' % (got_ver, expected_version))
+        got_prod = self.var('product')
+        if got_prod != PRODUCT:
+            fail('not an Echo Pop (product %r, expected %s)' % (got_prod, PRODUCT))
+        _, t5_out = self.getvar_raw('t5')
+        if "FAILED (remote: 'Variable not implemented')" not in t5_out:
+            fail('getvar t5 answered (%s): unit is in flash U-Boot B, not the RAM access loader'
+                 % mask_serial(t5_out, self.serial)[-200:])
+        bis = self.var('bootimage_size')
+        try:
+            bis_val = int(bis, 16)
+        except ValueError:
+            bis_val = 0
+        if bis_val <= 0:
+            fail('getvar bootimage_size returned %r: RAM access loader environment s1 did not run' % bis)
+
+    def load(self, access_bytes, expected_version):
+        from firebreak import laser
+        from firebreak.ui import FatalError
+
+        check_fastboot_version(self.exe)
+        if laser.fastboot_devices().strip():
+            fail('another fastboot device is already attached; unplug it or power-cycle the Pop first')
+        if interactive():
+            input("   Disconnect the Pop's power, wait 5 seconds, then press Enter: ")
+        note('listening for MT8519 BL2 (0e8d:2000); plug the Pop in now (no buttons)')
+        try:
+            laser.through_window(access_bytes, fresh=True, seconds=180)
+        except FatalError as e:
+            fail('BL2 did not take the RAM access loader: ' + e.message)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not laser.fastboot_devices().strip():
+            time.sleep(0.3)
+        if not laser.fastboot_devices().strip():
+            fail('RAM access loader fastboot did not appear in 30 seconds; nothing was written')
+        self.verify_session(expected_version)
+        note('RAM access loader ready (%s, product %s)' % (expected_version, PRODUCT))
+
+    def flash(self, vol, image_source):
+        with private_snapshot(image_source, vol) as (snap, size, digest):
+            check_flash_volume(vol, size)
+            self.verify_session(self.expected_version)
+            _, hs = self.getvar_raw('has-slot:' + vol)
+            hs_lines = [l.strip() for l in hs.splitlines()]
+            if ('has-slot:%s: no' % vol) not in hs_lines and "FAILED (remote: 'Variable not implemented')" not in hs:
+                fail('unexpected has-slot:%s reply (%s); stopping before write'
+                     % (vol, mask_serial(hs, self.serial)[-200:]))
+            mds_raw = self.var('max-download-size')
+            try:
+                mds = int(mds_raw, 0) if mds_raw.lower().startswith('0x') else int(mds_raw, 10)
+            except ValueError:
+                try:
+                    mds = int(mds_raw, 16)
+                except ValueError:
+                    mds = 0
+            if mds < size:
+                fail('max-download-size (%r) is smaller than %s (%d bytes)' % (mds_raw, vol, size))
+            note('writing %s (%d bytes, sha256 %s)' % (vol, size, digest[:16]))
+            with uninterrupted():
+                rc, text = self._run_fb(['flash', vol, snap], timeout=300)
+            clean = mask_serial(text, self.serial)
+            if rc != 0 or 'FAILED' in text or ('OKAY' not in text and 'Finished' not in text):
+                fail('fastboot flash %s failed (exit %d: %s); do NOT retry in this session — '
+                     'power-cycle into the BL2 listener first' % (vol, rc, clean[-300:]))
+            return size, digest
+
+    def boot_ram_fit(self, fit_path):
+        with private_snapshot(fit_path, 'RAM kernel FIT') as (snap, size, digest):
+            if size > BOOT_LIMIT:
+                fail('RAM kernel FIT (%d bytes) exceeds %d bytes' % (size, BOOT_LIMIT))
+            self.verify_session(self.expected_version)
+            note('RAM-booting read-only verification kernel (%d bytes, sha256 %s)' % (size, digest[:16]))
+            rc, text = self._run_fb(['boot', snap], timeout=120)
+            clean = mask_serial(text, self.serial)
+            if rc != 0 or 'FAILED' in text:
+                fail('fastboot boot failed (exit %d: %s)' % (rc, clean[-300:]))
+
+
+def pop_console_run(serial, command, wait=10):
+    """Run command on the sole Pop USB CDC-ACM console (0525:a4a7) in a SINGLE serial open/close,
+    verifying the unit's serial via /proc/device-tree/idme/serial/value (under CONFIG_CMDLINE_FORCE=y
+    and 4-CPU ttyGS0 single-open constraints)."""
+    if not SERIAL_RE.fullmatch(serial):
+        fail('invalid expected serial')
+    sim = os.environ.get('TECHO5_CONSOLE_SIM')
+    if sim:
+        r = subprocess.run([sys.executable, sim, serial, command], capture_output=True, text=True)
+        return r.stdout.rstrip('\n') if r.returncode == 0 else None
+    ports = techo5lib.list_consoles(CONSOLE_POP)
+    if not ports:
+        return None
+    if len(ports) > 1:
+        fail('more than one Pop USB console (%s:%s) is attached; unplug the other unit' % CONSOLE_POP)
+    port = ports[0][0]
+    guarded = (
+        UNIT_SERIAL_SH +
+        '_got=$(t5_serial); '
+        'if [ "$_got" = %s ]; then '
+        'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; ( %s ); '
+        'elif [ -n "$_got" ]; then echo __T5_WRONG_UNIT__; '
+        'else echo __T5_NO_SERIAL__; fi'
+        % (shlex.quote(serial), command)
+    )
+    try:
+        out = techo5lib.console_exchange(port, guarded, wait)
+    except (techo5lib.ConsoleGone, OSError):
+        return None
+    if out is None:
+        return None
+    if '__T5_WRONG_UNIT__' in out.splitlines():
+        fail('USB console on %s belongs to a different Echo unit; stopping' % port)
+    if '__T5_NO_SERIAL__' in out.splitlines():
+        fail('USB console on %s did not report a device-tree serial; stopping' % port)
+    return out
+
+
+def read_pubkey(path):
+    try:
+        with open(os.path.expanduser(path)) as f:
+            pub = f.read().strip()
+    except OSError as e:
+        fail('--ssh-key: %s' % e)
+    if '\n' in pub or '\r' in pub or not PUBKEY.fullmatch(pub):
+        fail('%s must hold one SSH public key line (ssh-ed25519, ssh-rsa, or ecdsa-sha2-nistp*)' % path)
+    return pub
+
+
+def parse_ip(text):
+    ips = [line.strip() for line in (text or '').splitlines() if IP_RE.fullmatch(line.strip())]
+    return ips[-1] if ips else None
+
+
+def ssh_base_cmd(host, identity, known_hosts, connect_timeout=10):
+    return [
+        'ssh', '-o', 'BatchMode=yes',
+        '-o', 'ConnectTimeout=%d' % connect_timeout,
+        '-o', 'ServerAliveInterval=5',
+        '-o', 'ServerAliveCountMax=3',
+        '-o', 'IdentitiesOnly=yes',
+        '-i', identity,
+        '-o', 'UserKnownHostsFile=' + known_hosts,
+        '-o', 'StrictHostKeyChecking=yes',
+        'root@' + host,
+    ]
+
+
+def write_known_hosts(priv_dir, host, host_pub_line):
+    if not HOSTKEY.fullmatch(host_pub_line.strip()):
+        fail('invalid Ed25519 host public key %r' % (host_pub_line,))
+    return write_private_exclusive(priv_dir, 'known_hosts', '%s %s\n' % (host, host_pub_line.strip()))
+
+
+def ssh_run(host, identity, known_hosts, script, stdin_bytes=None, timeout=180, what='SSH command', secrets_list=()):
+    cmd = ssh_base_cmd(host, identity, known_hosts) + ['sh -e']
+    inp = script.encode('utf-8') if stdin_bytes is None else stdin_bytes
+    if stdin_bytes is not None:
+        cmd = ssh_base_cmd(host, identity, known_hosts) + ['sh -e -c ' + shlex.quote(script)]
+    try:
+        r = subprocess.run(cmd, input=inp, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        fail('%s timed out after %d seconds' % (what, timeout))
+    out = (r.stdout or b'').decode('utf-8', 'replace')
+    err = (r.stderr or b'').decode('utf-8', 'replace')
+    if r.returncode != 0:
+        fail('%s failed (exit %d: %s)' % (what, r.returncode, hide((out + '\n' + err).strip(), *secrets_list)[-300:]))
+    return out
+
+
+def verify_ssh_unit_serial(host, identity, known_hosts, expected_serial):
+    out = ssh_run(
+        host, identity, known_hosts,
+        UNIT_SERIAL_SH + 't5_serial\n',
+        timeout=20, what='verifying Pop serial over SSH',
+    ).strip()
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    got = lines[-1] if lines else ''
+    if got != expected_serial:
+        fail('SSH host %s did not report the expected unit serial; stopping' % host)
+
+
+RO_STOP_T5FLASH_SH = r'''
+PROC="${T5_PROC:-/proc}"
+sleep 0.4
+for c in "$PROC"/[0-9]*/comm; do
+	[ -f "$c" ] || continue
+	case "$(cat "$c" 2>/dev/null || true)" in
+		t5-flash|bench-net)
+			p="${c%/comm}"
+			kill -9 "${p##*/}" 2>/dev/null || true
+			;;
+	esac
+done
+i=0
+while [ "$i" -lt 20 ]; do
+	alive=0
+	for c in "$PROC"/[0-9]*/comm; do
+		[ -f "$c" ] || continue
+		case "$(cat "$c" 2>/dev/null || true)" in
+			t5-flash|bench-net) alive=1 ;;
+		esac
+	done
+	[ "$alive" = 0 ] && break
+	sleep 0.1
+	i=$((i + 1))
+done
+if [ -c /dev/watchdog ]; then
+	printf V > /dev/watchdog 2>/dev/null || true
+fi
+bench-net stop >/dev/null 2>&1 || true
+rm -rf /run/t5conf /run/bench
+'''
+
+RO_PRECHECK_SH = r'''
+set -eu
+SYS="${T5_SYS:-/sys}"
+cnt=0
+for m in "$SYS"/class/mtd/mtd[0-9]*; do
+	[ -e "$m" ] || continue
+	case "${m##*/}" in mtd*[!0-9]*) continue ;; esac
+	cnt=$((cnt + 1))
+done
+[ "$cnt" = 8 ] || { echo "expected 8 MTD partitions, found $cnt" >&2; exit 1; }
+for i in 0 1 2 3 4 5 6 7; do
+	m="$SYS/class/mtd/mtd$i"
+	[ -d "$m" ] || { echo "missing mtd$i" >&2; exit 1; }
+	f=$(cat "$m/flags" 2>/dev/null) || { echo "unreadable mtd$i flags" >&2; exit 1; }
+	case "$f" in
+		0x*[!0-9a-fA-F]*|0x) echo "bad hex flags $f on mtd$i" >&2; exit 1 ;;
+		0x*) ;;
+		0) ;;
+		[1-9]*) case "$f" in *[!0-9]*) echo "bad dec flags $f on mtd$i" >&2; exit 1 ;; esac ;;
+		*) echo "non-numeric flags $f on mtd$i" >&2; exit 1 ;;
+	esac
+	[ $(( f & 0x400 )) -eq 0 ] || { echo "mtd$i is writable ($f): refusing non-RO kernel" >&2; exit 1; }
+	ef=$(cat "$m/ecc_failures" 2>/dev/null) || { echo "unreadable mtd$i ecc_failures" >&2; exit 1; }
+	[ "$ef" = 0 ] || { echo "mtd$i ecc_failures=$ef" >&2; exit 1; }
+done
+[ "$(cat "$SYS/class/mtd/mtd7/name")" = ubi0 ] || { echo "mtd7 is not ubi0" >&2; exit 1; }
+if [ "$(cat "$SYS/class/ubi/ubi0/ro_mode" 2>/dev/null || true)" != 1 ]; then
+	"${T5_UBIATTACH:-/sbin/t5-ubiattach}" >/dev/null
+fi
+[ "$(cat "$SYS/class/ubi/ubi0/ro_mode" 2>/dev/null)" = 1 ] || { echo "ubi0 not in ro_mode" >&2; exit 1; }
+'''
+
+
+def start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, host_priv, host_pub):
+    """Stop t5-flash + magic-close /dev/watchdog, verify RO MTD/UBI, and start RAM-only bench-net
+    with the ephemeral host key over the 1-CPU RO USB serial console."""
+    note('waiting for read-only Linux 6.18 console on USB (%s:%s)' % CONSOLE_POP)
+    deadline = time.monotonic() + 120
+    uname = None
+    while time.monotonic() < deadline:
+        uname = pop_console_run(serial, 'uname -s -r', 8)
+        if uname and 'Linux 6.18' in uname:
+            break
+        time.sleep(2)
+    if not uname or 'Linux 6.18' not in uname:
+        fail('read-only Linux 6.18 kernel did not answer on USB (%s:%s)' % CONSOLE_POP)
+
+    wpa_b64 = base64.b64encode(wpa_block.encode('utf-8')).decode('ascii')
+    pub_b64 = base64.b64encode((pubkey + '\n').encode('ascii')).decode('ascii')
+    hk_b64 = base64.b64encode(host_priv).decode('ascii')
+    setup_script = (
+        'set -eu\n' +
+        RO_STOP_T5FLASH_SH + '\n' +
+        RO_PRECHECK_SH + '\n' +
+        'umask 077\n'
+        'mkdir -p /run/bench /run/t5conf && chmod 700 /run/bench /run/t5conf\n'
+        'printf %s ' + shlex.quote(wpa_b64) + ' | base64 -d > /run/bench/wpa.conf\n'
+        'printf %s ' + shlex.quote(pub_b64) + ' | base64 -d > /run/bench/authorized_keys\n'
+        'printf %s ' + shlex.quote(hk_b64) + ' | base64 -d > /run/t5conf/dropbear_ed25519_host_key\n'
+        'chmod 600 /run/bench/wpa.conf /run/bench/authorized_keys /run/t5conf/dropbear_ed25519_host_key\n'
+        'bench-net >/run/bench/start.out 2>&1\n'
+        "ip -4 addr show dev wlan0 | sed -n 's/^ *inet \\([0-9.]*\\).*/\\1/p' | head -n 1\n"
+    )
+    out = pop_console_run(serial, 'sh -c ' + shlex.quote(setup_script), 110)
+    ip = parse_ip(out)
+    if not ip:
+        fail('read-only kernel did not pass MTD/UBI gate or obtain a Wi-Fi IPv4 lease (%s)'
+             % hide((out or 'no answer').strip(), wpa_b64, hk_b64)[-200:])
+    known = write_known_hosts(priv_dir, ip, host_pub)
+    return ip, known
+
+
+def parse_sha256sums(path):
+    sums = {}
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) != 2 or not re.fullmatch(r'[0-9a-f]{64}', parts[0]):
+                fail('malformed SHA256SUMS line in %s' % path)
+            sums[parts[1].lstrip('*')] = parts[0]
+    return sums
+
+
+def backup_complete(bdir):
+    sums_path = os.path.join(bdir, 'SHA256SUMS')
+    if not os.path.isfile(sums_path) or os.path.islink(sums_path):
+        return None
+    sums = parse_sha256sums(sums_path)
+    if not set(BACKUP_EXPECTED_SIZES).issubset(sums):
+        return None
+    for fname, want_sz in BACKUP_EXPECTED_SIZES.items():
+        fpath = os.path.join(bdir, fname)
+        if (not os.path.isfile(fpath) or os.path.islink(fpath)
+                or os.path.getsize(fpath) != want_sz or sha_file(fpath) != sums[fname]):
+            return None
+    return sums
+
+
+def _check_fit_volume_tail(raw, total, label):
+    """Amazon OTA/factory FIT images pad with 0x00 to a 4 KiB block boundary, followed by 0xFF UBI tail."""
+    check_avb_absent(raw, label)
+    tail = raw[total:].lstrip(b'\x00')
+    if tail != b'\xff' * len(tail):
+        fail('%s has unexpected non-zero/non-0xFF bytes after FIT totalsize' % label)
+
+
+def _parse_unshadowed_volume_fit(fit_mod, raw, expected_vol_size, label):
+    if len(raw) != expected_vol_size:
+        fail('%s is %d bytes, expected %d' % (label, len(raw), expected_vol_size))
+    if raw[:4] != b'\xd0\x0d\xfe\xed':
+        fail('%s is not a FIT image' % label)
+    total = struct.unpack('>I', raw[4:8])[0]
+    if total < 40 or total > len(raw):
+        fail('%s FIT totalsize %d out of range' % (label, total))
+    _check_fit_volume_tail(raw, total, label)
+    try:
+        fit_obj = fit_mod.Fit(raw[:total])
+    except Exception as e:
+        fail('cannot parse %s FIT (%s)' % (label, e))
+    if any(n == '/images/archive' or n.startswith('/images/archive/') for n in fit_obj.nodes):
+        fail('%s carries an archive shadow node (not a stock image)' % label)
+    checked = 0
+    for (node, prop_name) in sorted(fit_obj.props):
+        if (node.startswith('/images/') and prop_name == 'algo'
+                and (node.endswith('/hash-1') or node.endswith('/hash_1'))):
+            parent = node.rsplit('/', 1)[0]
+            if (parent, 'data') not in fit_obj.props:
+                fail('%s hash node %s has no parent data' % (label, node))
+            if fit_obj.prop(node, 'algo') != b'sha256\x00':
+                fail('%s %s is not sha256' % (label, node))
+            if hashlib.sha256(fit_obj.prop(parent, 'data')).digest() != fit_obj.prop(node, 'value'):
+                fail('%s %s digest mismatch' % (label, parent))
+            checked += 1
+    if checked == 0:
+        fail('%s FIT has no sha256-verified /images/* payload nodes' % label)
+    return fit_obj
+
+
+def _verify_pss_on_path(sig_mod, fit_obj, key_fdt, sig_path):
+    if (sig_path, 'value') not in fit_obj.props:
+        return False
+    sig = fit_obj.prop(sig_path, 'value')
+    mod = int.from_bytes(key_fdt.prop('/signature/key-fit', 'rsa,modulus'), 'big')
+    exp = int.from_bytes(key_fdt.prop('/signature/key-fit', 'rsa,exponent'), 'big')
+    klen = (mod.bit_length() + 7) // 8
+    if len(sig) != klen:
+        return False
+    sig_int = int.from_bytes(sig, 'big')
+    if sig_int >= mod:
+        return False
+    em = pow(sig_int, exp, mod).to_bytes(klen, 'big')
+    if em[-1] != 0xBC:
+        return False
+    h = em[-33:-1]
+    masked = em[:-33]
+    mgf1_fn = getattr(sig_mod, 'mgf1', None) or getattr(sig_mod, '_mgf1')
+    db = bytearray(a ^ b for a, b in zip(masked, mgf1_fn(h, len(masked))))
+    db[0] &= 0x7F
+    if 1 not in db:
+        return False
+    sep = db.index(1)
+    if any(db[:sep]):
+        return False
+    digest = hashlib.sha256(fit_obj.signed_stream(sig_path)).digest()
+    return hashlib.sha256(b'\0' * 8 + digest + bytes(db[sep + 1:])).digest() == h
+
+
+def _verify_pkcs1_v15_sha256(fit_obj, mod, exp, sig_path='/configurations/conf-1/signature-1'):
+    if (sig_path, 'value') not in fit_obj.props:
+        return False
+    sig = fit_obj.prop(sig_path, 'value')
+    klen = (mod.bit_length() + 7) // 8
+    if len(sig) != klen:
+        return False
+    sig_int = int.from_bytes(sig, 'big')
+    if sig_int >= mod:
+        return False
+    em = pow(sig_int, exp, mod).to_bytes(klen, 'big')
+    digest = hashlib.sha256(fit_obj.signed_stream(sig_path)).digest()
+    suffix = b'\x00' + PKCS1_SHA256_DER + digest
+    pad_len = klen - 2 - len(suffix)
+    if pad_len < 8:
+        return False
+    return em == (b'\x00\x01' + (b'\xff' * pad_len) + suffix)
+
+
+def verify_stock_restore_set(fit_mod, sig_mod, bdir, serial):
+    """Prove <backups>/<serial>/ holds a complete, cryptographically verified stock backup
+    before --restore (and before any --wipe-userdata erase)."""
+    masked_bdir = mask_serial(bdir, serial)
+    sums = backup_complete(bdir)
+    if sums is None:
+        fail('--restore requires a complete preexisting stock backup in %s' % masked_bdir)
+
+    bl2_raw = pathlib.Path(os.path.join(bdir, 'brhgptlk_0.img')).read_bytes()
+    uboot_a_raw = pathlib.Path(os.path.join(bdir, 'uboot_a.img')).read_bytes()
+    uboot_b_raw = pathlib.Path(os.path.join(bdir, 'uboot_b.img')).read_bytes()
+    _, _, stock_a, bl2_key, uboot_a_payload = identify_stock_uboot(fit_mod, sig_mod, uboot_a_raw, bl2_raw)
+    _, _, stock_b, _, _ = identify_stock_uboot(fit_mod, sig_mod, uboot_b_raw, bl2_raw)
+    if len(uboot_a_raw) != UBOOT_SLOT_SIZE or len(uboot_b_raw) != UBOOT_SLOT_SIZE:
+        fail('backed-up uboot_a/uboot_b size mismatch in %s; refusing --restore' % masked_bdir)
+    _check_fit_volume_tail(uboot_a_raw, stock_a.total, 'backed-up uboot_a.img')
+    _check_fit_volume_tail(uboot_b_raw, stock_b.total, 'backed-up uboot_b.img')
+    fireos_mod, fireos_exp = find_uboot_fireos_key(uboot_a_payload)
+
+    for tee_name in ('tee1.img', 'tee2.img'):
+        tee_raw = pathlib.Path(os.path.join(bdir, tee_name)).read_bytes()
+        if tee_raw.startswith(b'T5CONF01') or tee_raw[:4] != b'\xd0\x0d\xfe\xed':
+            fail('backed-up %s in %s is not a stock signed FIT; refusing --restore'
+                 % (tee_name, masked_bdir))
+        tee_fit = _parse_unshadowed_volume_fit(fit_mod, tee_raw, VOLMAX['tee2'], 'backed-up ' + tee_name)
+        if not any(_verify_pss_on_path(sig_mod, tee_fit, bl2_key, sp)
+                   for sp in ('/configurations/conf_1/signature_1', '/configurations/conf-1/signature-1')):
+            fail('backed-up %s in %s failed BL2 key-fit RSA-PSS signature check; refusing --restore'
+                 % (tee_name, masked_bdir))
+
+    misc_raw = pathlib.Path(os.path.join(bdir, 'misc.img')).read_bytes()
+    if (len(misc_raw) != LEB_SIZE
+            or struct.unpack_from('<I', misc_raw, 0x360)[0] != MISC_MAGIC
+            or (misc_raw[0x365] & 15) <= (misc_raw[0x366] & 15)
+            or not (misc_raw[0x365] & 0x80)):
+        fail('backed-up misc.img in %s does not select stock slot A; refusing --restore' % masked_bdir)
+
+    boot_a_raw = pathlib.Path(os.path.join(bdir, 'boot_a.img')).read_bytes()
+    boot_a_fit = _parse_unshadowed_volume_fit(fit_mod, boot_a_raw, VOLMAX['boot_a'], 'backed-up boot_a.img')
+    if not _verify_pkcs1_v15_sha256(boot_a_fit, fireos_mod, fireos_exp):
+        fail('backed-up boot_a.img in %s failed Fire OS RSA-2048 signature verification; refusing --restore'
+             % masked_bdir)
+
+    boot_b_raw = pathlib.Path(os.path.join(bdir, 'boot_b.img')).read_bytes()
+    if boot_b_raw != b'\xff' * VOLMAX['boot_b']:
+        if boot_b_raw[:4] != b'\xd0\x0d\xfe\xed':
+            fail('backed-up boot_b.img in %s is neither erased 0xFF nor a stock signed FIT; refusing --restore'
+                 % masked_bdir)
+        boot_b_fit = _parse_unshadowed_volume_fit(fit_mod, boot_b_raw, VOLMAX['boot_b'], 'backed-up boot_b.img')
+        if not _verify_pkcs1_v15_sha256(boot_b_fit, fireos_mod, fireos_exp):
+            fail('backed-up boot_b.img in %s is not signed by Fire OS (possible TECHO5 kernel from an '
+                 'interrupted install); refusing --restore' % masked_bdir)
+    return sums
+
+
+def pull_ro_device_file(host, identity, known_hosts, dev_expr, expected_size, dest_path, label):
+    """Stream an exact byte-counted raw MTD or UBI volume over host-key-pinned SSH into a new 0600 file."""
+    if os.path.lexists(dest_path):
+        fail('refusing to overwrite existing backup file %s' % os.path.basename(dest_path))
+    remote_sum = ssh_run(
+        host, identity, known_hosts,
+        'd=%s\n[ -e "$d" ] || exit 1\nsha256sum "$d" | cut -d" " -f1\n' % dev_expr,
+        timeout=120, what='hashing %s on Pop' % label,
+    ).strip().splitlines()[-1].strip()
+    if not re.fullmatch(r'[0-9a-f]{64}', remote_sum):
+        fail('invalid remote SHA-256 for %s' % label)
+
+    tmp = dest_path + '.part'
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(tmp, flags, 0o600)
+    cmd = ssh_base_cmd(host, identity, known_hosts) + ['cat ' + dev_expr]
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            r = subprocess.run(cmd, stdout=out, stderr=subprocess.PIPE, timeout=240)
+        if r.returncode != 0:
+            fail('pulling %s failed: %s' % (label, (r.stderr or b'').decode('utf-8', 'replace').strip()[-200:]))
+        got_size = os.path.getsize(tmp)
+        if got_size != expected_size:
+            fail('short or oversized read on %s (%d bytes, expected %d)' % (label, got_size, expected_size))
+        local_sum = sha_file(tmp)
+        if local_sum != remote_sum:
+            fail('checksum mismatch pulling %s (local %s != remote %s)' % (label, local_sum, remote_sum))
+        os.replace(tmp, dest_path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return local_sum
+
+
+def back_up_unit_ro(host, identity, known_hosts, serial, backups_root, require_existing_stock=False):
+    """Mandatory read-only backup of mtd0..mtd6 and 13 Pop UBI volumes into <backups>/<serial>/ (0700).
+    Never overwrites partial/existing originals; refuses pre-write drift on protected slot-A/raw partitions."""
+    verify_ssh_unit_serial(host, identity, known_hosts, serial)
+    ssh_run(host, identity, known_hosts, RO_PRECHECK_SH, timeout=30, what='RO pre-backup check')
+
+    ensure_private_dir(backups_root)
+    bdir = os.path.join(backups_root, serial)
+    existing = backup_complete(bdir) if os.path.isdir(bdir) else None
+
+    if existing is None:
+        if require_existing_stock:
+            fail('--restore requires a complete preexisting stock backup in %s; refusing to create a backup '
+                 'from an already-modified unit' % mask_serial(bdir, serial))
+        if os.path.lexists(bdir) and (not os.path.isdir(bdir) or os.listdir(bdir)):
+            fail('backup folder %s already exists but is incomplete or failed SHA256SUMS verification; '
+                 'move it aside rather than overwriting partial originals' % mask_serial(bdir, serial))
+        ensure_private_dir(bdir)
+
+    vol_listing = ssh_run(
+        host, identity, known_hosts,
+        'for d in /sys/class/ubi/ubi0/ubi0_*; do '
+        '[ -d "$d" ] || continue; '
+        'n=$(cat "$d/name"); e=$(cat "$d/reserved_ebs"); l=$(cat "$d/usable_eb_size"); '
+        'echo "${d##*/} $n $((e * l))"; '
+        'done\n',
+        timeout=20, what='listing UBI volumes',
+    )
+    ubi_devs = {}
+    for line in vol_listing.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[2].isdigit():
+            ubi_devs[parts[1]] = ('/dev/' + parts[0], int(parts[2]))
+    for vname in BACKUP_UBI_VOLUMES:
+        if vname not in ubi_devs:
+            fail('expected UBI volume %s missing on unit' % vname)
+        if vname in VOLMAX and ubi_devs[vname][1] != VOLMAX[vname]:
+            fail('UBI volume %s size is %d, expected %d' % (vname, ubi_devs[vname][1], VOLMAX[vname]))
+
+    mtd_listing = ssh_run(
+        host, identity, known_hosts,
+        'for i in 0 1 2 3 4 5 6; do '
+        'echo "mtd$i $(cat /sys/class/mtd/mtd$i/name) $(cat /sys/class/mtd/mtd$i/size)"; '
+        'done\n',
+        timeout=20, what='listing raw MTD partitions',
+    )
+    mtd_got = [tuple(l.split()) for l in mtd_listing.splitlines() if l.strip()]
+    mtd_want = [(m, n, str(sz)) for m, n, sz in RAW_MTD_PARTITIONS]
+    if mtd_got != mtd_want:
+        fail('unexpected mtd0..mtd6 layout: got %r, expected %r' % (mtd_got, mtd_want))
+
+    live_misc_rec = ssh_run(
+        host, identity, known_hosts,
+        'dd if=%s bs=864 skip=1 count=1 2>/dev/null | head -c 8 | hexdump -v -e \'8/1 "%%02x"\'\n'
+        % shlex.quote(ubi_devs['misc'][0]),
+        timeout=20, what='reading current misc boot record',
+    ).strip()
+    if not re.fullmatch(r'[0-9a-f]{16}', live_misc_rec):
+        fail('unreadable current misc boot record %r' % (live_misc_rec,))
+
+    stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime())
+    items = [('/dev/' + m, n, sz) for m, n, sz in RAW_MTD_PARTITIONS]
+    items += [(ubi_devs[v][0], v, ubi_devs[v][1]) for v in BACKUP_UBI_VOLUMES]
+
+    if existing is not None:
+        note('verified existing backup in %s; checking current flash against it' % mask_serial(bdir, serial))
+        drifted_protected = []
+        for dev, name, sz in items:
+            fname = name + '.img'
+            cur_sha = ssh_run(
+                host, identity, known_hosts,
+                'sha256sum %s | cut -d" " -f1\n' % shlex.quote(dev),
+                timeout=120, what='checking ' + name,
+            ).strip().splitlines()[-1].strip()
+            if cur_sha != existing[fname]:
+                tag = 'drift-' + stamp if name in PROTECTED_BACKUP_ITEMS else stamp
+                beside = os.path.join(bdir, '%s-%s.img' % (name, tag))
+                if not os.path.lexists(beside):
+                    pull_ro_device_file(host, identity, known_hosts, shlex.quote(dev), sz, beside, name)
+                if name in PROTECTED_BACKUP_ITEMS:
+                    drifted_protected.append(name)
+        ssh_run(host, identity, known_hosts, RO_PRECHECK_SH, timeout=30, what='RO post-backup ECC check')
+        if drifted_protected:
+            fail('protected partition(s) %s on the unit differ from %s/SHA256SUMS; stopping before any write'
+                 % (', '.join(drifted_protected), mask_serial(bdir, serial)))
+        return bdir, existing, live_misc_rec
+
+    sums = {}
+    for dev, name, sz in items:
+        fname = name + '.img'
+        dest = os.path.join(bdir, fname)
+        note('backing up %-10s (%d bytes)' % (name, sz))
+        sums[fname] = pull_ro_device_file(host, identity, known_hosts, shlex.quote(dev), sz, dest, name)
+
+    ssh_run(host, identity, known_hosts, RO_PRECHECK_SH, timeout=30, what='RO post-backup ECC check')
+    sums_lines = ''.join('%s  %s\n' % (sums[k], k) for k in sorted(sums))
+    write_private_exclusive(bdir, 'SHA256SUMS', sums_lines)
+    note('backup complete and verified (%d images; excludes userdata and system_b)' % len(sums))
+    return bdir, sums, live_misc_rec
+
+
+RO_VERIFY_SH = r'''
+set -eu
+''' + RO_PRECHECK_SH + r'''
+DEV="${T5_DEV:-/dev}"
+volnode() {
+	for d in "$SYS"/class/ubi/ubi0/ubi0_*; do
+		[ -d "$d" ] || continue
+		if [ "$(cat "$d/name" 2>/dev/null)" = "$1" ]; then
+			echo "${d##*/}"
+			return 0
+		fi
+	done
+	return 1
+}
+vol_check() {
+	n=$(volnode "$1") || { echo "missing UBI volume $1" >&2; exit 1; }
+	leb=$(cat "$SYS/class/ubi/ubi0/$n/usable_eb_size")
+	tot=$(( $(cat "$SYS/class/ubi/ubi0/$n/reserved_ebs") * leb ))
+	[ "$2" -le "$tot" ] || { echo "$1 size $2 > $tot" >&2; exit 1; }
+	got=$(dd if="$DEV/$n" bs="$leb" 2>/dev/null | wc -c | tr -d ' ')
+	[ "$got" = "$tot" ] || { echo "$1 short read ($got of $tot)" >&2; exit 1; }
+	h=$(dd if="$DEV/$n" bs="$leb" 2>/dev/null | head -c "$2" | sha256sum | cut -d' ' -f1)
+	[ "$h" = "$3" ] || { echo "$1 sha256 $h != $3" >&2; exit 1; }
+	tail_want=$(( tot - $2 ))
+	if [ "$tail_want" -gt 0 ]; then
+		ff_got=$(dd if="$DEV/$n" bs="$leb" 2>/dev/null | tail -c +$(( $2 + 1 )) | tr -cd '\377' | wc -c | tr -d ' ')
+		non_ff=$(dd if="$DEV/$n" bs="$leb" 2>/dev/null | tail -c +$(( $2 + 1 )) | tr -d '\377' | wc -c | tr -d ' ')
+		[ "$ff_got" = "$tail_want" ] && [ "$non_ff" = 0 ] || {
+			echo "$1 non-0xFF tail ($ff_got/$tail_want FF, $non_ff non-FF)" >&2
+			exit 1
+		}
+	fi
+	echo "OK $1 ($2 bytes, tail $tail_want FF)"
+}
+for v in "$SYS"/class/ubi/ubi0/ubi0_*; do
+	[ -d "$v" ] || continue
+	[ "$(cat "$v/upd_marker")" = 0 ] || { echo "$(cat "$v/name") upd_marker set" >&2; exit 1; }
+	[ "$(cat "$v/corrupted")" = 0 ] || { echo "$(cat "$v/name") corrupted set" >&2; exit 1; }
+done
+klog=$("${T5_DMESG:-dmesg}") || { echo "dmesg failed" >&2; exit 1; }
+[ -n "$klog" ] || { echo "dmesg empty" >&2; exit 1; }
+if printf '%s\n' "$klog" | grep -v -i -E 'corrupted PEBs: 0$' |
+	grep -i -E 'ubi[0-9]* error|bad crc|bad magic|error -74|ecc error|layout volume|corrupt|bad (ec|vid) header|uncorrectable|crc error' >/dev/null; then
+	echo "dmesg reported UBI/ECC error lines" >&2
+	exit 1
+fi
+'''
+
+
+def verify_written_ro(host, identity, known_hosts, serial, backup_sums, misc_record_hex, expected_volumes):
+    """In the read-only RAM kernel, verify mtd0..mtd6, uboot_a, tee1 against backup_sums, misc +0x360,
+    and full-volume byte count + prefix SHA-256 + 0xFF tail on every written volume."""
+    verify_ssh_unit_serial(host, identity, known_hosts, serial)
+    if not re.fullmatch(r'[0-9a-f]{16}', misc_record_hex):
+        fail('invalid misc record hex %r' % (misc_record_hex,))
+
+    lines = [RO_VERIFY_SH]
+    for mtd, name, _ in RAW_MTD_PARTITIONS:
+        want = backup_sums[name + '.img']
+        lines.append('[ "$(sha256sum "$DEV/%s" | cut -d" " -f1)" = %s ] || { echo "%s changed" >&2; exit 1; }'
+                     % (mtd, shlex.quote(want), name))
+    for untouched in ('uboot_a', 'tee1'):
+        want = backup_sums[untouched + '.img']
+        lines.append('vol_check %s %d %s' % (untouched, VOLMAX[untouched], shlex.quote(want)))
+    lines.append('mn=$(volnode misc) && mr=$(dd if="$DEV/$mn" bs=864 skip=1 count=1 2>/dev/null | '
+                 'head -c 8 | hexdump -v -e \'8/1 "%02x"\')')
+    lines.append('[ "$mr" = %s ] || { echo "misc +0x360 is $mr, want %s" >&2; exit 1; }'
+                 % (shlex.quote(misc_record_hex), misc_record_hex))
+    for vol, (vsize, vsha) in sorted(expected_volumes.items()):
+        if not re.fullmatch(r'[a-z0-9_]+', vol) or not re.fullmatch(r'[0-9a-f]{64}', vsha):
+            fail('invalid volume verification entry %r' % (vol,))
+        lines.append('vol_check %s %d %s' % (vol, int(vsize), shlex.quote(vsha)))
+    lines.append(RO_PRECHECK_SH)
+    lines.append('echo W3-RO-VERIFY-PASS')
+    out = ssh_run(host, identity, known_hosts, '\n'.join(lines) + '\n', timeout=240, what='RO flash verification')
+    if 'W3-RO-VERIFY-PASS' not in out:
+        fail('RO flash verification did not reach pass marker')
+    for line in out.splitlines():
+        if line.startswith('OK '):
+            note('verified ' + line[3:])
+
+
+def reboot_remote_fire_and_forget(host, identity, known_hosts):
+    """Trigger `sync; reboot -f` over SSH with short keepalives: PSCI resets immediately without TCP FIN."""
+    cmd = [
+        'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
+        '-o', 'ServerAliveInterval=2', '-o', 'ServerAliveCountMax=2',
+        '-o', 'IdentitiesOnly=yes', '-i', identity,
+        '-o', 'UserKnownHostsFile=' + known_hosts, '-o', 'StrictHostKeyChecking=yes',
+        'root@' + host, 'sync; reboot -f',
+    ]
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        subprocess.run(cmd, capture_output=True, timeout=12)
+
+
+def wait_flash_rescue_ssh(serial, priv_dir, identity, host_pub, explicit_host=None, fallback_ip=None):
+    """Wait for flash boot_b rescue (t5-flash) over SSH with tee2's pinned Ed25519 host key.
+    If the Pop booted an already-installed production slot (reinstall), switches it into rescue once."""
+    note('waiting for TECHO5 flash rescue over Wi-Fi/SSH')
+    start = time.monotonic()
+    deadline = start + 240
+    console_asked = False
+    slot_restarted = False
+    candidate_ip = explicit_host or fallback_ip
+
+    probe_sh = (
+        UNIT_SERIAL_SH +
+        'echo "SER=$(t5_serial)"\n'
+        'echo "SLOT=$(cat /run/techo5/slot 2>/dev/null || true)"\n'
+    )
+    console_query = (
+        'if [ -s /run/techo5/slot ]; then '
+        'slotctl rescue && sync && echo T5-REBOOTING-TO-RESCUE && '
+        '{ (sleep 1; reboot -f) </dev/null >/dev/null 2>&1 & }; '
+        'else '
+        'for i in $(seq 1 25); do '
+        "a=$(ip -4 addr show dev wlan0 2>/dev/null | sed -n 's/^ *inet \\([0-9.]*\\).*/\\1/p' | head -n 1); "
+        '[ -n "$a" ] && { echo "$a"; break; }; sleep 2; done; '
+        'fi'
+    )
+
+    while time.monotonic() < deadline:
+        elapsed = time.monotonic() - start
+        need_console = (not console_asked) and (
+            (not explicit_host and elapsed >= 12) or (explicit_host and elapsed >= 35)
+        )
+        ports = techo5lib.list_consoles(CONSOLE_POP) if need_console else []
+        console_ready = bool(os.environ.get('TECHO5_CONSOLE_SIM')) or any(
+            os.access(p, os.R_OK | os.W_OK) for p, _ in ports
+        )
+        if need_console and console_ready:
+            console_asked = True
+            ans = pop_console_run(serial, console_query, 60) or ''
+            if 'T5-REBOOTING-TO-RESCUE' in ans:
+                note('Pop booted an installed slot; restarting into rescue')
+                slot_restarted = True
+                time.sleep(15)
+                start = time.monotonic()
+                console_asked = False
+                continue
+            discovered = parse_ip(ans)
+            if discovered:
+                candidate_ip = discovered
+
+        if candidate_ip:
+            known = write_known_hosts(priv_dir, candidate_ip, host_pub)
+            probe = subprocess.run(
+                ssh_base_cmd(candidate_ip, identity, known, connect_timeout=5)
+                + ['sh -c ' + shlex.quote(probe_sh)],
+                capture_output=True, text=True, timeout=15,
+            )
+            if probe.returncode == 0:
+                kv = dict(line.split('=', 1) for line in probe.stdout.splitlines() if '=' in line)
+                if kv.get('SER', '').strip() == serial:
+                    slot = kv.get('SLOT', '').strip()
+                    if slot:
+                        if slot_restarted:
+                            fail('Pop remained in slot %s after slotctl rescue' % slot)
+                        note('Pop answered SSH in slot %s; restarting into rescue' % slot)
+                        slot_restarted = True
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            subprocess.run(
+                                ssh_base_cmd(candidate_ip, identity, known, connect_timeout=5)
+                                + ['slotctl rescue && sync && reboot -f'],
+                                capture_output=True, timeout=12,
+                            )
+                        time.sleep(15)
+                        start = time.monotonic()
+                        console_asked = False
+                        continue
+                    return candidate_ip, known
+        time.sleep(3)
+    fail('the Pop did not answer over SSH in flash rescue (keep USB connected or pass --host <ip>)')
+
+
+_UNMOUNT_COMMON_SH = r'''
+PROC="${T5_PROC:-/proc}"
+SYS="${T5_SYS:-/sys}"
+UMOUNT="${T5_UMOUNT:-umount}"
+read_mounts() {
+	[ -r "$PROC/mounts" ] || { echo "unreadable $PROC/mounts" >&2; return 1; }
+	_m=$(cat "$PROC/mounts") || { echo "cannot read $PROC/mounts" >&2; return 1; }
+	[ -n "$_m" ] || { echo "empty $PROC/mounts" >&2; return 1; }
+	printf '%s\n' "$_m"
+}
+vol_dev() {
+	_found=""
+	for _d in "$SYS"/class/ubi/ubi0/ubi0_* "$SYS"/class/ubi/ubi0_*; do
+		[ -d "$_d" ] || continue
+		if [ "$(cat "$_d/name" 2>/dev/null || true)" = "$1" ]; then
+			_n="${_d##*/}"
+			if [ -n "$_found" ] && [ "$_found" != "$_n" ]; then
+				echo "ambiguous UBI device for $1" >&2
+				return 1
+			fi
+			_found="$_n"
+		fi
+	done
+	[ -n "$_found" ] || { echo "missing UBI volume $1 in $SYS" >&2; return 1; }
+	printf '%s\n' "$_found"
+}
+'''
+
+UNMOUNT_SYSTEM_B_SH = _UNMOUNT_COMMON_SH + r'''
+mnts0=$(read_mounts) || exit 1
+sb_dev=$(vol_dev system_b) || exit 1
+"$UMOUNT" /data/techo5-store/techo5/slots/b 2>/dev/null || true
+"$UMOUNT" /store/techo5/slots/b 2>/dev/null || true
+printf '%s\n' "$mnts0" | while read -r _src _mp _rest; do
+	case "$_src" in
+		ubi0:system_b|"/dev/$sb_dev"|"$sb_dev") "$UMOUNT" "$_mp" 2>/dev/null || true ;;
+	esac
+done
+mnts_after=$(read_mounts) || exit 1
+printf '%s\n' "$mnts_after" | {
+	while read -r _src _mp _rest; do
+		[ -n "$_src" ] || continue
+		case "$_src" in
+			ubi0:system_b|"/dev/$sb_dev"|"$sb_dev")
+				echo "system_b remains mounted ($_src on $_mp)" >&2
+				exit 1
+				;;
+		esac
+		case "$_mp" in
+			/data/techo5-store/techo5/slots/b|/data/techo5-store/techo5/slots/b/*|/store/techo5/slots/b|/store/techo5/slots/b/*)
+				echo "slot b mount point remains active ($_mp)" >&2
+				exit 1
+				;;
+		esac
+	done
+} || exit 1
+'''
+
+UNMOUNT_FOR_WIPE_SH = _UNMOUNT_COMMON_SH + r'''
+mnts0=$(read_mounts) || exit 1
+ud_dev=$(vol_dev userdata) || exit 1
+sb_dev=$(vol_dev system_b) || exit 1
+"$UMOUNT" /data/techo5-store/techo5/slots/b 2>/dev/null || true
+"$UMOUNT" /store/techo5/slots/b 2>/dev/null || true
+"$UMOUNT" /store 2>/dev/null || true
+"$UMOUNT" /data 2>/dev/null || true
+for _pass in 1 2; do
+	_cur=$(read_mounts) || exit 1
+	printf '%s\n' "$_cur" | while read -r _src _mp _rest; do
+		case "$_src" in
+			ubi0:system_b|"/dev/$sb_dev"|"$sb_dev"|ubi0:userdata|"/dev/$ud_dev"|"$ud_dev")
+				"$UMOUNT" "$_mp" 2>/dev/null || true
+				;;
+		esac
+	done
+done
+mnts_after=$(read_mounts) || exit 1
+printf '%s\n' "$mnts_after" | {
+	while read -r _src _mp _rest; do
+		[ -n "$_src" ] || continue
+		case "$_src" in
+			ubi0:system_b|"/dev/$sb_dev"|"$sb_dev"|ubi0:userdata|"/dev/$ud_dev"|"$ud_dev")
+				echo "UBI volume remains mounted ($_src on $_mp)" >&2
+				exit 1
+				;;
+		esac
+		case "$_mp" in
+			/data|/data/*|/store|/store/*)
+				echo "userdata/store mount point remains active ($_mp)" >&2
+				exit 1
+				;;
+		esac
+	done
+} || exit 1
+'''
+
+
+def wipe_userdata_and_system_b_over_ssh(host, identity, known_hosts, serial, ubiwipe_bin):
+    """Upload churro-ubiwipe, prove userdata and system_b (and aliases) are unmounted,
+    and synchronously unmap+erase every LEB of userdata and system_b."""
+    verify_ssh_unit_serial(host, identity, known_hosts, serial)
+    wipe_sha = sha_file(ubiwipe_bin)
+    wipe_bytes = pathlib.Path(ubiwipe_bin).read_bytes()
+    ssh_run(
+        host, identity, known_hosts,
+        'cat > /tmp/churro-ubiwipe && chmod 700 /tmp/churro-ubiwipe && '
+        '[ "$(sha256sum /tmp/churro-ubiwipe | cut -d" " -f1)" = %s ]\n' % shlex.quote(wipe_sha),
+        stdin_bytes=wipe_bytes, timeout=60, what='uploading churro-ubiwipe',
+    )
+    ssh_run(
+        host, identity, known_hosts,
+        UNMOUNT_FOR_WIPE_SH + '\n'
+        '/tmp/churro-ubiwipe unmap userdata confirm=userdata\n'
+        '/tmp/churro-ubiwipe unmap system_b confirm=system_b\n'
+        'sync\n',
+        timeout=240, what='unmapping userdata and system_b',
+    )
+
+
+def provision_rescue_and_slots(a, serial, priv_dir, host, known_hosts, ubiwipe_bin, wpa_block, pubkey, host_priv, name):
+    """From flash boot_b rescue over host-key-pinned SSH: inspect userdata mount state safely,
+    prepare UBIFS on userdata & system_b, seed HA key/name & Wi-Fi/SSH files, and push both A/B slots."""
+    verify_ssh_unit_serial(host, a.identity, known_hosts, serial)
+
+    probe_data_out = ssh_run(
+        host, a.identity, known_hosts,
+        '[ -r /proc/mounts ] && [ -n "$(cat /proc/mounts)" ]\n'
+        'mounted=0\n'
+        'if grep -q " /data ubifs " /proc/mounts; then\n'
+        '  mounted=rw\n'
+        'else\n'
+        '  mkdir -p /data\n'
+        '  if mount -t ubifs -o ro ubi0:userdata /data 2>/dev/null; then mounted=ro; fi\n'
+        'fi\n'
+        'store=no\n'
+        'psk=""\n'
+        'if [ "$mounted" != 0 ]; then\n'
+        '  [ -e %s/.techo5-store ] && store=yes\n'
+        '  psk=$(cat %s/psk 2>/dev/null || true)\n'
+        'fi\n'
+        'echo "MOUNTED=$mounted"\n'
+        'echo "STORE=$store"\n'
+        'echo "PSK=$psk"\n'
+        'echo "PROBE_OK=1"\n' % (STORE, STATE),
+        timeout=30, what='inspecting userdata state in rescue',
+    )
+    info = dict(line.split('=', 1) for line in probe_data_out.splitlines() if '=' in line)
+    mounted_mode = info.get('MOUNTED', '').strip()
+    store_val = info.get('STORE', '').strip()
+    probe_ok = info.get('PROBE_OK', '').strip()
+    existing_psk = info.get('PSK', '').strip()
+    if (probe_ok != '1'
+            or mounted_mode not in ('0', 'ro', 'rw')
+            or store_val not in ('yes', 'no')
+            or (mounted_mode == '0' and store_val != 'no')):
+        fail('incomplete or malformed userdata probe in rescue; stopping before any write')
+    has_store = (store_val == 'yes')
+
+    if mounted_mode == '0' and not a.wipe_userdata:
+        fail('userdata could not be mounted in rescue, so the installer cannot verify whether an existing '
+             'TECHO5 store is present; pass --wipe-userdata to authorize erasing userdata and system_b')
+
+    wipe_userdata = a.wipe_userdata or (mounted_mode != '0' and not has_store)
+    if wipe_userdata:
+        note('unmapping userdata and system_b LEBs for clean A/B UBIFS volumes')
+        wipe_userdata_and_system_b_over_ssh(host, a.identity, known_hosts, serial, ubiwipe_bin)
+        note('restarting rescue so init-churro formats fresh UBIFS on userdata')
+        reboot_remote_fire_and_forget(host, a.identity, known_hosts)
+        time.sleep(12)
+        host, known_hosts = wait_flash_rescue_ssh(
+            serial, priv_dir, a.identity, dropbear_pubkey_line(host_priv),
+            explicit_host=a.host, fallback_ip=host,
+        )
+    else:
+        note('preserving existing userdata store; ensuring system_b is ready for slot b')
+        wipe_sha = sha_file(ubiwipe_bin)
+        wipe_bytes = pathlib.Path(ubiwipe_bin).read_bytes()
+        ssh_run(
+            host, a.identity, known_hosts,
+            'cat > /tmp/churro-ubiwipe && chmod 700 /tmp/churro-ubiwipe && '
+            '[ "$(sha256sum /tmp/churro-ubiwipe | cut -d" " -f1)" = %s ]\n' % shlex.quote(wipe_sha),
+            stdin_bytes=wipe_bytes, timeout=60, what='uploading churro-ubiwipe',
+        )
+        ssh_run(
+            host, a.identity, known_hosts,
+            'if ! grep -q " /data ubifs rw," /proc/mounts; then\n'
+            '  mount -o remount,rw /data 2>/dev/null || { umount /data 2>/dev/null || true; mount -t ubifs -o noatime ubi0:userdata /data; }\n'
+            'fi\n'
+            'mkdir -p {store}/slots/b\n'
+            '{unmount_sb}\n'
+            'if mount -t ubifs -o noatime ubi0:system_b {store}/slots/b 2>/dev/null; then\n'
+            '  {unmount_sb}\n'
+            'else\n'
+            '  {unmount_sb}\n'
+            '  /tmp/churro-ubiwipe unmap system_b confirm=system_b\n'
+            'fi\n'.format(store=STORE, unmount_sb=UNMOUNT_SYSTEM_B_SH),
+            timeout=180, what='preparing system_b',
+        )
+
+    ssh_run(
+        host, a.identity, known_hosts,
+        'grep -q " /data ubifs " /proc/mounts\n',
+        timeout=15, what='verifying userdata UBIFS mount',
+    )
+
+    if a.key_file and os.path.exists(a.key_file):
+        with open(a.key_file) as kf:
+            ha_key = kf.read().strip()
+        note('Home Assistant key from %s' % a.key_file)
+    elif not wipe_userdata and valid_api_key(existing_psk):
+        ha_key = existing_psk
+        note('keeping existing Home Assistant key so Home Assistant sees the same device')
+    else:
+        ha_key = new_api_key()
+    keep = a.key_file or os.path.join(priv_dir, 'assistant.key')
+    write_private(keep, ha_key + '\n')
+
+    wpa_full = 'ctrl_interface=/run/wpa\nupdate_config=0\n' + wpa_block
+    wpa_b64 = base64.b64encode(wpa_full.encode('utf-8')).decode('ascii')
+    hk_b64 = base64.b64encode(host_priv).decode('ascii')
+    q_pub = shlex.quote(pubkey)
+    seed_script = (
+        'umask 077\n'
+        'mkdir -p {state}/ssh {linux}/dropbear\n'
+        'chmod 700 {state} {state}/ssh {linux} {linux}/dropbear\n'
+        'printf %s {key} > {state}/psk\n'
+        'printf %s {name} > {state}/name\n'
+        'chmod 600 {state}/psk {state}/name\n'
+        'printf %s {wpa_b64} | base64 -d > {linux}/wpa_supplicant.conf\n'
+        'printf %s {hk_b64} | base64 -d > {linux}/dropbear/dropbear_ed25519_host_key\n'
+        'chmod 600 {linux}/wpa_supplicant.conf {linux}/dropbear/dropbear_ed25519_host_key\n'
+        'for f in {state}/ssh/authorized_keys {linux}/authorized_keys; do\n'
+        '  grep -qxF -- {pub} "$f" 2>/dev/null || echo {pub} >> "$f"\n'
+        '  chmod 600 "$f"\n'
+        'done\n'
+        'sync\n'
+    ).format(
+        state=STATE, linux=LINUX_DIR,
+        key=shlex.quote(ha_key), name=shlex.quote(name),
+        wpa_b64=shlex.quote(wpa_b64), hk_b64=shlex.quote(hk_b64),
+        pub=q_pub,
+    )
+    ssh_run(host, a.identity, known_hosts, seed_script, timeout=30,
+            what='writing Home Assistant key, name, and network config',
+            secrets_list=(ha_key, wpa_b64, hk_b64))
+
+    pusher = os.path.join(HERE, 'linux', 'push-churro-rootfs.py')
+    note('installing root filesystem into slot a (userdata)')
+    r1 = subprocess.run([
+        sys.executable, pusher, '--only', '--slot-volumes',
+        '--host', host, '-i', a.identity, '--known-hosts', known_hosts, a.rootfs,
+    ])
+    if r1.returncode != 0:
+        fail('pushing root filesystem to slot a failed; rescue is still reachable at %s' % host)
+
+    ssh_run(
+        host, a.identity, known_hosts,
+        'mkdir -p %s/slots/b\n'
+        'umount %s/slots/b 2>/dev/null || true\n'
+        'mount -t ubifs -o noatime ubi0:system_b %s/slots/b\n'
+        'grep -q " %s/slots/b ubifs " /proc/mounts\n'
+        'echo good > %s/slots/a.state\n'
+        'sync\n' % (STORE, STORE, STORE, STORE, STORE),
+        timeout=90, what='mounting system_b for slot b',
+    )
+    note('installing root filesystem into slot b (system_b)')
+    r2 = subprocess.run([
+        sys.executable, pusher,
+        '--host', host, '-i', a.identity, '--known-hosts', known_hosts, a.rootfs,
+    ])
+    if r2.returncode != 0:
+        fail('pushing root filesystem to slot b failed; rescue is still reachable at %s' % host)
+
+    ssh_run(
+        host, a.identity, known_hosts,
+        'sync\numount %s/slots/b 2>/dev/null || true\nsync\n' % STORE,
+        timeout=30, what='syncing A/B root filesystem slots',
+    )
+    note('rebooting into TECHO5 slot b (slot a committed as fallback)')
+    reboot_remote_fire_and_forget(host, a.identity, known_hosts)
+    return host, keep
+
+
+def wait_healthy_production(serial, host, expected_release, keep_key, timeout_s=330):
+    """Wait for echod's ESPHome API (TCP 6053) to stay up past boot.sh's 90-second commit window,
+    then require positive single-open USB console proof that slot b committed good on expected_release."""
+    time.sleep(15)
+    deadline = time.monotonic() + timeout_s
+    first_up = None
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, 6053), timeout=3):
+                if first_up is None:
+                    first_up = time.monotonic()
+                    note('echod is up on %s:6053; waiting 105 seconds for slot commit' % host)
+                elif time.monotonic() - first_up >= 105:
+                    verdict = pop_console_run(
+                        serial,
+                        'echo "SLOT=$(cat /run/techo5/slot 2>/dev/null)" && '
+                        'echo "BSTATE=$(cat /store/techo5/slots/b.state 2>/dev/null)" && '
+                        'echo "TRIES=$(cat /store/techo5/tries 2>/dev/null)" && '
+                        'echo "REL=$(head -n 1 /etc/techo5-release 2>/dev/null)"',
+                        12,
+                    )
+                    if not verdict:
+                        fail('echod stayed up on %s:6053 (key in %s), but USB console (%s:%s) did not '
+                             'answer to confirm slot b commit; verify `slotctl status` on the unit'
+                             % (host, keep_key, CONSOLE_POP[0], CONSOLE_POP[1]))
+                    kv = dict(line.split('=', 1) for line in verdict.splitlines() if '=' in line)
+                    if (kv.get('SLOT', '').strip() == 'b'
+                            and kv.get('BSTATE', '').strip() == 'good'
+                            and kv.get('TRIES', '').strip() == '0 healthy'
+                            and kv.get('REL', '').strip() == expected_release):
+                        return
+                    fail('Pop booted slot=%r state=%r tries=%r release=%r (expected slot b, good, '
+                         '0 healthy, %r)'
+                         % (kv.get('SLOT'), kv.get('BSTATE'), kv.get('TRIES'), kv.get('REL'), expected_release))
+        except OSError:
+            first_up = None
+        time.sleep(5)
+    fail('TECHO5 did not stay up on %s:6053 through the 105-second commit window (key saved in %s)'
+         % (host, keep_key))
+
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    ap.add_argument('--firebreak', required=True,
+                    help="Gamer92000's firebreak checkout (uv synced)")
+    ap.add_argument('--laser-os-builder', required=True,
+                    help="Gamer92000's laser-os-builder (or cannoli-os-builder) checkout")
+    ap.add_argument('--echo64', required=True,
+                    help="b0bs0n's echo64 checkout (provides scripts/uboot-el3-handoff.S)")
+    ap.add_argument('--ota', help='local path to %s (default: fetched into --work)' % OTA_NAME)
+    ap.add_argument('--boot-fit', help='TECHO5 slot-B kernel FIT (boot-churro-techo5.fit)')
+    ap.add_argument('--ro-fit', help='read-only Linux 6.18 verification FIT (boot-churro-flash.fit)')
+    ap.add_argument('--rootfs', help='build-dot-rootfs.py --board churro tarball')
+    ap.add_argument('--work', default=os.path.join(repo_root(), 'churro-work'),
+                    help='private work folder (mode 0700) for OTA and built loaders')
+    ap.add_argument('--backups', default=techo5lib.default_dir('TECHO5_BACKUPS', 'backups'),
+                    help='folder where per-unit flash backups (<backups>/<serial>/) are kept')
+    ap.add_argument('--name', help='device name in Home Assistant (default: asked, "Echo Pop")')
+    ap.add_argument('--wifi', help='WPA2-PSK Wi-Fi SSID (needed whenever the read-only or rescue kernel runs)')
+    ap.add_argument('--wifi-passphrase-file',
+                    help='file holding the Wi-Fi passphrase (default: asked at the terminal)')
+    ap.add_argument('--key-file',
+                    help='Home Assistant 32-byte base64 API key file (default: keep unit key, else generate)')
+    ap.add_argument('--ssh-key', help='SSH public key allowed into rescue and initial setup')
+    ap.add_argument('--identity', help='SSH private key for backup/verification/push (default: --ssh-key minus .pub)')
+    ap.add_argument('--host', help='optional IPv4 address hint for flash rescue')
+    ap.add_argument('--wipe-userdata', action='store_true',
+                    help='unmap userdata and system_b (also scrubs /data secrets before --restore)')
+    ap.add_argument('--force', action='store_true',
+                    help='skip interactive confirmation in non-interactive runs')
+
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument('--dry-run', action='store_true',
+                       help='build and verify all offline artifacts, touch no unit')
+    modes.add_argument('--backup-only', action='store_true',
+                       help='RAM-boot --ro-fit and take a verified backup only; write nothing to flash')
+    modes.add_argument('--update-kernel', action='store_true',
+                       help='write and RO-verify --boot-fit into boot_b only, keeping slots and /data')
+    modes.add_argument('--select-a', action='store_true',
+                       help='write and RO-verify misc for slot A so the Pop boots stock Fire OS')
+    modes.add_argument('--restore', action='store_true',
+                       help='restore misc (slot A first), tee2, boot_b, and uboot_b from <backups>/<serial>/')
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    a = parse_args(argv)
+    a.work = os.path.abspath(a.work)
+    a.backups = os.path.abspath(a.backups)
+    fb_root = os.path.abspath(a.firebreak)
+
+    if not os.environ.get('TECHO5_CHURRO_NO_REEXEC'):
+        venv = os.path.join(fb_root, '.venv')
+        py = os.path.join(venv, 'bin', 'python')
+        if os.path.realpath(sys.prefix) != os.path.realpath(venv):
+            if os.environ.get('TECHO5_CHURRO_REEXEC') or not os.path.exists(py):
+                fail("run with firebreak's virtual environment (%s); run `uv sync` in %s first"
+                     % (py, a.firebreak))
+            os.environ['TECHO5_CHURRO_REEXEC'] = '1'
+            forwarded = list(argv) if argv is not None else sys.argv[1:]
+            os.execv(py, [py, os.path.abspath(__file__)] + forwarded)
+
+    if fb_root not in sys.path:
+        sys.path.insert(0, fb_root)
+    fit_mod, img_mod, sig_mod, ota_mod = load_os_builder(a.laser_os_builder)
+    try:
+        import firebreak  # noqa: F401
+    except ImportError as e:
+        fail('firebreak could not be loaded (%s)' % e)
+
+    is_install = not (a.dry_run or a.backup_only or a.update_kernel or a.select_a or a.restore)
+    if a.wipe_userdata and not (is_install or a.restore):
+        fail('--wipe-userdata is only valid with a full install or --restore')
+
+    need_exes = ['aarch64-linux-gnu-as', 'aarch64-linux-gnu-objcopy', 'aarch64-linux-gnu-gcc']
+    if not a.dry_run:
+        need_exes += ['fastboot', 'ssh']
+    for exe in need_exes:
+        if not shutil.which(exe):
+            fail('%s is not installed' % exe)
+    if not a.dry_run:
+        check_fastboot_version('fastboot')
+
+    expected_release = None
+    if a.rootfs:
+        push_mod = load_push()
+        err = push_mod.board_error(a.rootfs) if os.path.isfile(a.rootfs) else 'no ' + a.rootfs
+        if err:
+            fail('--rootfs: ' + err)
+        expected_release = push_mod.rootfs_release(a.rootfs)
+    if a.ro_fit:
+        check_kernel_fit(fit_mod, a.ro_fit, want_ro=True, flag_name='--ro-fit')
+    if a.boot_fit:
+        check_kernel_fit(fit_mod, a.boot_fit, want_ro=False, flag_name='--boot-fit')
+    if a.host and not IP_RE.fullmatch(a.host):
+        fail('--host must be an IPv4 address')
+
+    if not a.dry_run and not a.ro_fit:
+        fail('--ro-fit is required whenever a unit is touched (mandatory read-only backup and verification)')
+    if (is_install or a.update_kernel) and not a.boot_fit:
+        fail('--boot-fit is required for installation and --update-kernel')
+    if is_install and not a.rootfs:
+        fail('--rootfs is required for installation (build-dot-rootfs.py --board churro)')
+
+    pubkey = name = wpa_block = None
+    if not a.dry_run:
+        if not a.wifi:
+            fail('--wifi is required: backup and read-only flash verification stream over RAM-only Wi-Fi SSH')
+        if not a.ssh_key:
+            fail('--ssh-key is required')
+        pubkey = read_pubkey(a.ssh_key)
+        a.identity = os.path.expanduser(
+            a.identity or (a.ssh_key[:-4] if a.ssh_key.endswith('.pub') else '')
+        )
+        if not a.identity or not os.path.isfile(a.identity):
+            fail('SSH private key not found; pass --identity')
+        if a.wifi_passphrase_file:
+            with open(os.path.expanduser(a.wifi_passphrase_file)) as pf:
+                pw = pf.read().rstrip('\r\n')
+            wpa_block = wpa_network_block(wifi_conf(a.wifi, pw))
+        else:
+            wpa_block = wpa_network_block(ask_wifi(a.wifi))
+        if is_install:
+            if a.key_file and os.path.exists(a.key_file):
+                with open(a.key_file) as kf:
+                    if not valid_api_key(kf.read().strip()):
+                        fail('%s is not 32 bytes of base64' % a.key_file)
+            name = ask_name(a.name, 'Echo Pop')
+            if CONTROL.search(name):
+                fail('the name cannot hold control characters')
+        check_serial_access()
+        if is_install:
+            confirm(
+                a.force,
+                [
+                    'Installing TECHO5 writes slot B (boot_b, tee2, uboot_b, misc) and erases',
+                    'userdata and system_b to format clean A/B UBIFS root filesystem slots.',
+                    'Slot A Fire OS (mtd0..mtd6, uboot_a, tee1, boot_a, system_a) is left untouched.',
+                    'The pre-write backup covers mtd0..mtd6 and the 13 bootloader/firmware/identity',
+                    'UBI volumes; it does NOT back up userdata or system_b.',
+                ],
+                word='ERASE',
+            )
+        elif a.restore:
+            restore_lines = [
+                'Restoring writes misc (slot A first), tee2, boot_b, and uboot_b from <backups>/<serial>/.',
+            ]
+            if a.wipe_userdata:
+                restore_lines.append('With --wipe-userdata, userdata and system_b are also unmapped and erased first.')
+            else:
+                restore_lines.append('userdata and system_b are NOT erased unless --wipe-userdata is also passed '
+                                     '(TECHO5 Wi-Fi/SSH/Home Assistant files on userdata remain until wiped).')
+            confirm(a.force, restore_lines, word='RESTORE')
+
+    ensure_private_dir(a.work)
+    img_dir = os.path.join(a.work, 'img')
+    out_dir = os.path.join(a.work, 'out')
+    os.makedirs(out_dir, mode=0o700, exist_ok=True)
+
+    step('1. offline tools, 8349 OTA bootloader, and loader verification')
+    el3_stub = assemble_el3_stub(a.echo64)
+    ubiwipe_bin = build_ubiwipe(os.path.join(out_dir, 'churro-ubiwipe'))
+    extract_8349(ota_mod, a.work, img_dir, a.ota)
+    ub8349 = pathlib.Path(os.path.join(img_dir, 'uboot.img')).read_bytes()
+    bl2_8349 = pathlib.Path(os.path.join(img_dir, 'brhgptlk_0.img')).read_bytes()
+    _, ver_8349, access_8349, techo5b_8349 = build_loaders_from_bytes(
+        fit_mod, img_mod, sig_mod, ub8349, bl2_8349, el3_stub
+    )
+    pathlib.Path(os.path.join(out_dir, 'access-8349.img')).write_bytes(access_8349)
+    pathlib.Path(os.path.join(out_dir, 'techo5b-8349.img')).write_bytes(techo5b_8349)
+    note('access-8349    %s (%s)' % (sha(access_8349)[:16], ver_8349))
+    note('techo5b-8349   %s' % sha(techo5b_8349)[:16])
+    note('churro-ubiwipe %s' % sha_file(ubiwipe_bin)[:16])
+
+    if a.dry_run:
+        step('dry run complete in %s; no unit touched' % a.work)
+        return
+
+    ro_host_priv, ro_host_pub = make_dropbear_ed25519_host_key()
+
+    step('2. read-only RAM boot and mandatory flash backup check')
+    loader = RamLoader('fastboot')
+    loader.load(access_8349, ver_8349)
+    serial = loader.serial
+    priv_dir = unit_private_dir(a.work, serial)
+    if a.restore:
+        verify_stock_restore_set(fit_mod, sig_mod, os.path.join(a.backups, serial), serial)
+
+    loader.boot_ram_fit(a.ro_fit)
+    ro_ip, ro_known = start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, ro_host_priv, ro_host_pub)
+    bdir, backup_sums, live_misc_rec = back_up_unit_ro(
+        ro_ip, a.identity, ro_known, serial, a.backups, require_existing_stock=a.restore
+    )
+
+    if a.backup_only:
+        step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
+        return
+
+    if a.restore and a.wipe_userdata:
+        if live_misc_rec != MISC_RECORD_B.hex():
+            fail('--restore --wipe-userdata requires the Pop to currently select TECHO5 slot B in misc '
+                 '(got %s) so flash rescue can unmap userdata and system_b' % live_misc_rec)
+        hk_path = os.path.join(priv_dir, 'dropbear_ed25519_host_key')
+        restore_host_pub = None
+        if os.path.isfile(hk_path) and not os.path.islink(hk_path):
+            restore_host_pub = dropbear_pubkey_line(pathlib.Path(hk_path).read_bytes())
+        else:
+            for cand in sorted(os.listdir(bdir), reverse=True):
+                cpath = os.path.join(bdir, cand)
+                if (cand.startswith('tee2-') and cand.endswith('.img')
+                        and os.path.isfile(cpath) and not os.path.islink(cpath)):
+                    raw_t2 = pathlib.Path(cpath).read_bytes()
+                    if raw_t2.startswith(b'T5CONF01 ') and len(raw_t2) >= LEB_SIZE:
+                        restore_host_pub = extract_t5conf_host_pubkey(raw_t2[:LEB_SIZE])
+                        if restore_host_pub:
+                            break
+        if not restore_host_pub:
+            fail('no saved rescue host key in %s or backed-up tee2 T5CONF01 snapshot for --restore --wipe-userdata'
+                 % priv_dir)
+        step('2b. unmapping userdata and system_b in flash rescue before restoring slot B')
+        if interactive():
+            input("   Power-cycle the Pop now so slot B boots into TECHO5, then press Enter: ")
+        else:
+            note('power-cycle the Pop now so slot B boots for userdata/system_b wipe')
+        wipe_ip, wipe_known = wait_flash_rescue_ssh(
+            serial, priv_dir, a.identity, restore_host_pub, explicit_host=a.host, fallback_ip=ro_ip
+        )
+        wipe_userdata_and_system_b_over_ssh(wipe_ip, a.identity, wipe_known, serial, ubiwipe_bin)
+        note('userdata and system_b unmapped and erased')
+
+    unit_uboot_a = pathlib.Path(os.path.join(bdir, 'uboot_a.img')).read_bytes()
+    unit_bl2 = pathlib.Path(os.path.join(bdir, 'brhgptlk_0.img')).read_bytes()
+    unit_misc = pathlib.Path(os.path.join(bdir, 'misc.img')).read_bytes()
+    unit_build, unit_ver, unit_access, unit_techo5b = build_loaders_from_bytes(
+        fit_mod, img_mod, sig_mod, unit_uboot_a, unit_bl2, el3_stub
+    )
+    note("unit's stock uboot_a is build %s (%s); built matched access (%s) and techo5b (%s)"
+         % (unit_build, unit_ver, sha(unit_access)[:16], sha(unit_techo5b)[:16]))
+
+    t5conf_path = None
+    host_priv = host_pub = None
+    if a.select_a:
+        misc_a = build_misc_image('a', unit_misc)
+        misc_rec = misc_a[0x360:0x368].hex()
+        flash_plan = [('misc', misc_a)]
+    elif a.restore:
+        misc_stock = build_misc_image('a', unit_misc)
+        misc_rec = misc_stock[0x360:0x368].hex()
+        flash_plan = [
+            ('misc', misc_stock),
+            ('tee2', os.path.join(bdir, 'tee2.img')),
+            ('boot_b', os.path.join(bdir, 'boot_b.img')),
+            ('uboot_b', os.path.join(bdir, 'uboot_b.img')),
+        ]
+    elif a.update_kernel:
+        if live_misc_rec != MISC_RECORD_B.hex():
+            fail('current unit misc record is %s, not TECHO5 slot B (%s); run a full install instead of --update-kernel'
+                 % (live_misc_rec, MISC_RECORD_B.hex()))
+        misc_rec = MISC_RECORD_B.hex()
+        flash_plan = [('boot_b', a.boot_fit)]
+    else:
+        hk_path = os.path.join(priv_dir, 'dropbear_ed25519_host_key')
+        if os.path.isfile(hk_path) and not os.path.islink(hk_path):
+            host_priv = pathlib.Path(hk_path).read_bytes()
+            host_pub = dropbear_pubkey_line(host_priv)
+        else:
+            host_priv, host_pub = make_dropbear_ed25519_host_key()
+            write_private_exclusive(priv_dir, 'dropbear_ed25519_host_key', host_priv)
+        t5conf_img = build_t5conf(wpa_block, pubkey + '\n', host_priv, DEFAULT_HOSTNAME)
+        t5conf_path = write_private_exclusive(priv_dir, 'tee2-t5conf.img', t5conf_img)
+        misc_b = build_misc_image('b', unit_misc)
+        misc_rec = misc_b[0x360:0x368].hex()
+        flash_plan = [
+            ('boot_b', a.boot_fit),
+            ('tee2', t5conf_path),
+            ('uboot_b', unit_techo5b),
+            ('misc', misc_b),
+        ]
+
+    try:
+        step('3. flashing %s via unit-matched RAM access loader' % ', '.join(v for v, _ in flash_plan))
+        flash_loader = RamLoader('fastboot', expected_serial=serial)
+        flash_loader.load(unit_access, unit_ver)
+        written_meta = {}
+        for vol, src in flash_plan:
+            written_meta[vol] = flash_loader.flash(vol, src)
+
+        step('4. mandatory read-only flash readback verification (before first flash boot)')
+        flash_loader.boot_ram_fit(a.ro_fit)
+        ro_ip2, ro_known2 = start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, ro_host_priv, ro_host_pub)
+        verify_written_ro(ro_ip2, a.identity, ro_known2, serial, backup_sums, misc_rec, written_meta)
+    finally:
+        if t5conf_path and os.path.exists(t5conf_path):
+            os.remove(t5conf_path)
+
+    if a.select_a:
+        step('slot A verified: power-cycle the Pop and it boots stock Fire OS')
+        return
+    if a.restore:
+        if not a.wipe_userdata:
+            note('note: userdata and system_b were not erased; use --restore --wipe-userdata before a unit leaves your possession')
+        step('restore verified: power-cycle the Pop and it boots stock Fire OS with slot B restored')
+        return
+    if a.update_kernel:
+        step('boot_b kernel update verified: power-cycle the Pop to boot the updated TECHO5 kernel')
+        return
+
+    step('5. flash rescue, A/B UBIFS volumes, and dual-slot root filesystem install')
+    if interactive():
+        input("   Readback verified. Power-cycle the Pop now to boot slot B behind BL31, then press Enter: ")
+    else:
+        note('power-cycle the Pop now so BL2 boots slot B (RAM boots carry no BL31 for PSCI reset)')
+    rescue_ip, rescue_known = wait_flash_rescue_ssh(
+        serial, priv_dir, a.identity, host_pub, explicit_host=a.host, fallback_ip=ro_ip2
+    )
+    final_ip, keep_key = provision_rescue_and_slots(
+        a, serial, priv_dir, rescue_ip, rescue_known, ubiwipe_bin, wpa_block, pubkey, host_priv, name
+    )
+    wait_healthy_production(serial, final_ip, expected_release, keep_key)
+    step('done: healthy at %s (both slots a and b verified)' % final_ip)
+    print('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'
+          '   with the encryption key in %s. It is "%s" there.' % (final_ip, keep_key, name))
+
+
+if __name__ == '__main__':
+    run_main(main)

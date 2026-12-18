@@ -428,6 +428,10 @@ class Image(unittest.TestCase):
             self.assertIn(asset, names)
         self.assertIn("-arm64-churro (Join-Path $out 'echod-arm64-churro') -rootfs-arm64-churro $rootfsChurro", rsrc)
         self.assertIn("-asset (Join-Path $out 'boot-churro-techo5.fit') -asset (Join-Path $out 'boot-churro-flash.fit')", rsrc)
+        # The kernels' source too: the signed manifest authenticates every Echo Pop file the release publishes.
+        manifest = rsrc[rsrc.index('& $Go run ./cmd/mkmanifest'):rsrc.index('$names = ')]
+        for asset in ('boot-churro-techo5.fit', 'boot-churro-flash.fit', 'linux-6.18.56-techo5-mt8519-source.tar.xz'):
+            self.assertIn("-asset (Join-Path $out '%s')" % asset, manifest)
         self.assertIn('Sha256 is required', rsrc)
         self.assertIn("Assert-PrebuiltIs $PrebuiltArm64Churro 'echod-arm64-churro'", rsrc)
         self.assertIn('--board churro --daemon', rsrc)

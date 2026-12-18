@@ -514,6 +514,7 @@ $from = "https://github.com/$repo/releases/download/$tag"
     -arm-brownie (Join-Path $out 'echod-arm-brownie') -rootfs-arm-brownie $rootfsBrownie `
     -arm64-churro (Join-Path $out 'echod-arm64-churro') -rootfs-arm64-churro $rootfsChurro `
     -asset (Join-Path $out 'boot-churro-techo5.fit') -asset (Join-Path $out 'boot-churro-flash.fit') `
+    -asset (Join-Path $out 'linux-6.18.56-techo5-mt8519-source.tar.xz') `
     -asset (Join-Path $out 'techo5-dot-kernel-bt.zImage-dtb') -asset (Join-Path $out 'techo5-dot-kernel-bt-radar.zImage-dtb') `
     -asset (Join-Path $out 'techo5-dot-kernel-61-radar.zImage-dtb') `
     -asset (Join-Path $out 'techo5-dot-rescue-apks.tar') `

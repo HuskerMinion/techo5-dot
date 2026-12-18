@@ -26,6 +26,24 @@ LOG=/data/techo5-linux
 # To stderr only: under boot.sh that is the kernel log already, and at a console it is the terminal.
 say() { echo "techo5-net: $*" >&2; }
 
+# t5_dhcp_name: the Dot's configured name as a DNS label for DHCP option 12: lower case,
+# everything but a-z, 0-9 and "-" becomes "-", runs collapsed, at most 63 characters.
+# Falls back to "techo5" while the unit has no name yet.
+t5_dhcp_name() {
+	_t5_n=
+	[ -r /data/misc/echolocal/name ] && _t5_n=$(tr 'A-Z' 'a-z' < /data/misc/echolocal/name | sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-//; s/-$//' | cut -c1-63)
+	[ -n "$_t5_n" ] || _t5_n=techo5
+	echo "$_t5_n"
+}
+
+# t5_dhcp_args: udhcpc options that send the hostname (option 12) and ask the DHCP server to
+# update the DNS name: "-x hostname:<name> -F <name>". Unquoted at the call site so the two
+# options arrive as four words.
+t5_dhcp_args() {
+	_t5_n=$(t5_dhcp_name)
+	echo "-x hostname:$_t5_n -F $_t5_n"
+}
+
 # android_network <file>: one network Fire OS saved, as two lines on stdout - the name, then the key,
 # both still in the syntax wpa_supplicant reads them in, and the key line empty for an open network.
 # Nothing is printed when the file holds no network this unit can join.
@@ -138,7 +156,7 @@ EOF
 	# after. The wait is longer by those 24 s, so no lease is waited for less than before. -b keeps it
 	# going in the background after its tries, as before; its output goes to its log, not this script's,
 	# so a caller reading the address ($(techo5-net)) is not held open by it.
-	(udhcpc -i wlan0 -B -s /run/techo5/udhcpc.sh -b -t 8 -p /run/udhcpc.pid) < /dev/null >> $LOG/udhcpc.log 2>&1 &
+	(udhcpc -i wlan0 -B -s /run/techo5/udhcpc.sh -b -t 8 -p /run/udhcpc.pid $(t5_dhcp_args)) < /dev/null >> $LOG/udhcpc.log 2>&1 &
 
 	lease_wait 54
 	case $? in

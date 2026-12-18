@@ -525,7 +525,10 @@ It detects whether the unit is stock, rooted or in TWRP, unlocks it with firebre
 every UBI volume and the BL2 copies, builds and writes slot B, and waits for a healthy first boot. Once
 installed, Home Assistant updates go into the spare root filesystem slot like any other TECHO5 Dot.
 [docs/install-cannoli.md](docs/install-cannoli.md) has what you need first (USB connected to the 3×3 test
-pads under the rubber foot, straight into a computer port rather than a hub) and every step.
+pads under the rubber foot, straight into a computer port rather than a hub) and every step. Unlike the
+Dots `install-dot.py` installs, it needs more than the release: the build inputs, the patched `wpa_supplicant` and
+`cannoli_hwfixup.ko` are built on your computer first (Linux or WSL), as that page's
+[Before the first run](docs/install-cannoli.md#before-the-first-run) says.
 
 ### Echo Pop
 

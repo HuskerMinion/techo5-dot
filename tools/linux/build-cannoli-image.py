@@ -3,7 +3,10 @@
 signed kernel and device trees and our initramfs (tools/linux/init-cannoli), M2/M3 of the cannoli porting
 plan.
 
-    python3 tools/linux/build-cannoli-image.py --unit ../cannoli-<serial> -o build/cannoli-boot_b.img
+    python3 tools/linux/build-cannoli-image.py --unit backups/<serial> --boot <boot_a> --uboot <uboot_b>
+
+(<boot_a> and <uboot_b>: backups/<serial>/m0/u_<N>.bin, the files the boot_a and uboot_b rows of
+m0/ubi-sha256.txt name, as tools/install-cannoli.py passes them.)
 
 --unit is the unit's working folder: bundle/ (the OS bundle cannoli-os-builder made for it: boot_a.img is
 Fire OS's stock FIT, uboot_b.img the U-Boot that boots slot B) and m0/ (the backup: modules/ and

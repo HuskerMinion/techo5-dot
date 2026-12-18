@@ -1,8 +1,11 @@
 # Building TECHO5 Dot yourself
 
-You don't need any of this to install or update a Dot. `tools/install-dot.py` and Home Assistant's
-update card use the signed releases. This page is for changing the daemon, the kernel or the root
-filesystem.
+Most installs don't need any of this: `tools/install-dot.py` and Home Assistant's update card use the
+signed releases. **The Echo Dot 5th gen is the exception.** `tools/install-cannoli.py` builds the unit's
+slot-B image on your computer, and that takes the inputs of [step 2](#2-fetch-the-inputs), the patched
+`wpa_supplicant` and `cannoli_hwfixup.ko`, none of which the release carries: see
+[The Echo Dot 5th gen's slot-B image](#the-echo-dot-5th-gens-slot-b-image) for what to build and in which
+order. Otherwise this page is for changing the daemon, the kernel or the root filesystem.
 
 ## 1. Set up your computer
 
@@ -168,31 +171,81 @@ On a Dot already running TECHO5 (SSH switched on in Home Assistant, with a key):
   `/run`, root's alone and not capped, rather than `/tmp`, which is bounded at 32 MB, less than a daemon,
   and which anyone on the device can write to.
 
-## The Echo Dot 5th gen's first Linux boot (bring-up)
+## The Echo Dot 5th gen's slot-B image
 
 The Echo Dot 5th gen (2022, `cannoli`) installs with `tools/install-cannoli.py`
-([install-cannoli.md](install-cannoli.md)), which runs the steps below for you. Its Linux image goes in
-slot B, beside Fire OS in slot A. The image's ramdisk boots a root filesystem from a store on userdata
-(see Root filesystem below). When there is none, or it is broken, the ramdisk stays up as a rescue
-environment. The rescue has a root shell on the UART (921600 8N1) and over USB (a COM port), a log on
-userdata, Wi-Fi on the network Fire OS saved, and SSH with an `authorized_keys` on userdata.
+([install-cannoli.md](install-cannoli.md)). Its Linux image goes in slot B, beside Fire OS in slot A. The
+image's ramdisk boots a root filesystem from a store on userdata (see Root filesystem below). When there is
+none, or it is broken, the ramdisk stays up as a rescue environment. The rescue has a root shell on the
+UART (921600 8N1) and over USB (a COM port), a log on userdata, Wi-Fi on the network Fire OS saved, and SSH
+with an `authorized_keys` on userdata.
 
-It is built from the unit's own folder: `bundle/` (the OS bundle cannoli-os-builder made for it) and
-`m0/` (its backup, for the Wi-Fi driver and firmware). With the inputs of step 2, first build
-`cannoli_hwfixup.ko` in WSL (see Kernel modules below), then the image:
+The installer builds the image itself (`tools/linux/build-cannoli-image.py`) from its backup of the unit,
+`backups/<serial>/m0/` in this checkout (`--backups`, or `TECHO5_BACKUPS`): the stock boot FIT from the
+unit's own `boot_a` volume, its U-Boot from `uboot_b`, and the Wi-Fi driver and firmware from `modules/`
+and `firmware/`. A `--dry-run` on a rooted unit takes that backup. On a stock unit the dry run stops after
+the checks; the real run roots it with firebreak, then takes the backup. Nothing makes a
+`../cannoli-<serial>` folder: the installer (`--unit`) only reads it, for a firebreak `bundle/`, an unpacked
+8349 OTA in `stock-8349-parts/` (only for an older unit's BL2) or a `builds/cannoli_hwfixup.ko` put there.
+
+What it needs built first, besides the inputs of step 2 (it stops without `inputs/busybox.static`), in this
+order:
+
+1. **The patched `wpa_supplicant`**, in Linux or WSL: `tools/linux/build-wpa-supplicant.sh`, to
+   `build/wpa_supplicant/wpa_supplicant`. Without it the image carries Alpine's, which does not join on
+   this unit's Wi-Fi driver, so the rescue environment has no Wi-Fi. It also sets up the cross compiler
+   (`~/wpa-build/toolchain`) that the module scripts below use unless `CROSS_COMPILE` is set.
+2. **The unit's backup**: `python3 tools/install-cannoli.py --serial <serial> --dry-run` on a rooted unit
+   (or the first real run on a stock one, which stops for step 3 once the backup is taken).
+3. **`cannoli_hwfixup.ko`**, in Linux or WSL, built against the unit's own stock kernel (see Kernel modules
+   below for the two source drops):
+
+   ```
+   FILL=<6.5.5.5 kernel tree> \
+     tools/linux/build-cannoli-hwfixup.sh <6.5.7.1 drop>/platform.tar backups/<serial>/m0/u_<N>.bin backups/<serial>/m0/modules/*.ko
+   ```
+
+   - `<6.5.7.1 drop>/platform.tar`: the 6.5.7.1 drop's `platform.tar`. The script unpacks its
+     `kernel/mediatek/5.4` into `WORK` (default `~/cannoli-kernel-6571`).
+   - `FILL`: the 6.5.5.5 drop's kernel tree, the folder that holds the kernel's `Makefile` and
+     `scripts/config` (the script checks for both). It is the drop's `kernel/mediatek/5.4`; where the drop
+     keeps it inside a `platform.tar`, unpack that first and point `FILL` at the `kernel/mediatek/5.4`
+     folder inside what it unpacked (for example `<folder>/platform/kernel/mediatek/5.4` when unpacked
+     into a folder `platform/`).
+   - `u_<N>.bin`: the backup of the unit's `boot_a` volume, its stock boot FIT. The script reads the
+     kernel's configuration and symbol CRCs from it. `<N>` is the volume's number on that unit:
+     `awk -F'\t' '$2 == "boot_a" {print $1}' backups/<serial>/m0/ubi-sha256.txt` prints the file's name
+     without `.bin`. If it prints more than one, take the newest: a volume that changed between backups is
+     kept beside the first copy, with a date in its name.
+   - `modules/*.ko`: the unit's stock modules, which the CRC reader is checked against.
+
+   The module goes to `build/cannoli-hwfixup/cannoli_hwfixup.ko`, where the installer looks first
+   (then `<unit>/builds/`, or `--hwfixup <file>`). A real run without it stops once the backup is taken,
+   before slot B is built: the image would boot with no speaker, microphones, wake word or LED ring
+   ([#132](https://github.com/HuskerMinion/techo5-dot/issues/132)). `--no-hwfixup` installs without it
+   anyway.
+4. **The root filesystem**: the release's `techo5-cannoli-rootfs-<version>.tar.gz`, passed with
+   `--rootfs`, or your own build of it to `build/techo5-cannoli-rootfs.tar.gz` (Root filesystem below),
+   which is the default.
+
+Then run the installer for real. What it runs for the image, by hand:
 
 ```
-FILL=<6.5.5.5 drop>/kernel/mediatek/5.4 \
-  tools/linux/build-cannoli-hwfixup.sh <6.5.7.1 drop>/platform.tar <unit>/stock-8349-parts/boot.img <unit>/m0/modules/*.ko
-python3 tools/linux/build-cannoli-image.py --unit ../cannoli-<serial>
+python3 tools/linux/build-cannoli-image.py --unit backups/<serial> \
+  --boot backups/<serial>/m0/u_<N>.bin --uboot backups/<serial>/m0/u_<M>.bin
 ```
+
+with `u_<M>.bin` the `uboot_b` row of `ubi-sha256.txt`. `--unit` is a folder with `m0/`; without
+`--boot` and `--uboot` it takes `bundle/boot_a.img` and `bundle/uboot_b.img` from it. The module comes
+from `build/cannoli-hwfixup/` unless `--hwfixup` names another, and the script only prints a note when
+there is none.
 
 U-Boot leaves the ring, the amplifier and the microphone converter disabled on a slot-B boot, and the
 module creates their devices from the device tree.
 
 The modules are built for 8349's kernel. Fire OS NS65751/8888's kernel has the same configuration and
-exported-symbol CRCs, so the same modules load on an 8888 unit, and an 8888 unit's own stock `boot.img`
-and `m0/modules/*.ko` can stand in for 8349's in these commands: the checks accept either build's kernel
+exported-symbol CRCs, so the same modules load on an 8888 unit, and an 8888 unit's own `boot_a` backup
+and `m0/modules/*.ko` serve in these commands as 8349's do: the checks accept either build's kernel
 release.
 
 The image is the unit's stock FIT with only the ramdisk replaced. The kernel and device tree are
@@ -209,10 +262,10 @@ Bluetooth is a payload on userdata, `/data/techo5-linux/bt.tar.gz`, that the ini
 after Wi-Fi. Build the stack's modules in WSL, then the payload:
 
 ```
-FILL=<6.5.5.5 drop>/kernel/mediatek/5.4 \
-  tools/linux/build-cannoli-bt-modules.sh [--source-tarball build/techo5-cannoli-bt-modules-source.tar.xz] <6.5.7.1 drop>/platform.tar <unit>/stock-8349-parts/boot.img <unit>/m0/modules/*.ko
+FILL=<6.5.5.5 kernel tree> \
+  tools/linux/build-cannoli-bt-modules.sh [--source-tarball build/techo5-cannoli-bt-modules-source.tar.xz] <6.5.7.1 drop>/platform.tar backups/<serial>/m0/u_<N>.bin backups/<serial>/m0/modules/*.ko
 GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -trimpath -o ../techo5-dot/build/btbridge/btbridge ./cmd/btbridge   # in TECHO5
-python3 tools/linux/build-cannoli-bt-payload.py --unit ../cannoli-<serial>
+python3 tools/linux/build-cannoli-bt-payload.py --unit backups/<serial>
 ```
 
 A root filesystem that is passed on carries these GPL-2.0 modules, so it goes with their source:

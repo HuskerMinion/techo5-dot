@@ -3,7 +3,7 @@
 root from /data/techo5-linux/bt.tar.gz at boot, since BlueZ does not fit in the boot_b ramdisk (U-Boot
 reads 0xCA4000 bytes of it, and the ramdisk has about half a megabyte to spare).
 
-    python3 tools/linux/build-cannoli-bt-payload.py --unit ../cannoli-<serial> [-o OUT]
+    python3 tools/linux/build-cannoli-bt-payload.py --unit backups/<serial> [-o OUT]
 
 What goes in:
   lib/modules/techo5/bt/      the unit's own btmtksdio.ko (MediaTek's vendor driver: WMT inside, it makes

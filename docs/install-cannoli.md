@@ -7,6 +7,15 @@ launch firmware, 6574.1 and 8349. Units on Fire OS NS65751/8888 are accepted too
 [What you need](#what-you-need)).
 Keep its backups, and please open an issue with what worked and what didn't.
 
+> **The release alone is not enough for this one.** Unlike the Dots `tools/install-dot.py` installs, the Echo
+> Dot 5th gen's slot-B image is built on your computer from the unit's own kernel, and the installer needs
+> pieces you build first that no release carries: the build inputs (`tools/fetch-inputs.py` in TECHO5),
+> the patched `wpa_supplicant` and `cannoli_hwfixup.ko` (both built in Linux or WSL, the module from
+> Amazon's kernel source drops). The release gives the root filesystem. [Before the first run](#before-the-first-run) has
+> the order. Without the inputs the installer stops at the start; without `cannoli_hwfixup.ko` a real run
+> stops once it has backed up the unit, because slot B would boot with no speaker, microphones, wake word
+> or LED ring ([#132](https://github.com/HuskerMinion/techo5-dot/issues/132)).
+
 > **Updates (December 2026).** An Echo Dot 5th gen that keeps Fire OS (the usual install) has room for
 > only one copy of TECHO5, so updates from Home Assistant on dot-v1.0.103 and earlier stop with "the store
 > has no room for the new slot" (nothing is changed; the device stays on the version it has). From the
@@ -82,11 +91,40 @@ the slot-B image on your computer from the backup it takes of the unit it runs o
   no overlay (`--overlay` is not passed, so plain rooted stock Fire OS goes into slot A without `hassmic`
   holding the speaker and microphones). Linux works directly; on Windows, run from **Windows' own Python**
   rather than WSL, where `usbipd` does not attach the short BL2 USB window in time.
-- The pieces of the slot-B build, from [building.md](building.md): the inputs (`tools/fetch-inputs.py` in
-  TECHO5), `cannoli_hwfixup.ko`, the patched `wpa_supplicant`, and the root filesystem
-  (`build-dot-rootfs.py --board cannoli`, to `build/techo5-cannoli-rootfs.tar.gz`). The Bluetooth payload
-  for the rescue environment is built too, when its modules and `btbridge` are there. For TECHO5's own
-  builds on Linux, install `pkgconf` too ([building.md](building.md)).
+- TECHO5 checked out next to this one (`../techo5`), for `tools/fetch-inputs.py`, and Linux or WSL for
+  the two builds below. For TECHO5's own builds on Linux, install `pkgconf` too ([building.md](building.md)).
+- The pieces of the slot-B build, which the release does not carry ([Before the first run](#before-the-first-run)):
+  the inputs in `inputs/`, the patched `wpa_supplicant` in `build/wpa_supplicant/`, and `cannoli_hwfixup.ko`
+  in `build/cannoli-hwfixup/`. The Bluetooth payload for the rescue environment is built too, when its
+  modules and `btbridge` are there.
+- The root filesystem: the release's `techo5-cannoli-rootfs-<version>.tar.gz`, passed with `--rootfs`, or
+  your own build at `build/techo5-cannoli-rootfs.tar.gz` (`build-dot-rootfs.py --board cannoli`), which is
+  the default. A real run stops without one unless `--rescue-only` is passed.
+
+### Before the first run
+
+Run these from this checkout. [building.md](building.md#the-echo-dot-5th-gens-slot-b-image) has the
+details of each build.
+
+1. **The inputs** (Alpine's base image, `busybox.static`, the rescue packages):
+   `python3 ../techo5/tools/fetch-inputs.py --device dot --dot . --out inputs`. The installer stops at the
+   start without `inputs/busybox.static` (`--inputs`, or `TECHO5_INPUTS`).
+2. **The patched `wpa_supplicant`**, in Linux or WSL: `tools/linux/build-wpa-supplicant.sh`. Without it the
+   rescue environment carries Alpine's, which does not join on this unit's Wi-Fi driver.
+3. **The unit's backup:** `python3 tools/install-cannoli.py --serial <serial> --dry-run` on a rooted unit
+   backs up every UBI volume but `cache` and `userdata`, and the stock drivers and firmware, to
+   `backups/<serial>/m0/` in this checkout (`--backups`).
+   On a stock unit the dry run stops after the checks: the first real run unlocks it with firebreak, takes
+   the backup, and then stops for step 4 with nothing written to slot B. The installer creates no
+   `../cannoli-<serial>` folder; it only reads one (`--unit`) if you keep a firebreak `bundle/`, an unpacked
+   8349 OTA (`stock-8349-parts/`) or a `builds/cannoli_hwfixup.ko` there.
+4. **`cannoli_hwfixup.ko`**, in Linux or WSL, from that backup and Amazon's 6.5.7.1 and 6.5.5.5 source
+   drops:
+   `FILL=<6.5.5.5 kernel tree> tools/linux/build-cannoli-hwfixup.sh <6.5.7.1 drop>/platform.tar backups/<serial>/m0/u_<N>.bin backups/<serial>/m0/modules/*.ko`,
+   with `u_<N>` the `boot_a` row of `backups/<serial>/m0/ubi-sha256.txt`
+   ([building.md](building.md#the-echo-dot-5th-gens-slot-b-image) says which folder `FILL` is). It writes
+   `build/cannoli-hwfixup/cannoli_hwfixup.ko`, where the installer looks (or pass `--hwfixup <file>`).
+5. **The install**, below.
 
 ## Run it
 
@@ -430,8 +468,8 @@ rebuild such an image without a choice. To add the module, with the unit running
 on (with a key):
 
 1. Build the inputs, the patched `wpa_supplicant` (optional here: without one, the one in the unit's
-   image is kept) and `cannoli_hwfixup.ko` from the installer's backup in `backups/<serial>/m0/`
-   ([building.md](building.md)).
+   image is kept) and `cannoli_hwfixup.ko` from the installer's backup in `backups/<serial>/m0/`, as in
+   [Before the first run](#before-the-first-run) (steps 1, 2 and 4).
 2. A dry run, which writes nothing:
    `python3 tools/update-boot.py --serial <serial> --address <address> --hwfixup build/cannoli-hwfixup/cannoli_hwfixup.ko --dry-run`.
    It lists the ramdisk changes, the module among them, under a short digest.

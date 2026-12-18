@@ -539,7 +539,7 @@ is never written, so `--select-a` or `--restore` takes the unit back to stock.
 
 The installer takes the unit over USB from stock: it backs up everything read-only first, writes slot B,
 reads it back, then installs TECHO5 into both root filesystem slots over Wi-Fi. It needs the release's
-three Echo Pop files (`boot-churro-techo5.fit`, `boot-churro-flash.fit` and `techo5-churro-rootfs`) and
+three Echo Pop files (`boot-churro-techo5.fit`, `boot-churro-flash.fit` and `techo5-churro-rootfs-<version>.tar.gz`) and
 [firebreak](https://github.com/Gamer92000/firebreak),
 [laser-os-builder](https://github.com/Gamer92000/laser-os-builder) and
 [echo64](https://github.com/b0bs0n/echo64) beside this repository. Rehearse first with `--dry-run`, which
@@ -548,7 +548,7 @@ touches no hardware:
 ```
 python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \
     --echo64 ../echo64 --boot-fit boot-churro-techo5.fit --ro-fit boot-churro-flash.fit \
-    --rootfs techo5-churro-rootfs-<version>.tar.gz --dry-run
+    --rootfs techo5-churro-rootfs-v1.0.110.tar.gz --dry-run
 ```
 
 Then run it again with `--wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub` in place of `--dry-run`, and

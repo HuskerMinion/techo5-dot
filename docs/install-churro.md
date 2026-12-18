@@ -74,7 +74,7 @@ Fire OS 6562 through 8888 (NS6575/8349, NS65751/8888) are supported.
   - `--boot-fit`: `boot-churro-techo5.fit` (permanent slot-B Linux 6.18 kernel + `init-churro` ramdisk),
   - `--ro-fit`: `boot-churro-flash.fit` (read-only Linux 6.18 verification kernel carrying `t5-ubiattach`
     and `bench-net`, with all 8 MTD partitions read-only),
-  - `--rootfs`: `techo5-churro-rootfs-<version>.tar.gz` (built with `build-dot-rootfs.py --board churro`).
+  - `--rootfs`: `techo5-churro-rootfs-<version>.tar.gz` (built with `build-dot-rootfs.py --board churro`); the commands below use v1.0.110, so put in the version you downloaded.
 - **A WPA2-PSK 2.4 GHz / 5 GHz Wi-Fi network** (`--wifi`), and **keep the unit off Wi-Fi under Fire OS**
   before installing.
 
@@ -91,7 +91,7 @@ python3 tools/install-churro.py \
     --echo64 ../echo64 \
     --boot-fit boot-churro-techo5.fit \
     --ro-fit boot-churro-flash.fit \
-    --rootfs techo5-churro-rootfs.tar.gz \
+    --rootfs techo5-churro-rootfs-v1.0.110.tar.gz \
     --dry-run
 ```
 
@@ -104,7 +104,7 @@ python3 tools/install-churro.py \
     --echo64 ../echo64 \
     --boot-fit boot-churro-techo5.fit \
     --ro-fit boot-churro-flash.fit \
-    --rootfs techo5-churro-rootfs.tar.gz \
+    --rootfs techo5-churro-rootfs-v1.0.110.tar.gz \
     --wifi "My network" \
     --ssh-key ~/.ssh/id_ed25519.pub
 ```

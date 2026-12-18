@@ -3,11 +3,11 @@
 
     python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \\
         --echo64 ../echo64 --boot-fit boot-churro-techo5.fit --ro-fit boot-churro-flash.fit \\
-        --rootfs techo5-churro-rootfs.tar.gz --dry-run
+        --rootfs techo5-churro-rootfs-v1.0.110.tar.gz --dry-run
 
     python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \\
         --echo64 ../echo64 --boot-fit boot-churro-techo5.fit --ro-fit boot-churro-flash.fit \\
-        --rootfs techo5-churro-rootfs.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
+        --rootfs techo5-churro-rootfs-v1.0.110.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
 
 The Echo Pop runs mainline Linux 6.18 on MT8519 (arm64) without rooting Fire OS first and without
 adopting any vendor kernel modules or firmware from the unit. At power-on, MediaTek's BL2 opens its

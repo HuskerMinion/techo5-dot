@@ -453,7 +453,11 @@ class Image(unittest.TestCase):
         self.assertIn('-delta "arm-brownie=$($deltaBrownie[0]),$($deltaBrownie[1])"', manifest)
         self.assertIn('-expires $ManifestExpires', manifest)
         self.assertIn('-sign-key $SignKey', manifest)
-        self.assertIn('./cmd/mkpack -verify', rsrc[rsrc.index('& gh @ghArgs'):])
+        after = rsrc[rsrc.index('& gh @ghArgs'):]
+        self.assertIn('./cmd/mkpack -verify', after)
+        # Checked from a directory of its own, so no older download is checked in place of the published files.
+        self.assertIn('published-delta-$([DateTime]::UtcNow', after)
+        self.assertNotIn('--clobber -p "techo5-*-files-', after)
 
     def test_churro_boot_panics_on_oops(self):
         import subprocess

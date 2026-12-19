@@ -215,7 +215,7 @@ class FakeUnit:
                 'prev_bytes=%d' % len(self.files.get(ubb.PREV, b'')),
                 'running_bytes=%d' % self.running_bytes,
                 'spare_bytes=%d' % self.spare_bytes,
-                'shared_files=%d' % self.shared_files,
+                'shared_files=%s' % self.shared_files,
             ])
         if 'echo "dropped $t"' in cmd:
             tm = re.search(r'; t=([ab]);', cmd)

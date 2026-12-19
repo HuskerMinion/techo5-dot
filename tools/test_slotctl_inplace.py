@@ -188,6 +188,36 @@ class InPlace(unittest.TestCase):
         self.assertIsNone(self.get('inplace.pending'))
         self.assertEqual(open(os.path.join(a, 'etc', 'techo5-release')).read(), 'old')
 
+    def test_a_failed_scan_is_not_nothing_shared(self):
+        # One shared inode, then the scan made to fail: a stat or a find that fails is refused, never
+        # read as "no shared files".
+        b = os.path.join(self.store, 'slots', 'b', 'sbin')
+        os.makedirs(b)
+        os.link(os.path.join(self.store, 'slots', 'a', 'sbin', 'init'), os.path.join(b, 'init'))
+        bindir = os.path.join(self.d.name, 'failing')
+        os.makedirs(bindir)
+        real = {t: shutil.which(t) for t in ('stat', 'find')}
+        for tool, when in (('stat', '*%i*'), ('find', '*-xdev*')):
+            for f in os.listdir(bindir):
+                os.remove(os.path.join(bindir, f))
+            with open(os.path.join(bindir, tool), 'w') as f:
+                # Fails only for the shared-file scan; the store's other checks still run.
+                f.write('#!/bin/sh\ncase "$*" in %s) exit 1;; esac\nexec %s "$@"\n' % (when, real[tool]))
+            os.chmod(os.path.join(bindir, tool), 0o755)
+            self.extra_env = dict(PATH=bindir + ':' + os.environ['PATH'])
+            r = self.run_ctl('inplace', self.tar)
+            self.assertNotEqual(r.returncode, 0, tool)
+            self.assertIn('could not tell whether slot b shares files', r.stderr, tool)
+            self.assertIsNone(self.get('inplace.pending'), tool)
+        # A stat that prints something other than inode numbers.
+        with open(os.path.join(bindir, 'stat'), 'w') as f:
+            f.write('#!/bin/sh\ncase "$*" in *%%i*) echo garbage; exit 0;; esac\nexec %s "$@"\n' % real['stat'])
+        os.chmod(os.path.join(bindir, 'stat'), 0o755)
+        os.remove(os.path.join(bindir, 'find'))
+        r = self.run_ctl('inplace', self.tar)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('could not tell', r.stderr)
+
     def test_staging_is_a_rename(self):
         before = os.stat(self.tar).st_ino
         self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)

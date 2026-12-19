@@ -212,14 +212,21 @@ slot_bytes() {
 # shared_files <slot dir> <other dir>: how many files the two slots share by inode. A slot built by a delta
 # update (TECHO5 echod, internal/update/delta) hard links its unchanged files under /usr, /lib, /bin and /sbin
 # to the slot it was built beside; emptying one of the two frees none of them, which slot_bytes cannot see.
-# Prints "?" when it cannot tell (no stat).
+# Prints "?" when it cannot tell: no stat, a find or stat that failed, or output that is not inode numbers.
+# A scan that failed is never read as "nothing shared".
 shared_files() {
 	{ [ -d "$1" ] && [ -d "$2" ]; } || { echo 0; return 0; }
 	if command -v stat >/dev/null 2>&1; then _st=stat
 	elif [ -x "$BBX" ]; then _st="$BBX stat"
 	else echo '?'; return 0; fi
-	{ bx find "$1" -xdev -type f -exec $_st -c 'r %i' {} +; bx find "$2" -xdev -type f -exec $_st -c 's %i' {} +; } 2>/dev/null |
-		bx awk '$1 == "r" { r[$2] = 1; next } ($2 in r) && !s[$2]++ { n++ } END { printf "%d\n", n + 0 }'
+	_r=$(bx find "$1" -xdev -type f -exec $_st -c 'r %i' {} + 2>/dev/null) || { echo '?'; return 0; }
+	_s=$(bx find "$2" -xdev -type f -exec $_st -c 's %i' {} + 2>/dev/null) || { echo '?'; return 0; }
+	printf '%s\n%s\n' "$_r" "$_s" | bx awk '
+		NF == 0 { next }
+		!/^[rs] [0-9]+$/ { bad = 1; next }
+		$1 == "r" { r[$2] = 1; next }
+		($2 in r) && !s[$2]++ { n++ }
+		END { if (bad) print "?"; else printf "%d\n", n + 0 }'
 }
 
 # store_free_bytes: available bytes on $STORE's filesystem from df -Pk.

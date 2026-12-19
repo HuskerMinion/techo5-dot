@@ -76,10 +76,15 @@ STAGE_PROBE = (
     'awk \'{s+=$1} END {printf "%%.0f\\n", s}\'); else echo spare_bytes=0; fi; '
     # Files the spare slot shares with the running one by inode (a slot built by a delta update): emptying
     # the running slot frees none of them, so an in-place update needs the spare slot empty.
+    # A find or stat that fails, or output that is not inode numbers, prints "?", never 0: a scan that
+    # failed is not "nothing shared" (_probe_stage_unit refuses on it).
     'if [ -n "$b" ] && [ -n "$t" ] && [ -d "$S/slots/$b" ] && [ -d "$S/slots/$t" ]; then '
-    'echo shared_files=$({ find $S/slots/$b -xdev -type f -exec stat -c \'r %%i\' {} +; '
-    'find $S/slots/$t -xdev -type f -exec stat -c \'s %%i\' {} +; } 2>/dev/null | '
-    'awk \'$1 == "r" { r[$2] = 1; next } ($2 in r) && !s[$2]++ { n++ } END { printf "%%d\\n", n + 0 }\'); '
+    'if _r=$(find $S/slots/$b -xdev -type f -exec stat -c \'r %%i\' {} + 2>/dev/null) && '
+    '_s=$(find $S/slots/$t -xdev -type f -exec stat -c \'s %%i\' {} + 2>/dev/null); then '
+    'echo shared_files=$(printf \'%%s\\n%%s\\n\' "$_r" "$_s" | awk \'NF == 0 { next } '
+    '!/^[rs] [0-9]+$/ { bad = 1; next } $1 == "r" { r[$2] = 1; next } ($2 in r) && !s[$2]++ { n++ } '
+    'END { if (bad) print "?"; else printf "%%d\\n", n + 0 }\'); '
+    'else echo "shared_files=?"; fi; '
     'else echo shared_files=0; fi'
 ) % {'store': STORE, 'mark': INPLACE_MARK, 'prev': PREV}
 

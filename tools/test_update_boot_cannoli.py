@@ -167,7 +167,7 @@ class FakeUnit:
                 'prev_bytes=%d' % len(self.files.get(ubc.PREV, b'')),
                 'running_bytes=%d' % self.running_bytes,
                 'spare_bytes=%d' % self.spare_bytes,
-                'shared_files=%d' % self.shared_files,
+                'shared_files=%s' % self.shared_files,
             ])
         if 'echo "dropped $t"' in cmd:
             tm = re.search(r'; t=([ab]);', cmd)
@@ -1400,6 +1400,19 @@ class Update(unittest.TestCase):
         self.assertNotIn('spare slot was kept', out)
         self.assertIn(ubc.INPLACE_MARK, self.unit.files)
 
+    def test_stage_refuses_when_the_shared_scan_failed(self):
+        self.args.stage = self._stage_tar()
+        self.args.drop_spare_slot = True
+        self.unit.booted_rootfs_slot = 'b'
+        self.unit.active_rootfs_slot = 'b'
+        self.unit.spare_bytes = 107 << 20
+        self.unit.shared_files = '?'
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('could not tell whether the spare slot shares files', str(e.exception))
+        self.assertEqual(self.unit.dropped_slots, [])
+        self.assertEqual(self.unit.writes, [])
+
     def test_stage_never_drops_a_sharing_spare_slot_that_is_active(self):
         self.args.stage = self._stage_tar()
         self.args.drop_spare_slot = True
@@ -1750,6 +1763,49 @@ class DropSpareSlotGuard(unittest.TestCase):
         cmd = ubc.ubi._remove_spare_slot_cmd('b')
         self.assertIn('-xdev', cmd)
         self.assertNotIn('rm -rf', cmd)
+
+
+class SharedFilesProbe(unittest.TestCase):
+    """The probe's count of files the spare slot shares with the running one, run in a real shell."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.store = os.path.join(self.d, 'store')
+        for s in ('a', 'b'):
+            os.makedirs(os.path.join(self.store, 'slots', s, 'sbin'))
+        open(os.path.join(self.store, 'slots', 'a', 'sbin', 'init'), 'w').write('x')
+        os.link(os.path.join(self.store, 'slots', 'a', 'sbin', 'init'), os.path.join(self.store, 'slots', 'b', 'sbin', 'init'))
+        self.slot = os.path.join(self.d, 'slot')
+        open(self.slot, 'w').write('a\n')
+        self.bin = os.path.join(self.d, 'bin')
+        os.makedirs(self.bin)
+
+    def probe(self):
+        cmd = ubc.ubi.STAGE_PROBE.replace('/run/techo5/slot', self.slot).replace(ubc.ubi.STORE, self.store)
+        env = dict(os.environ, PATH=self.bin + ':' + os.environ['PATH'])
+        out = subprocess.run(['sh', '-c', cmd], env=env, capture_output=True, text=True).stdout
+        return dict(l.split('=', 1) for l in out.splitlines() if '=' in l)['shared_files']
+
+    def fake(self, tool, case, action):
+        real = shutil.which(tool)
+        path = os.path.join(self.bin, tool)
+        with open(path, 'w') as f:
+            f.write('#!/bin/sh\ncase "$*" in %s) %s;; esac\nexec %s "$@"\n' % (case, action, real))
+        os.chmod(path, 0o755)
+
+    def test_one_shared_file_is_counted(self):
+        self.assertEqual(self.probe(), '1')
+
+    def test_a_failed_scan_is_not_nothing_shared(self):
+        self.fake('stat', '*%i*', 'exit 1')
+        self.assertEqual(self.probe(), '?')
+        os.remove(os.path.join(self.bin, 'stat'))
+        self.fake('find', '*-xdev*', 'exit 1')
+        self.assertEqual(self.probe(), '?')
+        os.remove(os.path.join(self.bin, 'find'))
+        self.fake('stat', '*%i*', 'echo garbage; exit 0')
+        self.assertEqual(self.probe(), '?')
 
 
 if __name__ == '__main__':

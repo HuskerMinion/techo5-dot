@@ -607,9 +607,11 @@ if (-not $devVersion -or (Test-VersionNewer $Version $devVersion)) {
 }
 # What a unit will build from: the published index and pack, downloaded again and rebuilt against the
 # tarball built here (mkpack -verify), so a file changed on the way up is found now and not on a unit.
-$check = Join-Path $out 'published-delta'
-New-Item -ItemType Directory -Force $check | Out-Null
-& gh release download $tag --repo $repo --dir $check --clobber -p "techo5-*-files-$Version.*"
+# A directory of its own each time: a download that stops part way must not leave older files to check.
+$check = Join-Path $out "published-delta-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
+if (Test-Path $check) { Remove-Item -Recurse -Force $check }
+New-Item -ItemType Directory $check | Out-Null
+& gh release download $tag --repo $repo --dir $check -p "techo5-*-files-$Version.*"
 if ($LASTEXITCODE -ne 0) { throw "published, but the delta packs could not be downloaded again to check them" }
 Push-Location (Join-Path $Techo5 'echod')
 foreach ($d in @(@('arm-cannoli', 'cannoli', $rootfsCannoli), @('arm-brownie', 'brownie', $rootfsBrownie))) {

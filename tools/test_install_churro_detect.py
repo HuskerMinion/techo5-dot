@@ -2751,7 +2751,7 @@ class VersionMarkerAndCommands(unittest.TestCase):
             ic.main(h._base_args() + ['--dry-run'])
         text = out.getvalue()
         shared = [l for l in text.splitlines() if l.startswith('== unit state') or 'chosen:' in l
-                  or l.startswith('error:') or l.startswith('== dry run')]
+                  or l.startswith('result:') or l.startswith('== dry run')]
         self.assertTrue(shared)
         for l in shared:
             self.assertNotIn(h.d, l)
@@ -2761,6 +2761,105 @@ class VersionMarkerAndCommands(unittest.TestCase):
 def struct_total(img):
     import struct as _s
     return _s.unpack('>I', img[4:8])[0]
+
+
+
+class ShareableResultLine(unittest.TestCase):
+    """Every run ends with one fixed-text 'result:' line; with the '== unit state' block and the 'chosen:'
+    line it is all a person is asked to post, and none of them carries a path, serial or token, also when
+    the run fails (checked on the real stdout and stderr through run_main)."""
+
+    setUp = MainPaths.setUp
+    _stand_ins = MainPaths._stand_ins
+    _main = MainPaths._main
+    _install_args = MainPaths._install_args
+
+    def _run_main(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                ic.run_main(lambda: ic.main(argv))
+                code = 0
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def _shared(self, text):
+        return [l for l in text.splitlines()
+                if l.startswith('== unit state') or l.lstrip().startswith('chosen:') or l.startswith('result:')
+                or (l.startswith('   getvar ') and True)]
+
+    def _assert_clean(self, text):
+        shared = self._shared(text)
+        results = [l for l in shared if l.startswith('result:')]
+        self.assertEqual(len(results), 1, text)
+        for l in shared:
+            self.assertNotIn(self.h.d, l)
+            self.assertNotIn(SERIAL, l)
+            self.assertNotIn(tempfile.gettempdir() + '/', l)
+            self.assertNotIn(os.path.expanduser('~'), l) if os.path.expanduser('~') != '/' else None
+        return results[0]
+
+    def test_missing_checkout_gives_the_other_line(self):
+        h = self.h
+        missing = os.path.join(h.d, 'no-such-firebreak')
+        env = {k: v for k, v in os.environ.items() if k not in ('TECHO5_CHURRO_NO_REEXEC', 'TECHO5_CHURRO_REEXEC')}
+        with mock.patch.dict(os.environ, env, clear=True):
+            code, out, err = self._run_main(['--firebreak', missing, '--laser-os-builder', missing, '--echo64', missing,
+                                             '--dry-run'])
+        self.assertEqual(code, 1)
+        self.assertIn(missing, err)                        # the error line has the path: not for posting
+        self.assertEqual(self._assert_clean(out + err), 'result: ' + ic.RESULTS['other'])
+
+    def test_symlinked_work_folder_gives_the_other_line(self):
+        h = self.h
+        real = os.path.join(h.d, 'real-work')
+        os.makedirs(real)
+        link = os.path.join(h.d, 'linked-work')
+        os.symlink(real, link)
+        with self._main(ic.detection('none')):
+            code, out, err = self._run_main(h._base_args() + ['--dry-run', '--work', link])
+        self.assertEqual(code, 1)
+        self.assertIn('chosen:', out)
+        self.assertEqual(self._assert_clean(out + err), 'result: ' + ic.RESULTS['other'])
+
+    def test_known_stops_and_finishes_have_their_fixed_lines(self):
+        h = self.h
+        # #141: TECHO5's loader answers its marker without its boot settings.
+        def load(self_, access_bytes, expected_version, detect=False):
+            ans = answers_of('issue141-locked', **{'version-bootloader': 'version-bootloader: %s\nFinished.'
+                                                   % expected_version})
+            run_fb, _ = fake_fastboot([(SERIAL, ans)])
+            with mock.patch.object(REAL_RAMLOADER, '_run_fb', run_fb), \
+                    mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[SERIAL]), \
+                    mock.patch.object(REAL_RAMLOADER, 'window', lambda self__, b: None):
+                return real_load(self_, access_bytes, expected_version, detect)
+        real_load = REAL_RAMLOADER.load
+        with self.h._patched_env():
+            with mock.patch.object(ic, 'RamLoader', REAL_RAMLOADER), mock.patch.object(REAL_RAMLOADER, 'load', load):
+                code, out, err = self._run_main(h._base_args() + ['--ro-fit', h.ro_fit, '--wifi', 'N',
+                                                                  '--wifi-passphrase-file', h.pw_file,
+                                                                  '--ssh-key', h.ssh_pub, '--backup-only'])
+        self.assertEqual(code, 1)
+        self.assertEqual(self._assert_clean(out + err), 'result: ' + ic.RESULTS['newer-chain'])
+        # Path (d), the untested-route stop, and a dry run that finishes.
+        det_d = ic.detection('locked', serial=SERIAL, facts=facts_of('issue141-locked'))
+        with self._main(det_d):
+            _, out, err = self._run_main(h._base_args() + ['--dry-run'])
+        self.assertEqual(self._assert_clean(out + err), 'result: ' + ic.RESULTS['locked'])
+        det_a = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-factory'))
+        with self._main(det_a):
+            _, out, err = self._run_main([x for x in self._install_args() if x != '--untested-route'])
+        self.assertEqual(self._assert_clean(out + err), 'result: ' + ic.RESULTS['untested-a'])
+        with self._main(ic.detection('none')):
+            code, out, err = self._run_main(h._base_args() + ['--dry-run'])
+        self.assertEqual(code, 0)
+        self.assertEqual(self._assert_clean(out + err), 'result: ' + ic.RESULTS['dry-run-c'])
+
+    def test_every_result_line_is_fixed_text(self):
+        for key, text in ic.RESULTS.items():
+            self.assertNotIn('%', text, key)
+            self.assertNotIn('/', text.replace('(a)', '').replace('(b)', ''), key)
 
 
 

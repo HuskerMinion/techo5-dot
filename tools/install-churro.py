@@ -1234,6 +1234,7 @@ class RamLoader:
             if self.last_facts.get('version-bootloader') == expected_version:
                 # TECHO5's own RAM loader is running (it answers with its marker), but its environment s1 did
                 # not set the boot variables: the newer boot chain. fastboot boot is never tried there.
+                set_outcome('newer-chain')
                 fail("TECHO5's RAM loader is running on this Pop's U-Boot (it answers %s), but its boot settings "
                      "did not take, as on the newer boot chain. Booting TECHO5 from it is not supported yet: on "
                      "this U-Boot, starting a kernel from the loader resets the Pop inside U-Boot, so the "
@@ -1354,7 +1355,34 @@ CHECK_POP_HOWTO = ('`%s` (add --adb-root if root on the Pop comes from su, and -
                    'backups are not in the default folder)' % CHECK_POP_CMD)
 DRY_RUN_CMD = ('python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder '
                '--echo64 ../echo64 --dry-run')
-SHARE_HINT = ("when posting a dry run, post only its '== unit state' block and its 'chosen:' and 'error:' lines")
+SHARE_HINT = ("when posting, post only the '== unit state' block, the 'chosen:' line and the 'result:' line")
+
+# The one line of a run's outcome meant to be posted: fixed text from this table, never a path, serial or
+# token. Any outcome not here prints the 'other' line.
+RESULTS = {
+    'locked': "stop: Amazon's locked fastboot on a U-Boot other than the factory 2023 one (path d); nothing written",
+    'locked-factory': "stop: TECHO5's RAM loader did not take over on the factory U-Boot; nothing written",
+    'techo5-uboot': "stop: the Pop is in TECHO5's own slot-B U-Boot; nothing written",
+    'ambiguous': 'stop: the fastboot lock answers disagree; nothing written',
+    'not-churro': 'stop: the device is not an Echo Pop; nothing written',
+    'newer-chain': ("stop: TECHO5's RAM loader runs on this U-Boot but booting TECHO5 from it is not supported yet "
+                    '(newer boot chain); nothing written'),
+    'untested-a': "stop: path (a) (the Pop's own fastboot) is not yet tested on a real unit; nothing written",
+    'untested-b': 'stop: path (b) (rooted Fire OS) is not yet tested on a real unit; nothing written',
+    'dry-run-a': "dry run finished; path (a) (the Pop's own fastboot) would be taken, behind --untested-route",
+    'dry-run-b': 'dry run finished; path (b) (rooted Fire OS) would be taken, behind --untested-route',
+    'dry-run-c': 'dry run finished; path (c) (the USB route) would be taken',
+    'backup-done': 'backup finished; nothing was written to flash',
+    'finished': 'finished',
+    'other': 'other error (not shareable; ask on the issue)',
+}
+_OUTCOME = [None]
+
+
+def set_outcome(key):
+    if key not in RESULTS:
+        key = 'other'
+    _OUTCOME[0] = key
 
 
 def parse_getvar(text, name):
@@ -1460,6 +1488,7 @@ def refuse_state(det):
     """Stop, with nothing written, for path (d) and the states no path takes."""
     facts = det['facts']
     st = det['state']
+    set_outcome(st)
     if st == 'locked':
         fail("this Pop's fastboot is Amazon's own and locked (version-bootloader %r, secure %r, unlock_status "
              "%r), and it is not the factory 2023 boot chain the USB route works on. Nothing was written; the "
@@ -1658,6 +1687,7 @@ def untested_route_gate(a, path):
              '--untested-route' % what)
         return
     if not a.untested_route:
+        set_outcome('untested-' + path)
         fail('this Pop was detected for %s, which has not been tested on a real unit yet, so the installer does '
              'not write through it. Nothing was written. Instead: if this is a factory 2023 Pop, unplug it, run the '
              'same command with nothing on fastboot or adb and plug it in when asked (the USB route, path c); '
@@ -3740,6 +3770,26 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
+    """run(), then the one shareable 'result:' line for the outcome, also when it fails (--check-pop has its
+    own shareable output and no result line)."""
+    _OUTCOME[0] = None
+    argv_list = list(argv) if argv is not None else sys.argv[1:]
+    if '--check-pop' in argv_list:
+        return run(argv)
+    try:
+        run(argv)
+    except techo5lib.Fail:
+        print('result: ' + RESULTS[_OUTCOME[0] or 'other'], flush=True)
+        raise
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception:
+        print('result: ' + RESULTS['other'], flush=True)
+        raise
+    print('result: ' + RESULTS[_OUTCOME[0] or 'finished'], flush=True)
+
+
+def run(argv=None):
     a = parse_args(argv)
     a.work = os.path.abspath(a.work)
     a.backups = os.path.abspath(a.backups)
@@ -3909,6 +3959,7 @@ def main(argv=None):
 
     if a.dry_run:
         step('dry run complete; no unit touched (%s)' % PATH_TEXT[path])
+        set_outcome('dry-run-' + path)
         return
 
     if path == 'b':
@@ -3959,6 +4010,7 @@ def main(argv=None):
 
     if a.backup_only:
         step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
+        set_outcome('backup-done')
         return
     if path != 'c':
         # Every mode, before anything that writes or wipes: only the factory boot chain.
@@ -4097,14 +4149,17 @@ def main(argv=None):
 
     if a.select_a:
         step('slot A verified: power-cycle the Pop and it boots stock Fire OS')
+        set_outcome('finished')
         return
     if a.restore:
         if not a.wipe_userdata:
             note('note: userdata and system_b were not erased; use --restore --wipe-userdata before a unit leaves your possession')
         step('restore verified: power-cycle the Pop and it boots stock Fire OS with slot B restored')
+        set_outcome('finished')
         return
     if a.update_kernel:
         step('boot_b kernel update verified: power-cycle the Pop to boot the updated TECHO5 kernel')
+        set_outcome('finished')
         return
 
     step('5. flash rescue, A/B UBIFS volumes, and dual-slot root filesystem install')
@@ -4127,6 +4182,7 @@ def finish_install(a, serial, priv_dir, host_priv, host_pub, fallback_ip, ubiwip
     )
     wait_healthy_production(serial, final_ip, expected_release, keep_key)
     step('done: healthy at %s (both slots a and b verified)' % final_ip)
+    set_outcome('finished')
     print(mask_home('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'
           '   with the encryption key in %s. It is "%s" there.' % (final_ip, keep_key, name)))
 
@@ -4155,6 +4211,7 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
                                                         current_misc_out=current_misc)
         if a.backup_only:
             step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
+            set_outcome('backup-done')
             return
         refuse_unsupported_chain(bdir)
 

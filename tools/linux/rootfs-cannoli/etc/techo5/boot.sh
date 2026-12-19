@@ -359,6 +359,7 @@ if [ -n "$TRIAL" ]; then
 			exit 0
 		fi
 		say "slot $SLOT on trial not ready after ${READY_DEADLINE}s; restarting to leave it"
+		[ -L /data/techo5-linux/restart-reason ] && $BB rm -f /data/techo5-linux/restart-reason
 		echo recovery > /data/techo5-linux/restart-reason
 		$BB sync
 		$BB sleep 2

@@ -575,6 +575,7 @@ class Simulated(unittest.TestCase):
                 mock.patch.object(ic, 'prerequisites_8349', lambda unit: {k: True for k in ic.PREREQUISITES}), \
                 mock.patch.object(ic, 'check_bl2_image', lambda path: None), \
                 mock.patch.object(ic, 'run_tool', run_tool), \
+                mock.patch.object(ic, 'repo_root', lambda: os.path.join(self.d, 'repo')), \
                 mock.patch.object(sys, 'argv', argv):
             try:
                 ic.main()

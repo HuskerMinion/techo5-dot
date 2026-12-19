@@ -819,11 +819,18 @@ class FireOsShellOnFixtures(unittest.TestCase):
         pathlib.Path(self.dev, 'ubi0_3').write_bytes(ic.build_misc_image('a')[:1200])
         pathlib.Path(self.dev, 'ubi0_4').write_bytes(b'UA' + b'\xff' * 14)
         pathlib.Path(self.dev, 'ubi0_5').write_bytes(b'T1' + b'\xff' * 14)
+        # A /proc of the fixture's own: a fixed boot ID, and a <pid>/comm entry for every fake writer while
+        # it runs, so the 'nothing is writing' proof never sees the host's processes.
+        self.proc = os.path.join(self.d, 'proc')
+        os.makedirs(os.path.join(self.proc, 'sys', 'kernel', 'random'))
+        self.boot_id = '11111111-2222-3333-4444-555555555555'
+        pathlib.Path(self.proc, 'sys', 'kernel', 'random', 'boot_id').write_text(self.boot_id + '\n')
         self.upd_rc = os.path.join(self.d, 'upd_rc')
         pathlib.Path(self.upd_rc).write_text('0')
         upd = os.path.join(self.bin, 'ubiupdatevol')
         pathlib.Path(upd).write_text(
-            '#!/bin/sh\nset -e\n[ "$(cat %s)" = 0 ] || exit 3\n'
+            '#!/bin/sh\nset -e\nmkdir -p "$T5_PROC/$$" && echo ubiupdatevol > "$T5_PROC/$$/comm"\n'
+            'trap \'rm -rf "$T5_PROC/$$"\' EXIT\n[ "$(cat %s)" = 0 ] || exit 3\n'
             'dst="$T5_DEV/${1##*/}"\nn=$(cat "$T5_SYS/class/ubi/ubi0/${1##*/}/reserved_ebs")\n'
             'cat "$2" > "$dst"\nsz=$(wc -c < "$2")\n'
             'head -c $(( n * 4 - sz )) /dev/zero | tr "\\000" "\\377" >> "$dst"\n' % self.upd_rc)
@@ -840,7 +847,8 @@ class FireOsShellOnFixtures(unittest.TestCase):
 
             def _sh(self, script, what, who):
                 test.calls.append((who, script))
-                env = dict(os.environ, T5_SYS=test.sys, T5_DEV=test.dev, PATH=test.bin + ':' + os.environ['PATH'])
+                env = dict(os.environ, T5_SYS=test.sys, T5_DEV=test.dev, T5_PROC=test.proc,
+                           PATH=test.bin + ':' + os.environ['PATH'])
                 script_run = script.replace('getprop ro.serialno', 'echo ' + SERIAL)
                 r = subprocess.run(['sh', '-e', '-c', script_run], env=env, capture_output=True, text=True)
                 if r.returncode != 0:
@@ -863,8 +871,20 @@ class FireOsShellOnFixtures(unittest.TestCase):
                     techo5lib.fail('adb push to %s failed: Permission denied' % remote)
                 shutil.copyfile(local, remote)
         self.LocalRoot = LocalRoot
+        self.addCleanup(self._kill_writers)
         self.side = self._side('adbd')
         self.side.claim()
+
+    def _kill_writers(self):
+        """Stop every fake writer this test started (their pids are under the fixture /proc)."""
+        for entry in os.listdir(self.proc) if os.path.isdir(self.proc) else ():
+            if not entry.isdigit():
+                continue
+            with contextlib.suppress(OSError):
+                # Only a process that really is one of this fixture's fake writers.
+                cmd = pathlib.Path('/proc', entry, 'cmdline').read_bytes()
+                if self.bin.encode() in cmd:
+                    os.kill(int(entry), 9)
 
     def _side(self, mode, stage='stage'):
         s = ic.FireOsSide(self.LocalRoot(mode), SERIAL)
@@ -1350,6 +1370,7 @@ class RoundTwoStillWriting(unittest.TestCase):
     VOLS = FireOsShellOnFixtures.VOLS
     setUp = FireOsShellOnFixtures.setUp
     _side = FireOsShellOnFixtures._side
+    _kill_writers = FireOsShellOnFixtures._kill_writers
 
     def test_p3_d_a_timed_out_write_never_suggests_a_rerun(self):
         upd = os.path.join(self.bin, 'ubiupdatevol')
@@ -1452,6 +1473,7 @@ class RoundThreeWrites(unittest.TestCase):
     VOLS = FireOsShellOnFixtures.VOLS
     setUp = FireOsShellOnFixtures.setUp
     _side = FireOsShellOnFixtures._side
+    _kill_writers = FireOsShellOnFixtures._kill_writers
 
     def _slow_writer(self, seconds):
         log = os.path.join(self.d, 'starts')
@@ -1468,7 +1490,8 @@ class RoundThreeWrites(unittest.TestCase):
             self.addCleanup(stop_writers)
             self._stop_writers_added = True
         pathlib.Path(upd).write_text(
-            '#!/bin/sh\necho $$ >> ' + pids + '\necho start >> %s\nsleep %s\n'
+            '#!/bin/sh\necho $$ >> ' + pids + '\nmkdir -p "$T5_PROC/$$" && echo ubiupdatevol > "$T5_PROC/$$/comm"\n'
+            'trap \'rm -rf "$T5_PROC/$$"\' EXIT\necho start >> %s\nsleep %s\n'
             'dst="$T5_DEV/${1##*/}"\nn=$(cat "$T5_SYS/class/ubi/ubi0/${1##*/}/reserved_ebs")\n'
             'cat "$2" > "$dst"\nsz=$(wc -c < "$2")\n'
             'head -c $(( n * 4 - sz )) /dev/zero | tr "\\000" "\\377" >> "$dst"\n' % (log, seconds))
@@ -1554,6 +1577,7 @@ class RoundFourClaim(unittest.TestCase):
     VOLS = FireOsShellOnFixtures.VOLS
     setUp = FireOsShellOnFixtures.setUp
     _side = FireOsShellOnFixtures._side
+    _kill_writers = FireOsShellOnFixtures._kill_writers
     _slow_writer = RoundThreeWrites._slow_writer
 
     def _short(self):
@@ -1652,14 +1676,15 @@ class RoundFourClaim(unittest.TestCase):
     def test_pending_from_this_boot_with_a_live_writer_is_refused(self):
         side = self.side
         os.makedirs(side.stage)
-        bid = pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-        pathlib.Path(side.stage, 'PENDING').write_text('boot_b %s\n' % bid)
-        pathlib.Path(side.stage, 'PENDING.pid').write_text('%d\n' % os.getpid())
+        pathlib.Path(side.stage, 'PENDING').write_text('boot_b %s othertoken\n' % self.boot_id)
+        pathlib.Path(side.stage, 'PENDING.pid').write_text('4242\n')
+        os.makedirs(os.path.join(self.proc, '4242'))
+        pathlib.Path(self.proc, '4242', 'comm').write_text('sh\n')
         with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, tee2=self.ebs['tee2'])):
             with self.assertRaises(techo5lib.Fail) as ctx:
                 side.write_volume('tee2', b'T5C')
         self.assertIn('still there', str(ctx.exception))
-        pathlib.Path(side.stage, 'PENDING.pid').write_text('999999999\n')
+        shutil.rmtree(os.path.join(self.proc, '4242'))
         with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, tee2=self.ebs['tee2'])):
             self._slow_writer(0)
             side.write_volume('tee2', b'T5C')
@@ -1691,6 +1716,22 @@ class RoundFourClaim(unittest.TestCase):
             shutil.rmtree(side.claim_dir)
             fresh.claim()
             fresh.write_volume('tee2', b'T5C')
+
+    def test_a_writer_only_clears_a_pending_marker_carrying_its_own_token(self):
+        self._slow_writer(1)
+        with self._short(), self._vols():
+            with self.assertRaises(ic.StillWriting):
+                self.side.write_volume('boot_b', b'BOOTB-IMG')
+        marker = os.path.join(self.side.stage, 'PENDING')
+        self.assertEqual(pathlib.Path(marker).read_text().split()[2], self.side.token)
+        pathlib.Path(marker).write_text('tee2 %s someoneelse\n' % self.boot_id)
+        for _ in range(40):
+            if os.path.exists(os.path.join(self.side.stage, 'boot_b.rc')):
+                break
+            time.sleep(0.1)
+        time.sleep(0.3)
+        self.assertTrue(os.path.exists(os.path.join(self.side.stage, 'boot_b.rc')))
+        self.assertEqual(pathlib.Path(marker).read_text().split()[2], 'someoneelse')
 
     def test_misc_failure_points_to_the_misc_this_run_started_from(self):
         upd = os.path.join(self.bin, 'ubiupdatevol')

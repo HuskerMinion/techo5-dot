@@ -2610,15 +2610,19 @@ class FireOsSide:
         rc_file = '%s/%s.rc' % (self.stage, vol)
         marker = '%s/PENDING' % self.stage
         # PENDING goes only once the status is published (mv done); a failed publish leaves it.
-        inner = ('ubiupdatevol %s %s > %s.out 2>&1; echo $? > %s.tmp && mv %s.tmp %s && rm -f %s %s.pid'
-                 % (node, remote, rc_file, rc_file, rc_file, rc_file, marker, marker))
+        # The writer removes PENDING only if it still carries this run's token, so it can never clear a
+        # marker another run wrote in the same staging path.
+        inner = ('ubiupdatevol %s %s > %s.out 2>&1; echo $? > %s.tmp && mv %s.tmp %s && '
+                 'if [ "$(cut -d" " -f3 %s 2>/dev/null)" = %s ]; then rm -f %s %s.pid; fi'
+                 % (node, remote, rc_file, rc_file, rc_file, rc_file, marker, self.token, marker, marker))
         bid = self.boot_id()
         self.check_claim('starting ubiupdatevol ' + vol)
         self.pending = vol
         try:
-            self.run('rm -f %s\necho %s %s > %s\nnohup setsid sh -c %s </dev/null >/dev/null 2>&1 &\n'
+            self.run('rm -f %s\necho %s %s %s > %s\nnohup setsid sh -c %s </dev/null >/dev/null 2>&1 &\n'
                      'echo $! > %s.pid\n'
-                     % (rc_file, vol, bid, marker, shlex.quote(inner), marker), 'starting ubiupdatevol ' + vol, 30)
+                     % (rc_file, vol, bid, self.token, marker, shlex.quote(inner), marker),
+                     'starting ubiupdatevol ' + vol, 30)
         except techo5lib.Fail as e:
             note('the answer to starting ubiupdatevol %s was lost (%s); waiting on it as though it started'
                  % (vol, e))

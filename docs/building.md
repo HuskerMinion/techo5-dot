@@ -397,6 +397,15 @@ publishes the kernels, the rescue packages and the Echo Dot 3rd gen's module sou
 `TECHO5_SIGN_KEY`: that signature is the installer's only check on what it downloads. `SHA256SUMS` is
 published too, for checking a file by hand; nothing signs it, so no installer reads it.
 
+For the Echo Dot 4th and 5th gen the script also runs TECHO5's `cmd/mkpack` on their root filesystems and
+publishes `techo5-<board>-files-<version>.pack` and `.idx.gz` beside each tarball: every file compressed
+alone, and the index naming them. A unit with the delta client downloads only the files it does not
+already have and builds its other slot from them; anything that goes wrong there falls back to the
+tarball. `mkmanifest -delta` makes each index again from its tarball and refuses to sign a pair that
+differs, and once the release is published the script downloads both again and rebuilds them against the
+tarball (`mkpack -verify`). The manifest is stamped with an expiry (`-ManifestExpires`, 180 days by
+default): a unit no longer believes it after that, so a release left that long has to be signed again.
+
 ## Where things default
 
 Everything goes into git-ignored folders in this checkout, and each can be moved with an environment

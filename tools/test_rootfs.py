@@ -436,6 +436,25 @@ class Image(unittest.TestCase):
         self.assertIn("Assert-PrebuiltIs $PrebuiltArm64Churro 'echod-arm64-churro'", rsrc)
         self.assertIn('--board churro --daemon', rsrc)
 
+    def test_release_ships_delta_packs(self):
+        # The Echo Dot 4th and 5th gen root filesystems are published again as per-file packs with their
+        # indexes (TECHO5 cmd/mkpack), signed into the manifest beside their tarballs (mkmanifest -delta,
+        # which makes the index again from the tarball), uploaded, and checked again once published.
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        names = rsrc[rsrc.index('$names = '):rsrc.index('if ($ThirdPartySources) {', rsrc.index('$names = '))]
+        for board in ('cannoli', 'brownie'):
+            for ext in ('idx.gz', 'pack'):
+                self.assertIn('"techo5-%s-files-$Version.%s"' % (board, ext), names)
+        self.assertIn('& $Go run ./cmd/mkpack -board $d[0] -version $Version -rootfs $d[1] -out-dir $out', rsrc)
+        self.assertLess(rsrc.index('./cmd/mkpack -board'), rsrc.index('& $Go run ./cmd/mkmanifest'))
+        manifest = rsrc[rsrc.index('& $Go run ./cmd/mkmanifest'):rsrc.index('$names = ')]
+        self.assertIn('-delta "arm-cannoli=$($deltaCannoli[0]),$($deltaCannoli[1])"', manifest)
+        self.assertIn('-delta "arm-brownie=$($deltaBrownie[0]),$($deltaBrownie[1])"', manifest)
+        self.assertIn('-expires $ManifestExpires', manifest)
+        self.assertIn('-sign-key $SignKey', manifest)
+        self.assertIn('./cmd/mkpack -verify', rsrc[rsrc.index('& gh @ghArgs'):])
+
     def test_churro_boot_panics_on_oops(self):
         import subprocess
         path = os.path.join(HERE, 'linux', 'rootfs-churro', 'etc', 'techo5', 'boot.sh')

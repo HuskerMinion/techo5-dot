@@ -30,6 +30,10 @@
     techo5-brownie-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board brownie),
                                       without a Bluetooth stack yet (its Wi-Fi/Bluetooth driver and
                                       firmware stay on each unit)
+    techo5-cannoli-files-<version>.pack and .idx.gz, techo5-brownie-files-<version>.pack and .idx.gz
+                                      the Echo Dot 5th and 4th gen root filesystems again as per-file packs
+                                      and their indexes (TECHO5 cmd/mkpack), so a unit fetches only the
+                                      files that changed; the manifest names them with the tarballs
     echod-arm64-churro                the Echo Pop 1st gen's daemon (-tags dot,cannoli,churro, arm64)
     techo5-churro-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board churro, from
                                       the aarch64 inputs fetch-churro-inputs.py fetches)
@@ -59,6 +63,10 @@ param(
     [string]$Techo5 = $(if ($env:TECHO5) { $env:TECHO5 } else { Join-Path (Join-Path (Join-Path $PSScriptRoot '..') '..') 'techo5' }),
     # The release signing key (ed25519 seed, base64); only the maintainer has it: $env:TECHO5_SIGN_KEY.
     [string]$SignKey = $env:TECHO5_SIGN_KEY,
+    # How long units believe the signed manifest (mkmanifest -expires; a Go duration). A Dot release
+    # older than this stops being offered until it is signed again, so an old manifest served again
+    # cannot offer a release since replaced.
+    [string]$ManifestExpires = '4320h',
     # The Dot's Bluetooth kernel (tools/linux/build-kernel.sh -o build/kernel), published with the release.
     [string]$Kernel = $(if ($env:TECHO5_DOT_KERNEL) { $env:TECHO5_DOT_KERNEL } else { Join-Path (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'kernel') 'zImage-dtb' }),
     # The Echo 2nd gen's (radar) Bluetooth kernel (tools/linux/build-kernel.sh --board radar).
@@ -495,6 +503,18 @@ foreach ($f in 'usr/local/bin/echod', 'bin/busybox.static', 'etc/techo5/boot.sh'
 $koInChurro = @($inChurro | Where-Object { $_ -match '\.ko$' })
 if ($koInChurro.Count) { throw "$rootfsChurro carries kernel modules ($($koInChurro -join ', ')), but the Echo Pop's kernel has every driver built in" }
 
+Write-Host "== delta packs: the Echo Dot 4th and 5th gen fetch only the files that changed"
+# Each regular file of the root filesystem compressed alone, and the index naming them (TECHO5 cmd/mkpack).
+# mkmanifest makes the index again from the tarball below and refuses to sign a pair that differs.
+$deltaCannoli = @((Join-Path $out "techo5-cannoli-files-$Version.idx.gz"), (Join-Path $out "techo5-cannoli-files-$Version.pack"))
+$deltaBrownie = @((Join-Path $out "techo5-brownie-files-$Version.idx.gz"), (Join-Path $out "techo5-brownie-files-$Version.pack"))
+Push-Location (Join-Path $Techo5 'echod')
+foreach ($d in @(@('arm-cannoli', $rootfsCannoli), @('arm-brownie', $rootfsBrownie))) {
+    & $Go run ./cmd/mkpack -board $d[0] -version $Version -rootfs $d[1] -out-dir $out
+    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "mkpack failed for $($d[0])" }
+}
+Pop-Location
+
 Write-Host "== Bluetooth kernel, rescue packages and checksums"
 Copy-Item -Force $Kernel (Join-Path $out 'techo5-dot-kernel-bt.zImage-dtb')
 Copy-Item -Force $KernelRadar (Join-Path $out 'techo5-dot-kernel-bt-radar.zImage-dtb')
@@ -519,6 +539,8 @@ $from = "https://github.com/$repo/releases/download/$tag"
     -arm-donut (Join-Path $out 'echod-arm-donut') -rootfs-arm-donut $rootfsDonut `
     -arm-cannoli (Join-Path $out 'echod-arm-cannoli') -rootfs-arm-cannoli $rootfsCannoli `
     -arm-brownie (Join-Path $out 'echod-arm-brownie') -rootfs-arm-brownie $rootfsBrownie `
+    -delta "arm-cannoli=$($deltaCannoli[0]),$($deltaCannoli[1])" -delta "arm-brownie=$($deltaBrownie[0]),$($deltaBrownie[1])" `
+    -expires $ManifestExpires `
     -arm64-churro (Join-Path $out 'echod-arm64-churro') -rootfs-arm64-churro $rootfsChurro `
     -asset (Join-Path $out 'boot-churro-techo5.fit') -asset (Join-Path $out 'boot-churro-flash.fit') `
     -asset (Join-Path $out 'linux-6.18.56-techo5-mt8519-source.tar.xz') `
@@ -534,6 +556,7 @@ $names = 'echod-arm-dot', "techo5-dot-rootfs-$Version.tar.gz", 'manifest.json', 
     'echod-arm-donut', "techo5-donut-rootfs-$Version.tar.gz", 'techo5-donut-bt-modules-source.tar.xz',
     'echod-arm-cannoli', "techo5-cannoli-rootfs-$Version.tar.gz", 'techo5-cannoli-bt-modules-source.tar.xz',
     'echod-arm-brownie', "techo5-brownie-rootfs-$Version.tar.gz",
+    "techo5-cannoli-files-$Version.idx.gz", "techo5-cannoli-files-$Version.pack", "techo5-brownie-files-$Version.idx.gz", "techo5-brownie-files-$Version.pack",
     'echod-arm64-churro', "techo5-churro-rootfs-$Version.tar.gz", 'boot-churro-techo5.fit', 'boot-churro-flash.fit', 'linux-6.18.56-techo5-mt8519-source.tar.xz'
 if ($ThirdPartySources) {
     Copy-Item $ThirdPartySources (Join-Path $out 'techo5-third-party-sources.tar.gz') -Force
@@ -582,4 +605,17 @@ if (-not $devVersion -or (Test-VersionNewer $Version $devVersion)) {
 } else {
     Write-Host "dev channel left on $devVersion, which is newer than $Version"
 }
+# What a unit will build from: the published index and pack, downloaded again and rebuilt against the
+# tarball built here (mkpack -verify), so a file changed on the way up is found now and not on a unit.
+$check = Join-Path $out 'published-delta'
+New-Item -ItemType Directory -Force $check | Out-Null
+& gh release download $tag --repo $repo --dir $check --clobber -p "techo5-*-files-$Version.*"
+if ($LASTEXITCODE -ne 0) { throw "published, but the delta packs could not be downloaded again to check them" }
+Push-Location (Join-Path $Techo5 'echod')
+foreach ($d in @(@('arm-cannoli', 'cannoli', $rootfsCannoli), @('arm-brownie', 'brownie', $rootfsBrownie))) {
+    & $Go run ./cmd/mkpack -verify -board $d[0] -version $Version -rootfs $d[2] `
+        -index (Join-Path $check "techo5-$($d[1])-files-$Version.idx.gz") -pack (Join-Path $check "techo5-$($d[1])-files-$Version.pack")
+    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "published, but the $($d[0]) delta pack does not rebuild the tarball: delete its two files from the release so units fetch the tarball" }
+}
+Pop-Location
 Write-Host "published: https://github.com/$repo/releases/tag/$tag"

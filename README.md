@@ -606,6 +606,18 @@ on MakerWorld, made by us and printed and tested on our units.
   `-tags dot` (`-tags dot,donut` for the Echo Dot 3rd gen and Echo Input, `-tags dot,cannoli` for the Echo
   Dot 5th gen).
 
+### Echo 4th gen (laser) — in progress
+
+The **Echo 4th gen** (2020, the sphere, codename `laser`, model L4S3RE) is a **work-in-progress port**,
+not yet bootable. It shares `brownie`'s MediaTek MT8512 SoC but is **eMMC with A/B slots and an ext4
+system-as-root**, so the install flow follows `cannoli` (keep rooted Fire OS in slot A, TECHO5 in slot
+B, via firebreak's `unlock --device laser` and TWRP in slot B). The first-build target is **booting our
+ramdisk from slot B with a USB console** — see [docs/install-laser.md](docs/install-laser.md) and the
+hardware map in [docs/hardware-laser.md](docs/hardware-laser.md). Implemented so far:
+`tools/update_boot_laser.py` (the `misc` boot-control block, tested) and `tools/linux/init-laser` (the
+bring-up ramdisk); still to build is `build-laser-image.py`. Not the Echo *Dot* 4th gen (`brownie`,
+above) — a different machine.
+
 ## Credits
 
 See [NOTICE](NOTICE) for the full list.

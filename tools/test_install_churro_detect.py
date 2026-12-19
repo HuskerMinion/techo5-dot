@@ -695,6 +695,9 @@ class MainPaths(unittest.TestCase):
             def stop_updaters(self):
                 events.append(('stop_updaters',))
 
+            def release(self):
+                pass
+
             def write_volume(self, vol, src):
                 assert ('backup',) in events, 'write before backup'
                 raw = pathlib.Path(src).read_bytes() if isinstance(src, str) else bytes(src)
@@ -858,9 +861,10 @@ class FireOsShellOnFixtures(unittest.TestCase):
         self.LocalRoot = LocalRoot
         self.side = self._side('adbd')
 
-    def _side(self, mode):
+    def _side(self, mode, stage='stage'):
         s = ic.FireOsSide(self.LocalRoot(mode), SERIAL)
-        s.stage = os.path.join(self.d, 'stage')
+        s.stage = os.path.join(self.d, stage)
+        s.claim_dir = os.path.join(self.d, 'claim')
         s.nodes = dict(self.raw)
         s.poll_s = 0.05
         return s
@@ -1444,9 +1448,20 @@ class RoundThreeWrites(unittest.TestCase):
 
     def _slow_writer(self, seconds):
         log = os.path.join(self.d, 'starts')
+        pids = os.path.join(self.d, 'writer-pids')
         upd = os.path.join(self.bin, 'ubiupdatevol')
+
+        def stop_writers():
+            # A writer left sleeping would make the next test's 'no ubiupdatevol runs' proof fail.
+            if os.path.exists(pids):
+                for line in pathlib.Path(pids).read_text().split():
+                    with contextlib.suppress(OSError, ValueError):
+                        os.kill(int(line), 9)
+        if not getattr(self, '_stop_writers_added', False):
+            self.addCleanup(stop_writers)
+            self._stop_writers_added = True
         pathlib.Path(upd).write_text(
-            '#!/bin/sh\necho start >> %s\nsleep %s\n'
+            '#!/bin/sh\necho $$ >> ' + pids + '\necho start >> %s\nsleep %s\n'
             'dst="$T5_DEV/${1##*/}"\nn=$(cat "$T5_SYS/class/ubi/ubi0/${1##*/}/reserved_ebs")\n'
             'cat "$2" > "$dst"\nsz=$(wc -c < "$2")\n'
             'head -c $(( n * 4 - sz )) /dev/zero | tr "\\000" "\\377" >> "$dst"\n' % (log, seconds))
@@ -1509,11 +1524,235 @@ class RoundThreeWrites(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertFalse(os.path.exists(os.path.join(self.side.stage, 'PENDING')))
-        # Once finished, a new run may write again.
+        # Once finished, a new run still meets the claim; it may set it aside only when asked to and the
+        # unit shows no writer, then it writes.
         with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, tee2=self.ebs['tee2'])):
             self._slow_writer(0)
             fresh = self._side('adbd')
+            with self.assertRaises(techo5lib.Fail):
+                fresh.write_volume('tee2', b'T5C')
+            fresh.allow_takeover = True
             fresh.write_volume('tee2', b'T5C')
+
+
+class RoundFourClaim(unittest.TestCase):
+    """Round 4: one write claim on the unit shared by both root modes, the published-status rule for
+    PENDING, and the boot-ID rule for stale claims and markers."""
+
+    VOLS = FireOsShellOnFixtures.VOLS
+    setUp = FireOsShellOnFixtures.setUp
+    _side = FireOsShellOnFixtures._side
+    _slow_writer = RoundThreeWrites._slow_writer
+
+    def _short(self):
+        orig = ic.FireOsSide._ubiupdatevol
+
+        def short(self_, vol, node, remote, timeout=300):
+            return orig(self_, vol, node, remote, timeout=0.4)
+        return mock.patch.object(ic.FireOsSide, '_ubiupdatevol', short)
+
+    def _vols(self):
+        return mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, boot_b=self.ebs['boot_b'], tee2=self.ebs['tee2']))
+
+    def _wait_gone(self, path, seconds=6):
+        for _ in range(int(seconds * 10)):
+            if not os.path.exists(path):
+                return
+            time.sleep(0.1)
+
+    def test_a_second_run_in_either_mode_is_refused_while_a_write_is_pending(self):
+        """[review]'s interleavings: a slow boot_b pending, then tee2 from another adbd run sharing the
+        stage, and from an su run with a stage of its own: both refused at the claim, before any staging
+        folder is touched; one writer only; the pending image is untouched."""
+        log = self._slow_writer(6)
+        first = self._side('adbd')
+        with self._short(), self._vols():
+            with self.assertRaises(ic.StillWriting):
+                first.write_volume('boot_b', b'BOOTB-IMG')
+            staged = os.path.join(first.stage, 'boot_b.img')
+            self.assertTrue(os.path.exists(staged))
+            for other in (self._side('adbd'), self._side('su', stage='stage-su')):
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    other.write_volume('tee2', b'T5C')
+                self.assertIn('holds the write claim', str(ctx.exception))
+                self.assertTrue(os.path.exists(staged), other.root.mode)
+                self.assertFalse(os.path.exists(os.path.join(self.d, 'stage-su')))
+                # Even when asked to take over: refused while the writer runs.
+                other.allow_takeover = True
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    other.write_volume('tee2', b'T5C')
+                self.assertIn('may still be running', str(ctx.exception))
+                self.assertTrue(os.path.exists(staged))
+        self.assertEqual(pathlib.Path(log).read_text().split(), ['start'])
+        self._wait_gone(os.path.join(first.stage, 'PENDING'), seconds=10)
+        self.assertTrue(os.path.exists(os.path.join(first.stage, 'boot_b.rc')))
+
+    def test_simultaneous_claims_and_owner_only_release(self):
+        one, two = self._side('adbd'), self._side('su', stage='stage-su')
+        one.claim()
+        with self.assertRaises(techo5lib.Fail):
+            two.claim()
+        two.release()
+        self.assertTrue(os.path.isdir(one.claim_dir))
+        one.release()
+        self.assertFalse(os.path.exists(one.claim_dir))
+        two.claim()
+        self.assertTrue(two.claimed)
+
+    def test_takeover_needs_the_flag_and_proof_that_nothing_writes(self):
+        one = self._side('adbd')
+        one.claim()
+        other = self._side('adbd')
+        other.allow_takeover = True
+        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_0', 'upd_marker').write_text('1\n')
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            other.claim()
+        self.assertIn('upd_marker', str(ctx.exception))
+        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_0', 'upd_marker').write_text('0\n')
+        other.claim()
+        self.assertTrue(other.claimed)
+
+    def test_a_claim_from_before_a_restart_is_set_aside_without_the_flag(self):
+        os.makedirs(os.path.join(self.d, 'claim'))
+        pathlib.Path(self.d, 'claim', 'owner').write_text('deadbeefdeadbeef 00000000-0000-0000-0000-000000000000\n')
+        side = self._side('su', stage='stage-su')
+        side.claim()
+        self.assertTrue(side.claimed)
+        # And a PENDING left in su's persistent stage by a writer from before the restart.
+        os.makedirs(side.stage, exist_ok=True)
+        pathlib.Path(side.stage, 'PENDING').write_text('boot_b 00000000-0000-0000-0000-000000000000\n')
+        side.root.owner[side.stage] = 'shell'
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, tee2=self.ebs['tee2'])):
+            self._slow_writer(0)
+            side.write_volume('tee2', b'T5C')
+
+    def test_pending_from_this_boot_with_a_live_writer_is_refused(self):
+        side = self._side('adbd')
+        side.claim()
+        os.makedirs(side.stage)
+        bid = pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        pathlib.Path(side.stage, 'PENDING').write_text('boot_b %s\n' % bid)
+        pathlib.Path(side.stage, 'PENDING.pid').write_text('%d\n' % os.getpid())
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, tee2=self.ebs['tee2'])):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                side.write_volume('tee2', b'T5C')
+        self.assertIn('still there', str(ctx.exception))
+        # Writer gone, nothing writing: starts afresh.
+        pathlib.Path(side.stage, 'PENDING.pid').write_text('999999999\n')
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, tee2=self.ebs['tee2'])):
+            self._slow_writer(0)
+            side.write_volume('tee2', b'T5C')
+
+    def test_a_failed_status_publish_keeps_pending_and_blocks_reuse(self):
+        """[review] P2: mv failing leaves .rc.tmp and no .rc; PENDING must stay, the run waits (no rerun
+        advice), and neither this run nor a fresh one writes again until the claim is set aside on proof."""
+        self._slow_writer(0)
+        mv = os.path.join(self.bin, 'mv')
+        pathlib.Path(mv).write_text('#!/bin/sh\nexit 1\n')
+        os.chmod(mv, 0o755)
+        side = self._side('adbd')
+        with self._short(), self._vols():
+            with self.assertRaises(ic.StillWriting):
+                side.write_volume('boot_b', b'BOOTB-IMG')
+            time.sleep(0.5)
+            self.assertTrue(os.path.exists(os.path.join(side.stage, 'PENDING')))
+            self.assertTrue(os.path.exists(os.path.join(side.stage, 'boot_b.rc.tmp')))
+            self.assertFalse(os.path.exists(os.path.join(side.stage, 'boot_b.rc')))
+            with self.assertRaises(techo5lib.Fail):
+                side.write_volume('tee2', b'T5C')
+            fresh = self._side('adbd')
+            with self.assertRaises(techo5lib.Fail):
+                fresh.write_volume('tee2', b'T5C')
+            os.remove(mv)
+            fresh.allow_takeover = True
+            fresh.write_volume('tee2', b'T5C')
+
+    def test_misc_failure_points_to_the_misc_this_run_started_from(self):
+        upd = os.path.join(self.bin, 'ubiupdatevol')
+        pathlib.Path(upd).write_text('#!/bin/sh\nexit 4\n')
+        self.side.misc_source = 'backups/<serial>/misc-20261219-000000-abcd.img'
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, misc=self.ebs['misc'])):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                self.side.write_volume('misc', ic.build_misc_image('b')[:1200])
+        self.assertIn('misc-20261219-000000-abcd.img', str(ctx.exception))
+        self.assertNotIn('backups/<serial>/misc.img', str(ctx.exception))
+
+    def test_a_volume_left_mid_update_gets_a_plain_stop(self):
+        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_0', 'upd_marker').write_text('1\n')
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            self.side.precheck('RO pre-backup check')
+        self.assertIn('ubiupdatevol --truncate', str(ctx.exception))
+        self.assertIn('slot A', str(ctx.exception))
+        for label, want in (('boot_b', 'ubiupdatevol --truncate'), ('misc', 'not a slot-B volume')):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.one_sha('', label)
+            self.assertIn(want, str(ctx.exception))
+        self.assertEqual(ic.one_sha('x\n' + 'a' * 64 + '\n', 'boot_b'), 'a' * 64)
+
+
+class RoundFourBackupAndMisc(unittest.TestCase):
+    def test_existing_backup_with_an_unreadable_volume_stops_plainly(self):
+        """Independent P3-4: an empty hash answer during the drift check is a plain stop naming the volume,
+        not an IndexError."""
+        with tempfile.TemporaryDirectory() as d:
+            dev = {}
+            for mtd, name, sz in ic.RAW_MTD_PARTITIONS:
+                dev['/dev/' + mtd] = bytes([len(name)]) * sz
+            names = {}
+            for i, v in enumerate(ic.BACKUP_UBI_VOLUMES):
+                dev['/dev/ubi0_%d' % i] = ic.build_misc_image('a') if v == 'misc' else bytes([i]) * ic.VOLMAX[v]
+                names[v] = '/dev/ubi0_%d' % i
+            broken = set()
+
+            class Side:
+                def verify_serial(self):
+                    pass
+
+                def precheck(self, what):
+                    pass
+
+                def mtd_dev(self, m):
+                    return '/dev/' + m
+
+                def misc_record_script(self, devp):
+                    return 'MISC ' + devp
+
+                def run(self, script, what, timeout):
+                    if what == 'listing UBI volumes':
+                        return ''.join('%s %s %d\n' % (names[v][5:], v, ic.VOLMAX[v]) for v in ic.BACKUP_UBI_VOLUMES)
+                    if what == 'listing raw MTD partitions':
+                        return ''.join('%s %s %d\n' % r for r in ic.RAW_MTD_PARTITIONS)
+                    if script.startswith('MISC '):
+                        return dev[script[5:]][0x360:0x368].hex()
+                    for k in sorted(dev, key=len, reverse=True):
+                        if k in script:
+                            return '' if k in broken else ic.sha(dev[k]) + '\n'
+                    raise AssertionError(script)
+
+                def pull(self, devp, size, dest, label):
+                    pathlib.Path(dest).write_bytes(dev[devp])
+                    return ic.sha(dev[devp])
+
+            backups = os.path.join(d, 'b')
+            ic.back_up_unit(Side(), SERIAL, backups)
+            broken.add(names['boot_b'])
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.back_up_unit(Side(), SERIAL, backups)
+            self.assertIn('boot_b', str(ctx.exception))
+            self.assertIn('ubiupdatevol --truncate', str(ctx.exception))
+
+    def test_a_kept_recovery_command_is_shown(self):
+        misc = bytearray(ic.build_misc_image('a'))
+        self.assertIsNone(ic.misc_boot_command(bytes(misc)))
+        misc[0:13] = b'boot-recovery'
+        misc[64:64 + 22] = b'recovery\n--wipe_data\n\x00'
+        cmd = ic.misc_boot_command(bytes(misc))
+        self.assertIn('boot-recovery', cmd)
+        self.assertIn('--wipe_data', cmd)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ic.note_kept_boot_command(bytes(misc))
+        self.assertIn('may boot into recovery', out.getvalue())
 
 
 if __name__ == '__main__':

@@ -1977,13 +1977,11 @@ def pull_ro_device_file(host, identity, known_hosts, dev_expr, expected_size, de
     """Stream an exact byte-counted raw MTD or UBI volume over host-key-pinned SSH into a new 0600 file."""
     if os.path.lexists(dest_path):
         fail('refusing to overwrite existing backup file %s' % os.path.basename(dest_path))
-    remote_sum = ssh_run(
+    remote_sum = one_sha(ssh_run(
         host, identity, known_hosts,
         'd=%s\n[ -e "$d" ] || exit 1\nsha256sum "$d" | cut -d" " -f1\n' % dev_expr,
         timeout=120, what='hashing %s on Pop' % label,
-    ).strip().splitlines()[-1].strip()
-    if not re.fullmatch(r'[0-9a-f]{64}', remote_sum):
-        fail('invalid remote SHA-256 for %s' % label)
+    ), label)
 
     tmp = dest_path + '.part'
     if os.path.lexists(tmp):
@@ -2033,6 +2031,48 @@ class _SshSide:
 
     def pull(self, dev, size, dest, label):
         return pull_ro_device_file(self.host, self.identity, self.known_hosts, shlex.quote(dev), size, dest, label)
+
+
+SLOT_B_VOLUMES = frozenset({'boot_b', 'tee2', 'uboot_b', 'scp_b', 'mcupm_b'})
+
+
+def mid_update_hint(name):
+    """What to do about a UBI volume that cannot be read, typically one left in the middle of an update."""
+    base = ('Nothing was written; slot A (Fire OS) still boots as long as misc selects it. A UBI volume left in '
+            'the middle of an update (upd_marker 1 under /sys/class/ubi/ubi0) reads back nothing. ')
+    if name in SLOT_B_VOLUMES:
+        return base + ('%s belongs to slot B only: from a root shell on Fire OS, `ubiupdatevol --truncate '
+                       '/dev/ubi0_<N>` (N from /sys/class/ubi/ubi0/ubi0_*/name) empties it and clears the marker; '
+                       'then run the installer again' % name)
+    return base + ('%s is not a slot-B volume: do not write it by hand; keep the Pop on slot A and ask for help '
+                   'in the TECHO5 issues with the installer output' % name)
+
+
+def one_sha(out, label):
+    """The last 64-hex line of a `sha256sum ... | cut` answer, or a plain stop naming the volume."""
+    lines = [l.strip() for l in (out or '').strip().splitlines() if l.strip()]
+    if not lines or not re.fullmatch(r'[0-9a-f]{64}', lines[-1]):
+        fail('could not read %s on the unit to hash it. %s' % (label, mid_update_hint(label)))
+    return lines[-1]
+
+
+def misc_boot_command(misc):
+    """The Android bootloader message Fire OS may have left at the start of misc (command, recovery
+    arguments), or None when it carries none."""
+    cmd = misc[0:32].split(b'\0', 1)[0].strip(b'\xff')
+    if not cmd:
+        return None
+    rec = misc[64:832].split(b'\0', 1)[0].strip(b'\xff')
+    return '%s%s' % (cmd.decode('ascii', 'replace'),
+                     (' (recovery arguments: %s)' % rec.decode('ascii', 'replace').replace('\n', ' ')) if rec else '')
+
+
+def note_kept_boot_command(misc):
+    cmd = misc_boot_command(misc)
+    if cmd:
+        note('misc keeps a boot command Fire OS left there: %s. The installer keeps the unit\'s misc as it is '
+             'apart from the slot record, so when Fire OS next starts (after --select-a or --restore) it may '
+             'boot into recovery and act on it' % cmd)
 
 
 def misc_drift_outside_record(backed_up_path, current_path, bdir, serial, allow=False):
@@ -2128,9 +2168,9 @@ def back_up_unit(side, serial, backups_root, require_existing_stock=False, allow
         drifted_protected = []
         for dev, name, sz in items:
             fname = name + '.img'
-            cur_sha = side.run(
+            cur_sha = one_sha(side.run(
                 'sha256sum %s | cut -d" " -f1\n' % shlex.quote(dev), 'checking ' + name, 120,
-            ).strip().splitlines()[-1].strip()
+            ), name)
             if cur_sha != existing[fname]:
                 tag = 'drift-' + stamp if name in PROTECTED_BACKUP_ITEMS else stamp
                 if name == 'misc':
@@ -2276,6 +2316,25 @@ def verify_written_ro(host, identity, known_hosts, serial, backup_sums, misc_rec
             note('verified ' + line[3:])
 
 
+# The write claim, shared by both root modes (path b): root's, in memory, gone after a reboot.
+CLAIM_DIR = '/dev/techo5-churro.claim'
+# Proof that no write can be running: no ubiupdatevol process and no UBI volume marked mid-update.
+WRITER_PROOF_SH = r'''
+P="${T5_PROC:-/proc}"
+SYS="${T5_SYS:-/sys}"
+busy=""
+for c in "$P"/[0-9]*/comm; do
+	[ "$(cat "$c" 2>/dev/null)" = ubiupdatevol ] && busy="ubiupdatevol running"
+done
+for v in "$SYS"/class/ubi/ubi0/ubi0_*; do
+	[ -d "$v" ] || continue
+	m=$(cat "$v/upd_marker") || { echo "unreadable $v/upd_marker"; exit 0; }
+	[ "$m" = 0 ] || busy="$busy ${v##*/} upd_marker $m"
+done
+if [ -n "$busy" ]; then echo "$busy"; else echo IDLE; fi
+'''
+
+
 class StillWriting(techo5lib.Fail):
     """A detached write that has not finished: its message must not suggest a rerun."""
 
@@ -2295,6 +2354,11 @@ class FireOsSide:
         # folder is that user's (made without su) and root reads from it.
         self.stage = '/dev/techo5-churro' if root.mode == 'adbd' else '/data/local/tmp/techo5-churro'
         self.pending = None
+        self.claim_dir = CLAIM_DIR
+        self.token = secrets.token_hex(8)
+        self.claimed = False
+        self.allow_takeover = False
+        self.misc_source = 'backups/<serial>/misc.img'
 
     def verify_serial(self):
         got = self.root.run('getprop ro.serialno', 'reading the unit serial', 20).strip()
@@ -2374,7 +2438,13 @@ class FireOsSide:
         return self.root.run(script, what, timeout)
 
     def precheck(self, what):
-        self.root.run(FIREOS_PRECHECK_SH, what, 30)
+        try:
+            self.root.run(FIREOS_PRECHECK_SH, what, 30)
+        except techo5lib.Fail as e:
+            m = re.search(r'([A-Za-z0-9_]+) upd_marker set', str(e))
+            if m:
+                fail('%s: %s is marked as in the middle of an update. %s' % (what, m.group(1), mid_update_hint(m.group(1))))
+            raise
 
     def mtd_dev(self, mtd):
         if mtd not in self.nodes:
@@ -2389,10 +2459,8 @@ class FireOsSide:
         """Stream an exact byte-counted raw MTD or UBI volume over adb exec-out into a new 0600 file."""
         if os.path.lexists(dest):
             fail('refusing to overwrite existing backup file %s' % os.path.basename(dest))
-        remote_sum = self.run('sha256sum %s | cut -d" " -f1\n' % shlex.quote(dev), 'hashing %s on Pop' % label,
-                              120).strip().splitlines()[-1].strip()
-        if not re.fullmatch(r'[0-9a-f]{64}', remote_sum):
-            fail('invalid remote SHA-256 for %s' % label)
+        remote_sum = one_sha(self.run('sha256sum %s | cut -d" " -f1\n' % shlex.quote(dev),
+                                      'hashing %s on Pop' % label, 120), label)
         tmp = dest + '.part'
         if os.path.lexists(tmp):
             os.remove(tmp)
@@ -2425,17 +2493,100 @@ class FireOsSide:
                 'holds its exit status, and no UBI volume shows upd_marker 1 under /sys/class/ubi/ubi0. '
                 'Then run the installer again' % (self.stage, self.stage))
 
+    def boot_id(self):
+        bid = self.run('cat "${T5_PROC:-/proc}/sys/kernel/random/boot_id"', 'reading the boot ID', 20).strip()
+        if not re.fullmatch(r'[0-9a-f-]{8,64}', bid):
+            fail('could not read the unit\'s boot ID; nothing was written')
+        return bid
+
+    def _writer_idle(self):
+        return self.run(WRITER_PROOF_SH, 'checking for a running write', 30).strip()
+
+    def claim(self):
+        """The one write claim on the unit, shared by both root modes: an atomic mkdir of CLAIM_DIR (root's,
+        in memory) holding this run's token and the unit's boot ID. Taken before any staging folder is
+        touched and held through every write, its status and the final check; only this run releases it
+        (release), never while a write may still be running. Another run's claim stops the run. It is
+        set aside only when that run cannot be writing: the unit has restarted since it was taken (the
+        boot ID differs), or, with --take-over-claim, no ubiupdatevol runs and no UBI volume is marked
+        mid-update. Its age is never a reason."""
+        if self.claimed:
+            return
+        lock, bid = self.claim_dir, self.boot_id()
+        mine = '%s %s' % (self.token, bid)
+        out = self.run(
+            'if mkdir %s 2>/dev/null; then echo %s > %s/owner && echo CLAIMED; '
+            'else echo "HELD $(cat %s/owner 2>/dev/null)"; fi' % (lock, shlex.quote(mine), lock, lock),
+            'claiming the unit for writing', 20).strip().splitlines()[-1:]
+        if out == ['CLAIMED']:
+            self.claimed = True
+            return
+        held = out[0].split()[1:] if out else []
+        if len(held) == 2 and held[1] != bid:
+            note('the write claim %s was taken before the Pop last restarted (another boot ID); no write of '
+                 'that run can be running now: setting it aside' % lock)
+        else:
+            proof = self._writer_idle()
+            if not self.allow_takeover:
+                fail('another install holds the write claim on this Pop (%s; %s). Nothing was written. If that '
+                     'install has ended and nothing is writing, run again with --take-over-claim: it is set aside '
+                     'only after the unit shows no ubiupdatevol running and no volume marked mid-update. %s'
+                     % (lock, 'no write running' if proof == 'IDLE' else proof, self._pending_hint()))
+            if proof != 'IDLE':
+                fail('the write claim %s cannot be taken over: a write may still be running (%s); nothing was '
+                     'written. %s' % (lock, proof, self._pending_hint()))
+            note('taking over the write claim %s: no ubiupdatevol runs and no volume is marked mid-update' % lock)
+        out = self.run('rm -rf %s && mkdir %s && echo %s > %s/owner && echo CLAIMED'
+                       % (lock, lock, shlex.quote(mine), lock), 'taking over the write claim', 20).strip().splitlines()[-1:]
+        if out != ['CLAIMED']:
+            fail('could not take the write claim %s; nothing was written' % lock)
+        self.claimed = True
+
+    def release(self):
+        """Give the claim back, only if it is still this run's and no write of this run may be running."""
+        if not self.claimed or self.pending:
+            return
+        try:
+            self.run('if [ "$(cut -d" " -f1 %s/owner 2>/dev/null)" = %s ]; then rm -rf %s; fi'
+                     % (self.claim_dir, self.token, self.claim_dir), 'releasing the write claim', 20)
+            self.claimed = False
+        except techo5lib.Fail as e:
+            note('warning: the write claim %s was not released (%s); the next run needs --take-over-claim'
+                 % (self.claim_dir, e))
+
     def _stage_dir(self):
-        """A fresh staging folder, refused while a write started earlier (this run or an earlier one)
-        may still be running: its status is kept in the folder until it is known."""
+        """A fresh staging folder, made only under this run's claim, and refused while a write started
+        earlier may not have published its status (PENDING present even if empty, or a status left as a
+        temporary file)."""
+        self.claim()
         if self.pending:
             fail('the write of %s may still be running; nothing more is written. %s'
                  % (self.pending, self._pending_hint()))
-        left = self.run('if [ -e %s/PENDING ]; then cat %s/PENDING; fi' % (self.stage, self.stage),
-                        'checking for an unfinished write', 20).strip()
-        if left:
-            fail('an earlier ubiupdatevol of %s may still be running (%s/PENDING is there); nothing was '
-                 'written. %s' % (left, self.stage, self._pending_hint()))
+        left = self.run('for f in %s/PENDING %s/*.rc.tmp; do [ -e "$f" ] && echo "LEFT ${f##*/}"; done; '
+                        'echo "REC $(cat %s/PENDING 2>/dev/null)"; echo "PID $(cat %s/PENDING.pid 2>/dev/null)"'
+                        % (self.stage, self.stage, self.stage, self.stage), 'checking for an unfinished write', 20)
+        kv = {}
+        for line in left.splitlines():
+            k, _, v = line.partition(' ')
+            kv.setdefault(k, []).append(v.strip())
+        if kv.get('LEFT'):
+            what = ', '.join(kv['LEFT'])
+            rec = (kv.get('REC') or [''])[0].split()
+            pid = (kv.get('PID') or [''])[0]
+            if len(rec) >= 2 and rec[1] != self.boot_id():
+                note('an earlier write in %s left %s before the Pop last restarted (another boot ID): it cannot '
+                     'be running; starting afresh' % (self.stage, what))
+            else:
+                busy = ''
+                if re.fullmatch(r'\d+', pid) and self.run('[ -d "${T5_PROC:-/proc}/%s" ] && echo ALIVE || true' % pid,
+                                                           'checking the earlier writer', 20).strip() == 'ALIVE':
+                    busy = 'its writer (process %s) is still there' % pid
+                proof = self._writer_idle()
+                if busy or proof != 'IDLE':
+                    fail('an earlier write in %s has not published its status (%s) and may still be running (%s); '
+                         'nothing was written. %s' % (self.stage, what, busy or proof, self._pending_hint()))
+                note('an earlier write in %s left %s, its writer is gone, no ubiupdatevol runs and no volume is '
+                     'marked mid-update: starting afresh' % (self.stage, what))
         script = 'rm -rf %s && mkdir -p %s && chmod 700 %s' % (self.stage, self.stage, self.stage)
         if self.root.mode == 'su':
             self.root.run_plain(script, 'preparing a staging folder', 20)
@@ -2458,12 +2609,15 @@ class FireOsSide:
         start is lost, the write is taken as possibly started: it is polled, never started again."""
         rc_file = '%s/%s.rc' % (self.stage, vol)
         marker = '%s/PENDING' % self.stage
-        inner = ('ubiupdatevol %s %s > %s.out 2>&1; echo $? > %s.tmp && mv %s.tmp %s; rm -f %s'
-                 % (node, remote, rc_file, rc_file, rc_file, rc_file, marker))
+        # PENDING goes only once the status is published (mv done); a failed publish leaves it.
+        inner = ('ubiupdatevol %s %s > %s.out 2>&1; echo $? > %s.tmp && mv %s.tmp %s && rm -f %s %s.pid'
+                 % (node, remote, rc_file, rc_file, rc_file, rc_file, marker, marker))
+        bid = self.boot_id()
         self.pending = vol
         try:
-            self.run('rm -f %s\necho %s > %s\nnohup setsid sh -c %s </dev/null >/dev/null 2>&1 &\n'
-                     % (rc_file, vol, marker, shlex.quote(inner)), 'starting ubiupdatevol ' + vol, 30)
+            self.run('rm -f %s\necho %s %s > %s\nnohup setsid sh -c %s </dev/null >/dev/null 2>&1 &\n'
+                     'echo $! > %s.pid\n'
+                     % (rc_file, vol, bid, marker, shlex.quote(inner), marker), 'starting ubiupdatevol ' + vol, 30)
         except techo5lib.Fail as e:
             note('the answer to starting ubiupdatevol %s was lost (%s); waiting on it as though it started'
                  % (vol, e))
@@ -2471,13 +2625,15 @@ class FireOsSide:
         while time.monotonic() < deadline:
             time.sleep(self.poll_s)
             try:
-                got = self.run('cat %s 2>/dev/null || true' % rc_file, 'waiting for ubiupdatevol ' + vol, 30).strip()
+                got = self.run('if [ -e %s ]; then echo "RC=$(cat %s)"; fi' % (rc_file, rc_file),
+                               'waiting for ubiupdatevol ' + vol, 30).strip()
             except techo5lib.Fail:
                 continue
-            if got:
+            if got.startswith('RC='):
+                # Published: the writer has finished (its status file exists, even if empty).
                 self.pending = None
-                if got != '0':
-                    fail('ubiupdatevol %s exited %s' % (vol, got))
+                if got != 'RC=0':
+                    fail('ubiupdatevol %s exited %r' % (vol, got[3:]))
                 return
         raise StillWriting(
             'ubiupdatevol %s did not finish in %d seconds and may still be writing. Do NOT restart or unplug '
@@ -2516,9 +2672,9 @@ class FireOsSide:
                     raise
                 except techo5lib.Fail as e:
                     if vol == 'misc':
-                        fail('%s. misc may be half written: do NOT restart or unplug the Pop. Write the backed-up '
-                             'misc back from this Fire OS as root (adb push backups/<serial>/misc.img to %s, '
-                             'then ubiupdatevol %s with it) and run the installer again' % (e, self.stage, node))
+                        fail('%s. misc may be half written: do NOT restart or unplug the Pop. Write back the misc '
+                             'this run started from, %s, from this Fire OS as root (adb push it to %s, then '
+                             'ubiupdatevol %s with it) and run the installer again' % (e, self.misc_source, self.stage, node))
                     fail('%s. misc was not written, so the Pop still starts slot A (Fire OS); run the installer '
                          'again (its backup is kept)' % e)
                 note('verified ' + out.strip().splitlines()[-1][3:])
@@ -3018,6 +3174,9 @@ def parse_args(argv=None):
                     help='skip interactive confirmation in non-interactive runs')
 
     ap.add_argument('--adb', default='adb', help='adb to look for a rooted Fire OS with (path b)')
+    ap.add_argument('--take-over-claim', action='store_true',
+                    help='path (b): set aside the write claim an earlier install left on the Pop, only after the '
+                         'unit shows no ubiupdatevol running and no volume marked mid-update')
     ap.add_argument('--adb-root', action='store_true',
                     help="let the installer try su, then `adb root`, when the Pop's adb shell is not root "
                          '(changes adb on the unit, writes no flash; never during --dry-run)')
@@ -3268,6 +3427,7 @@ def main(argv=None):
         note('userdata and system_b unmapped and erased')
 
     unit_misc = pathlib.Path(current_misc[-1] if current_misc else os.path.join(bdir, 'misc.img')).read_bytes()
+    note_kept_boot_command(unit_misc)
     if path == 'c':
         unit_uboot_a = pathlib.Path(os.path.join(bdir, 'uboot_a.img')).read_bytes()
         unit_bl2 = pathlib.Path(os.path.join(bdir, 'brhgptlk_0.img')).read_bytes()
@@ -3410,6 +3570,7 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
     if not serial or not SERIAL_RE.fullmatch(serial) or det['root'] not in ('adbd', 'su'):
         fail('no rooted Pop on adb to work with; nothing was written')
     side = FireOsSide(AdbRoot(serial, a.adb, det['root']), serial)
+    side.allow_takeover = a.take_over_claim
     priv_dir = unit_private_dir(a.work, serial)
 
     step('2. mandatory flash backup from the rooted Fire OS (reads only)')
@@ -3423,7 +3584,10 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
         return
     refuse_unsupported_chain(bdir)
 
-    unit_misc = pathlib.Path(current_misc[-1] if current_misc else os.path.join(bdir, 'misc.img')).read_bytes()
+    misc_path = current_misc[-1] if current_misc else os.path.join(bdir, 'misc.img')
+    side.misc_source = mask_serial(misc_path, serial)
+    unit_misc = pathlib.Path(misc_path).read_bytes()
+    note_kept_boot_command(unit_misc)
     if not misc_record_selects_a(live_misc_rec):
         fail('misc does not select slot A (%s) although Fire OS runs from slot A; nothing was written'
              % live_misc_rec)
@@ -3467,6 +3631,7 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
         step('4. mandatory flash verification against the backup (before the first slot B boot)')
         verify_written_fireos(side, backup_sums, misc_rec, written_meta)
     finally:
+        side.release()
         if os.path.exists(t5conf_path):
             os.remove(t5conf_path)
 

@@ -2094,8 +2094,9 @@ class RoundEightVerifiedStates(unittest.TestCase):
         self._claim_with_beat('100.00')                     # uptime 2000: 1900 s without a heartbeat
         ok, text = advise_of(side)
         self.assertTrue(ok, text)
-        self.assertIn('not running on any computer', text)
-        self.assertIn('power-cycling the Pop is safe', text)
+        self.assertIn('1. Stop the installer on every computer', text)
+        self.assertIn('Do not power-cycle on the strength of this result', text)
+        self.assertNotIn('power-cycling the Pop is safe', text)
         self.assertTrue(os.path.isdir(os.path.join(self.d, 'claim')))   # advice only: the claim stays
         for beat in ('1500.00', '', 'garbage'):              # fresh, or not readable: the default
             self._claim_with_beat(beat)
@@ -2144,7 +2145,9 @@ class RoundEightVerifiedStates(unittest.TestCase):
         side.backup_dir = os.path.join(self.d, 'backups', SERIAL)
         ok, text = advise_of(side)
         self.assertFalse(ok)
-        self.assertIn('no backup found for serial %s under %s' % (SERIAL, os.path.join(self.d, 'backups')), text)
+        self.assertIn('no backup found for <serial> under <backups dir>', text)
+        self.assertNotIn(SERIAL, text)
+        self.assertNotIn(self.d, text)
 
     def test_a_process_scan_that_sees_no_process_proves_nothing(self):
         a_img = ic.build_misc_image('a')
@@ -2152,6 +2155,84 @@ class RoundEightVerifiedStates(unittest.TestCase):
         ok, text = self._check(a_img, a_img)
         self.assertFalse(ok)
         self.assertIn('processes not checked', text)
+
+    def test_round10_a_stale_heartbeat_result_never_allows_a_power_cycle_by_itself(self):
+        """The owner still holds the claim (heartbeat at uptime 2000); a checker at uptime 2901 sees it stale
+        and gets ordered steps, not a power-cycle. Then the owner resumes and starts a slow write: a fresh
+        check now gives the default, which is why only a check made after stopping every installer counts."""
+        a_img = ic.build_misc_image('a')
+        owner = self.side
+        pathlib.Path(self.dev, 'ubi0_3').write_bytes(a_img)
+        bdir = tempfile.mkdtemp(dir=self.d)
+        pathlib.Path(bdir, 'misc.img').write_bytes(a_img)
+        checker = self._side('su', stage='stage-su')
+        checker.backup_dir = bdir
+        pathlib.Path(self.proc, 'uptime').write_text('2901.00 0\n')
+        ok, text = advise_of(checker)
+        self.assertTrue(ok, text)
+        self.assertIn('Do not power-cycle on the strength of this result', text)
+        i1 = text.index('1. Stop the installer on every computer')
+        i2 = text.index('2. Run the same command with --check-pop again')
+        i3 = text.index('3. Power-cycle the Pop only if that new check')
+        self.assertLess(i1, i2)
+        self.assertLess(i2, i3)
+        self.assertNotIn('power-cycling the Pop is safe', text)
+        # The owner resumes before being stopped.
+        owner._last_beat -= 901
+        RoundThreeWrites._slow_writer(self, 2)
+        with RoundFourClaim._short(self), \
+                mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, boot_b=self.ebs['boot_b'])):
+            with self.assertRaises(ic.StillWriting):
+                owner.write_volume('boot_b', b'BOOTB-IMG')
+        owner.release()
+        ok, text = advise_of(checker)
+        self.assertFalse(ok)
+        self.assertIn(DEFAULT_WORDS, text)
+
+    def test_round10_a_live_holder_keeps_its_heartbeat_fresh_end_to_end(self):
+        """Timed, with shortened intervals: while a live holder pushes slowly and then waits on a slow
+        writer, its heartbeat (measured in the Pop's uptime) never gets older than the stale limit."""
+        import threading
+        owner = self.side
+        uptime = pathlib.Path(self.proc, 'uptime')
+        claim_owner = pathlib.Path(owner.claim_dir, 'owner')
+        start = time.monotonic()
+        stop = threading.Event()
+        ages = []
+
+        def clock_and_watch():
+            while not stop.is_set():
+                now = 1000 + (time.monotonic() - start)
+                uptime.write_text('%.2f 0\n' % now)
+                try:
+                    beat = float(claim_owner.read_text().split()[2])
+                    ages.append(now - beat)
+                except (OSError, IndexError, ValueError):
+                    pass
+                time.sleep(0.05)
+        uptime.write_text('1000.00 0\n')
+        owner.beat()
+        t = threading.Thread(target=clock_and_watch)
+        t.start()
+        try:
+            orig_push = owner.root.push
+
+            def slow_push(local, remote, timeout=0):
+                time.sleep(1.0)
+                orig_push(local, remote, timeout)
+            owner.root.push = slow_push
+            RoundThreeWrites._slow_writer(self, 2)
+            with mock.patch.object(ic, 'HEARTBEAT_S', 0.2), \
+                    mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, tee2=self.ebs['tee2'])):
+                owner.write_volume('tee2', b'T5C')
+        finally:
+            stop.set()
+            t.join()
+        self.assertGreater(time.monotonic() - start, 3.0)
+        self.assertTrue(ages)
+        # The longest gap is the slow push (about 1 s) plus one refresh interval: well under a stale limit
+        # scaled the same way (2.5 s here for 900 s on a unit).
+        self.assertLess(max(ages), 2.5, max(ages))
 
     def test_round9_state_two_does_not_promise_techo5(self):
         a_img = ic.build_misc_image('a')
@@ -2283,6 +2364,23 @@ class RoundEightCheckPop(unittest.TestCase):
             for c in calls:
                 self.assertNotIn('root', c[-1:], label)
                 self.assertNotIn('push', c, label)
+
+    def test_round10_check_pop_output_is_shareable(self):
+        bid = '11111111-2222-3333-4444-555555555555'
+        facts = {'boot': bid, 'uptime': 3000.0, 'running': False, 'marked': [], 'corrupted': [],
+                 'claim': [['abcdef0123456789', bid, '100.0']],
+                 'pending': [['/data/local/tmp/techo5-churro', 'boot_b', bid, 'fedcba9876543210']],
+                 'misc_sha': '0' * 64, 'misc_head': ic.build_misc_image('a')[:1024]}
+        with mock.patch.object(ic.FireOsSide, 'pop_state', return_value=facts):
+            code, text, _ = self._run(self.READY)
+        self.assertEqual(code, ic.CHECK_EXIT_DEFAULT)
+        for secret in (SERIAL, 'abcdef0123456789', 'fedcba9876543210', bid):
+            self.assertNotIn(secret, text, secret)
+        # No host path (the --backups folder lives under the host's temp folder here).
+        import re as _re
+        self.assertIsNone(_re.search(r'(^|[\s(])' + _re.escape(tempfile.gettempdir()) + '/', text))
+        self.assertIn('<serial>', text)
+        self.assertIn('<backups dir>', text)
 
     def test_exit_status_3_for_the_default_and_0_for_a_verified_state(self):
         unknown = {'boot': None, 'uptime': None, 'running': None, 'marked': None, 'corrupted': None,

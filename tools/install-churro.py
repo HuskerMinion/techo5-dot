@@ -1592,8 +1592,32 @@ def run_check_pop(a):
     side = FireOsSide(AdbRoot(ser, a.adb, mode), ser)
     side.backup_dir = os.path.join(a.backups, ser)
     facts = side.pop_state()
-    for k in ('boot', 'running', 'marked', 'corrupted', 'claim', 'pending', 'misc_sha'):
-        note('%-10s %s' % (k, 'unknown' if facts[k] is None else facts[k]))
+    # Shareable: no serial, no local path, no claim or marker tokens, no boot IDs.
+    note('%-10s %s' % ('boot ID', 'read' if facts['boot'] else 'unknown'))
+    note('%-10s %s' % ('writer', 'unknown' if facts['running'] is None else
+                       ('ubiupdatevol running' if facts['running'] else 'none running')))
+    for k in ('marked', 'corrupted'):
+        note('%-10s %s' % (k, 'unknown' if facts[k] is None else (', '.join(facts[k]) or 'none')))
+    if facts['claim'] is None:
+        note('%-10s unknown' % 'claim')
+    else:
+        for c in facts['claim'] or [None]:
+            if c is None:
+                note('%-10s none' % 'claim')
+                continue
+            when = 'earlier boot' if len(c) >= 2 and other_boot(c[1], facts['boot']) else 'this boot'
+            age = ''
+            try:
+                age = ', heartbeat %d s old' % int(facts['uptime'] - float(c[2]))
+            except (IndexError, TypeError, ValueError):
+                age = ', heartbeat not readable'
+            note('%-10s held (%s%s)' % ('claim', when, age))
+    if facts['pending'] is None:
+        note('%-10s unknown' % 'PENDING')
+    for p in facts['pending'] or []:
+        when = 'earlier boot' if len(p) >= 3 and other_boot(p[2], facts['boot']) else 'this boot or unknown'
+        note('%-10s in %s (%s)' % ('PENDING', p[0], when))
+    note('%-10s %s' % ('misc', 'read whole' if facts['misc_sha'] else 'not read whole'))
     if facts['misc_head'] is not None and len(facts['misc_head']) >= 0x368:
         note('%-10s %s' % ('misc slot', facts['misc_head'][0x360:0x368].hex()))
     for p in facts.get('pending') or []:
@@ -2138,7 +2162,7 @@ def mid_update_hint(name):
                        '/dev/ubi0_<N>` (N from /sys/class/ubi/ubi0/ubi0_*/name) empties it and clears the marker; '
                        'then run the installer again' % name)
     return base + ('%s is not a slot-B volume: do not write it by hand; keep the Pop on slot A and ask for help '
-                   'in the TECHO5 issues with the installer output' % name)
+                   'in the TECHO5 issues with the output of the same command with --check-pop' % name)
 
 
 def one_sha(out, label):
@@ -2538,8 +2562,8 @@ def known_misc_images(bdir):
     unit's backup folder (each checked against the unit when it was pulled): the copy itself, and the
     slot-A and slot-B images build_misc_image makes from it. {'a': set, 'b': set}."""
     known = {'a': set(), 'b': set()}
-    missing = ('no backup found for serial %s under %s, so misc cannot be verified'
-               % (os.path.basename(bdir or '') or '?', os.path.dirname(bdir or '') or '?'))
+    # Shareable wording: no serial and no local path (the output may be posted to the TECHO5 issues).
+    missing = 'no backup found for <serial> under <backups dir> (--backups), so misc cannot be verified'
     if not bdir or not os.path.isdir(bdir):
         known['missing'] = missing
         return known
@@ -2646,10 +2670,18 @@ def advise(f, known):
             found.append('misc (record %s) is not an image this installer can account for' % rec)
     if ok and misc_record_selects_a(rec) and msha in known['a']:
         if stopped_holder:
-            return True, ('An install still holds the claim but has not refreshed it for over %d minutes, nothing is '
-                          'writing, no volume is marked, and misc reads back whole as a known slot-A image (%s). Make '
-                          'sure the installer is not running on any computer (close it). Then power-cycling the Pop '
-                          'is safe: it starts slot A (Fire OS) and clears the claim.' % (STALE_HEARTBEAT_S // 60, rec))
+            # This result was read while the holder might still come back, so it never allows a power-cycle by
+            # itself: only a fresh check, made after every installer was stopped, can.
+            return True, ('An install still holds the claim but has not refreshed it for over %d minutes; nothing is '
+                          'writing, no volume is marked, and misc reads back whole as a known slot-A image (%s). Do '
+                          'not power-cycle on the strength of this result. In this order: 1. Stop the installer on '
+                          'every computer that may be running it, including one that is asleep or paused (close it). '
+                          '2. Run the same command with --check-pop '
+                          'again. 3. Power-cycle the Pop only if that new check, made after step 1, gives this same '
+                          'result (exit status 0); it starts slot A (Fire OS) and clears the claim. If any installer '
+                          'ran or resumed during or after that check, discard it and start again from step 1 (a '
+                          'resumed installer refreshes the claim, and the check then gives the default).'
+                          % (STALE_HEARTBEAT_S // 60, rec))
         return True, ('Nothing is writing or holding the unit, no volume is marked, and misc reads back whole as a '
                       'known slot-A image (%s): power-cycling the Pop starts slot A (Fire OS).' % rec)
     if stopped_holder:
@@ -2667,7 +2699,9 @@ def advise(f, known):
                    'issues with that output. Found: %s.' % ('; '.join(found) or 'nothing unusual'))
 
 
-# A live claim holder refreshes its heartbeat at least this often (seconds of host time).
+# A claim holder refreshes its heartbeat before a command once this long (seconds of host time) has passed
+# since the last refresh. It is opportunistic: a holder that runs no command (stopped, asleep, waiting
+# outside the unit) does not refresh, which is what lets the heartbeat go stale.
 HEARTBEAT_S = 30
 # A claim whose heartbeat is older than this (seconds of Pop uptime) counts as its holder having stopped,
 # for the advice only: nothing ever takes, deletes or overrides a claim because of it.
@@ -2786,9 +2820,9 @@ class FireOsSide:
 
     def beat(self):
         """Refresh the claim's heartbeat (its token, boot ID and the Pop's uptime), only while it is still
-        this run's. Called before any command once HEARTBEAT_S have passed, so a live holder, also one waiting
-        on a writer (polled every few seconds), never goes HEARTBEAT_S without one. The heartbeat is read
-        only by the advice; nothing takes or deletes a claim by it."""
+        this run's. Called before a command once HEARTBEAT_S have passed since the last refresh (including the
+        polls while waiting on a writer), so it is refreshed only while the holder is running commands. The
+        heartbeat is read only by the advice; nothing takes or deletes a claim by it."""
         self._last_beat = time.monotonic()
         lock = self.claim_dir
         try:
@@ -3988,7 +4022,7 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
         refuse_unsupported_chain(bdir)
 
         misc_path = current_misc[-1] if current_misc else os.path.join(bdir, 'misc.img')
-        side.misc_source = mask_serial(misc_path, serial)
+        side.misc_source = '<backups dir>/<serial>/' + os.path.basename(misc_path)
         unit_misc = pathlib.Path(misc_path).read_bytes()
         note_kept_boot_command(unit_misc)
         if not misc_record_selects_a(live_misc_rec):

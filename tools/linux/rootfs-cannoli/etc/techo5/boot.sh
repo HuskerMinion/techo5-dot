@@ -95,6 +95,19 @@ say() {
 }
 say "slot $SLOT release $($BB cat /etc/techo5-release 2>/dev/null)"
 
+# mark_recovery: tells the next start this one left a slot on trial (restart-reason, read and removed
+# above), as root on shared userdata: a symlink already there is removed first, and if it can't be,
+# nothing is written, so a link left in its place is not followed out of /data/techo5-linux.
+mark_recovery() {
+	f=/data/techo5-linux/restart-reason
+	[ -d /data/techo5-linux ] || return 0
+	if [ -L "$f" ]; then
+		$BB rm -f "$f" 2>/dev/null
+		[ -L "$f" ] && return 0
+	fi
+	echo recovery > "$f"
+}
+
 # --- Userdata and the store: moved in by the ramdisk; mounted here only if they were not.
 mounted /data || $BB mount -t ubifs -o noatime ubi0:userdata /data 2>/dev/null
 mounted /data && $BB mkdir -p /data/techo5-linux
@@ -359,8 +372,7 @@ if [ -n "$TRIAL" ]; then
 			exit 0
 		fi
 		say "slot $SLOT on trial not ready after ${READY_DEADLINE}s; restarting to leave it"
-		[ -L /data/techo5-linux/restart-reason ] && $BB rm -f /data/techo5-linux/restart-reason
-		echo recovery > /data/techo5-linux/restart-reason
+		mark_recovery
 		$BB sync
 		$BB sleep 2
 		$BB reboot -f
@@ -496,7 +508,7 @@ say "ready at $($BB date)"
 				echo "techo5-cannoli boot: slot $SLOT on trial never became healthy; held for maintenance, not restarting" > /dev/kmsg
 			else
 				echo "techo5-cannoli boot: slot $SLOT on trial never became healthy; restarting to leave it" > /dev/kmsg
-				[ -d /data/techo5-linux ] && echo recovery > /data/techo5-linux/restart-reason
+				mark_recovery
 				$BB sync
 				$BB sleep 2
 				$BB reboot

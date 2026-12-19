@@ -74,12 +74,13 @@ class TrialBoot(unittest.TestCase):
         say = between(src, 'BOOTLOG=\n', '\n}\n')
         trial = between(src, 'TRIAL=\n', '\nfi\n')
         deadline = between(src, 'READY_DEADLINE=', ') < /dev/null &\nfi\n')
+        mark = between(src, 'mark_recovery() {', '\n}\n')
         with open(os.path.join(self.tmp.name, 'uptime'), 'w') as f:
             f.write('12.34 20.00\n')
         if state is not None:
             with open(os.path.join(self.store, 'slots', 'a.state'), 'w') as f:
                 f.write(state + '\n')
-        script = '\n'.join(['BB=%s' % self.bb, 'S=%s' % self.store, 'SLOT=a', self.paths(say), extra,
+        script = '\n'.join(['BB=%s' % self.bb, 'S=%s' % self.store, 'SLOT=a', self.paths(say), self.paths(mark), extra,
                             self.paths(trial), 'say "before the network"', self.paths(deadline), 'wait',
                             'echo "trial=[$TRIAL] bootlog=[$BOOTLOG]"'])
         r = subprocess.run(self.shell + ['-c', script], env=dict(os.environ, CALLS=self.calls),
@@ -121,6 +122,28 @@ class TrialBoot(unittest.TestCase):
                 self.assertEqual(log.count('<ipv6>'), 9, log)
                 self.assertIn('<ipv6> <ipv6> <ipv6> v4 <ipv4>', log)
                 os.remove(os.path.join(self.data, 'first-boot.log'))
+
+    def test_the_restart_reason_never_follows_a_link(self):
+        # Both restarts that leave a trial (the deadline and the never-healthy check) mark it through
+        # mark_recovery, which removes a symlink first and writes nothing if it can't.
+        for board in BOARDS:
+            with self.subTest(board=board):
+                src = boot_sh(board)
+                self.assertEqual(src.count('mark_recovery\n'), 2, 'both restart paths use mark_recovery')
+                self.assertNotIn('echo recovery > /data/techo5-linux/restart-reason\n\t\t\t', src)
+                outside = os.path.join(self.tmp.name, 'outside')
+                with open(outside, 'w') as f:
+                    f.write('kept\n')
+                reason = os.path.join(self.data, 'restart-reason')
+                os.symlink(outside, reason)
+                mark = self.paths(between(src, 'mark_recovery() {', '\n}\n'))
+                r = subprocess.run(self.shell + ['-c', 'BB=%s\n%s\nmark_recovery' % (self.bb, mark)],
+                                   env=dict(os.environ, CALLS=self.calls), capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.read(outside), 'kept\n')
+                self.assertFalse(os.path.islink(reason))
+                self.assertEqual(self.read(reason), 'recovery\n')
+                os.remove(reason)
 
     def test_a_committed_slot_writes_nothing_there(self):
         for board in BOARDS:

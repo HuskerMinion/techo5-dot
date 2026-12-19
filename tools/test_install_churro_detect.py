@@ -484,7 +484,7 @@ class MainPaths(unittest.TestCase):
         return h._base_args() + [
             '--ro-fit', h.ro_fit, '--boot-fit', h.boot_fit, '--rootfs', h.rootfs,
             '--wifi', 'TestNet', '--wifi-passphrase-file', h.pw_file,
-            '--ssh-key', h.ssh_pub, '--name', 'Office Pop', '--force',
+            '--ssh-key', h.ssh_pub, '--name', 'Office Pop', '--force', '--untested-route',
         ]
 
     def _stand_ins(self, flashed, events, window_state='access-loader', window_facts=None):
@@ -1198,7 +1198,8 @@ class RoundTwo(unittest.TestCase):
     def _mode_args(self, *mode):
         h = self.h
         return h._base_args() + ['--ro-fit', h.ro_fit, '--boot-fit', h.boot_fit, '--wifi', 'TestNet',
-                                 '--wifi-passphrase-file', h.pw_file, '--ssh-key', h.ssh_pub, '--force'] + list(mode)
+                                 '--wifi-passphrase-file', h.pw_file, '--ssh-key', h.ssh_pub, '--force',
+                                 '--untested-route'] + list(mode)
 
     def test_p1_1_newer_chain_refused_in_every_mode_before_any_write_or_wipe(self):
         det = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-newer'))
@@ -2552,6 +2553,76 @@ class RoundSevenLostRoot(unittest.TestCase):
         err, events, flashed, _ = self._run('CHECKED')
         self.assertIsNone(err)
         self.assertIn(('window', 'access'), events)
+
+
+
+class UntestedRouteGate(unittest.TestCase):
+    """Paths (a) and (b) write only with --untested-route; without it a detected unit gets the message and
+    nothing is written, while a dry run and --backup-only go on and say the route is flag-gated."""
+
+    setUp = MainPaths.setUp
+    _stand_ins = MainPaths._stand_ins
+    _main = MainPaths._main
+    _fireos = MainPaths._fireos
+    _fireos_main = MainPaths._fireos_main
+
+    def _args(self, *extra):
+        h = self.h
+        return h._base_args() + ['--ro-fit', h.ro_fit, '--boot-fit', h.boot_fit, '--rootfs', h.rootfs,
+                                 '--wifi', 'TestNet', '--wifi-passphrase-file', h.pw_file,
+                                 '--ssh-key', h.ssh_pub, '--name', 'Office Pop', '--force'] + list(extra)
+
+    def test_without_the_flag_paths_a_and_b_write_nothing(self):
+        det_a = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-factory'))
+        with self._main(det_a) as (flashed, verified, _, events):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.main(self._args())
+            self.assertFalse(ic.back_up_unit_ro.called)
+        self.assertIn('has not been tested on a real unit yet', str(ctx.exception))
+        self.assertIn('--untested-route', str(ctx.exception))
+        self.assertIn('--check-pop', str(ctx.exception))
+        self.assertEqual((flashed, verified, events), ([], [], []))
+
+        det_b = ic.detection('rooted', serial=SERIAL, root='su')
+        with self._fireos_main(det_b) as (written, events, flashed, _):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.main(self._args())
+        self.assertIn('path (b)', str(ctx.exception))
+        self.assertEqual((written, events, flashed), ([], [], []))
+
+        # The USB route landing in an unlocked fastboot (c -> a) stops before its backup too.
+        with self._main(ic.detection('none'), 'unlocked', facts_of('unlocked-factory')) as (flashed, verified, _, ev):
+            with self.assertRaises(techo5lib.Fail):
+                ic.main(self._args())
+            self.assertFalse(ic.back_up_unit_ro.called)
+        self.assertEqual((flashed, verified), ([], []))
+
+    def test_dry_run_and_backup_only_say_the_route_is_flag_gated(self):
+        h = self.h
+        det_a = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-factory'))
+        out = io.StringIO()
+        with self._main(det_a), contextlib.redirect_stdout(out):
+            ic.main(h._base_args() + ['--dry-run'])
+        self.assertIn('needs --untested-route', out.getvalue())
+        self.assertIn('path (a)', out.getvalue())
+        det_b = ic.detection('rooted', serial=SERIAL, root='su')
+        out = io.StringIO()
+        with self._fireos_main(det_b) as (written, events, _, _), contextlib.redirect_stdout(out):
+            ic.main(h._base_args() + ['--wifi', 'TestNet', '--wifi-passphrase-file', h.pw_file,
+                                      '--ssh-key', h.ssh_pub, '--backup-only'])
+        self.assertIn('needs --untested-route', out.getvalue())
+        self.assertIn(('backup',), events)
+        self.assertEqual(written, [])
+
+    def test_with_the_flag_a_warning_comes_before_any_write(self):
+        det_a = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-factory'))
+        out = io.StringIO()
+        with self._main(det_a) as (flashed, _, _, _), contextlib.redirect_stdout(out):
+            ic.main(self._args('--untested-route'))
+        text = out.getvalue()
+        self.assertIn('WARNING: --untested-route', text)
+        self.assertLess(text.index('WARNING: --untested-route'), text.index('flashing'))
+        self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'tee2', 'uboot_b', 'misc'])
 
 
 

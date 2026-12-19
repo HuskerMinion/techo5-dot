@@ -1416,7 +1416,7 @@ def refuse_state(det):
         fail("this Pop's fastboot is Amazon's own and locked (version-bootloader %r, secure %r, unlock_status "
              "%r), and it is not the factory 2023 boot chain the USB route works on. Nothing was written; the "
              "Pop boots Fire OS as before. TECHO5 goes on from a Pop that is already unlocked or rooted; for "
-             "unlocking, see the XDA Echo threads and firebreak. %s"
+             "unlocking, see the XDA Echo threads and firebreak; %s"
              % (facts.get('version-bootloader'), facts.get('secure'), facts.get('unlock_status'), DOCS_HINT))
     if st == 'locked-factory':
         fail("TECHO5's RAM access loader did not take over: the fastboot that answered is Amazon's locked one "
@@ -1585,6 +1585,34 @@ CHECK_EXIT_VERIFIED, CHECK_EXIT_DEFAULT, CHECK_EXIT_NOT_READ, CHECK_EXIT_AFTER_S
 AFTER_STEPS = 'after-steps'
 NO_CHECK_ADVICE = ('Leave the Pop powered and do not restart it; ask for help in the TECHO5 issues with this '
                    '--check-pop output')
+
+
+UNTESTED_ROUTE_TEXT = {
+    'a': "path (a), through the Pop's own unlocked fastboot",
+    'b': 'path (b), from a rooted Fire OS',
+}
+
+
+def untested_route_gate(a, path):
+    """Paths (a) and (b) write slot B by routes that have not been run on a real unit yet, so their writes
+    are behind --untested-route. A dry run and --backup-only (which write nothing to flash) go on and say
+    so; any other run stops here with nothing written, unless the flag is given, and then it warns."""
+    what = UNTESTED_ROUTE_TEXT[path]
+    if a.dry_run or a.backup_only:
+        note('note: writing through %s has not been tested on a real unit yet; an install that way needs '
+             '--untested-route' % what)
+        return
+    if not a.untested_route:
+        fail('this Pop was detected for %s, which has not been tested on a real unit yet, so the installer does '
+             'not write through it. Nothing was written. Instead: if this is a factory 2023 Pop, unplug it, run the '
+             'same command with nothing on fastboot or adb and plug it in when asked (the USB route, path c); '
+             'otherwise report on the techo5-dot issue with the output of the same command with --check-pop '
+             '(a Pop on Fire OS) or --dry-run. To write through this route anyway, add --untested-route; %s'
+             % (what, DOCS_HINT))
+    note('WARNING: --untested-route: writing through %s, which has not been tested on a real unit yet. Every '
+         'check still runs, and the installer stops on the first one that fails.' % what)
+    confirm(a.force, ['--untested-route: this writes slot B through %s, not yet tested on a real unit.' % what],
+            word='UNTESTED')
 
 
 def run_check_pop(a):
@@ -3633,6 +3661,9 @@ def parse_args(argv=None):
                     help='skip interactive confirmation in non-interactive runs')
 
     ap.add_argument('--adb', default='adb', help='adb to look for a rooted Fire OS with (path b)')
+    ap.add_argument('--untested-route', action='store_true',
+                    help="allow writing through path (a) (the Pop's own fastboot) or path (b) (rooted Fire OS); "
+                         'neither has been tested on a real unit yet')
     ap.add_argument('--adb-root', action='store_true',
                     help="let the installer try su, then `adb root`, when the Pop's adb shell is not root "
                          '(changes adb on the unit, writes no flash; never during --dry-run)')
@@ -3731,6 +3762,8 @@ def main(argv=None):
         refuse_if_fireos_install_left(a.adb, det['serial'])
     if path == 'a' and not det['facts'].get('version-bootloader'):
         fail('the unlocked fastboot did not report version-bootloader; nothing was written')
+    if path in ('a', 'b'):
+        untested_route_gate(a, path)
 
     need_exes = ['aarch64-linux-gnu-as', 'aarch64-linux-gnu-objcopy', 'aarch64-linux-gnu-gcc']
     if not a.dry_run:
@@ -3842,6 +3875,7 @@ def main(argv=None):
             show_detection(det)
             if det['path'] != 'a':
                 refuse_state(det)
+            untested_route_gate(a, 'a')
             if not a.backup_only:
                 confirm(a.force, [
                     "The USB upload ended in this Pop's own fastboot, which reports unlocked (%s)."

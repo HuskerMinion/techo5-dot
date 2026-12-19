@@ -325,10 +325,13 @@ if ($PrebuiltArm64Churro) {
 }
 $env:GOOS = 'linux'; $env:GOARCH = 'arm'; $env:GOARM = '7'; $env:CGO_ENABLED = '0'
 try {
-    # btbridge on its own, for the Echo Dot 5th gen's rescue Bluetooth payload (build-cannoli-bt-payload.py):
-    # the root filesystems run the one inside echod (echod/cmd/internal/multicall), through a hard link.
+    # btbridge on its own, for the Echo Dot 5th gen's rescue Bluetooth payload: build-cannoli-bt-payload.py and
+    # install-cannoli.py read build/btbridge/btbridge, not bin/. The root filesystems run the one inside echod
+    # (echod/cmd/internal/multicall), through a hard link.
+    $btDir = Join-Path (Join-Path $root 'build') 'btbridge'
+    New-Item -ItemType Directory -Force -Path $btDir | Out-Null
     Push-Location (Join-Path $Techo5 'echod')
-    & $Go build -trimpath -ldflags '-s -w' -o (Join-Path (Join-Path $root 'bin') 'btbridge') ./cmd/btbridge
+    & $Go build -trimpath -ldflags '-s -w' -o (Join-Path $btDir 'btbridge') ./cmd/btbridge
     if ($LASTEXITCODE -ne 0) { throw 'btbridge build failed' }
     Pop-Location
     Push-Location $root

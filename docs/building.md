@@ -68,7 +68,7 @@ In bash (Linux, macOS, or Git Bash on Windows):
 ```
 export GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0
 (cd ../techo5/echod && go build -tags dot -o ../../techo5-dot/bin/echod-dot ./cmd/echod)
-(cd ../techo5/echod && go build -o ../../techo5-dot/bin/btbridge ./cmd/btbridge)   # for the Echo Dot 5th gen's rescue Bluetooth payload
+(cd ../techo5/echod && go build -o ../../techo5-dot/build/btbridge/btbridge ./cmd/btbridge)   # for the Echo Dot 5th gen's rescue Bluetooth payload (read from build/btbridge/, not bin/)
 go build -o bin/wmtup ./cmd/wmtup
 go build -o bin/ubiblock ./cmd/ubiblock   # for install-cannoli.py from TWRP and cannoli-boot-default.py --ssh
 unset GOOS GOARCH GOARM CGO_ENABLED

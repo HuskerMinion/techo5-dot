@@ -108,6 +108,18 @@ class TrialBoot(unittest.TestCase):
                 self.assertIn('12.34 slot a: before the network', log)
                 os.remove(os.path.join(self.data, 'first-boot.log'))
 
+    def test_the_log_keeps_times_and_drops_every_ipv6_form(self):
+        line = ('say "ready at 2026-12-19 12:34:56; v6 2001:db8:0:0:0:0:0:7 2001:db8::7 fe80::1%wlan0 '
+                '::1 2001:db8::/32 ::ffff:192.0.2.9 v4 192.0.2.9"')
+        for board in BOARDS:
+            with self.subTest(board=board):
+                self.run_boot(board, 'trial 1', extra='BOOTLOG=%s/first-boot.log\n' % self.data + line)
+                log = self.log()
+                self.assertIn('ready at 2026-12-19 12:34:56;', log)
+                self.assertNotRegex(log, r'[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f]*:|::|wlan0|192\.0\.2')
+                self.assertEqual(log.count('<ipv6>'), 6, log)
+                os.remove(os.path.join(self.data, 'first-boot.log'))
+
     def test_a_committed_slot_writes_nothing_there(self):
         for board in BOARDS:
             for state in ('good', None):
@@ -229,6 +241,16 @@ class NetTrace(unittest.TestCase):
             with open(path) as f:
                 got = f.read()
         self.assertRegex(got, r'^\S+ techo5-net: mac <mac> v6 <ipv6> <ipv6> v4 <ipv4>\n$')
+        # A clock time is not an address: it stays, and every real form of an address still goes.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'first-boot.log')
+            env = dict(os.environ, T5_BOOT_LOG=path)
+            r = subprocess.run(self.shell + ['-c', fns + '\ntrace "ready at 12:34:56 on 2026-12-19 v6 2001:db8:0:0:0:0:0:7 2001:db8::7 fe80::1%wlan0 ::1 2001:db8::/32"'],
+                               env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(path) as f:
+                got = f.read()
+        self.assertRegex(got, r'^\S+ techo5-net: ready at 12:34:56 on 2026-12-19 v6 <ipv6> <ipv6> <ipv6> <ipv6> <ipv6>/32\n$')
         # The network's name is never handed to the log at all.
         self.assertNotRegex(between(src, 'lease() {', '\n}\n'), r'trace "address[^"]*ssid')
         self.assertNotIn('say "address $IP on', src)

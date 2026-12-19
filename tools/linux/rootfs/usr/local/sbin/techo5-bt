@@ -2,7 +2,7 @@
 # techo5-bt: Bluetooth on the Echo Dot, started once by boot.sh in the background.
 #
 # The chip's Bluetooth side is the vendor driver's raw H4 node, /dev/stpbt. btbridge (TECHO5
-# cmd/btbridge) turns it into hci0 through the kernel's virtual HCI driver, and BlueZ runs on top:
+# echod/cmd/btbridge) turns it into hci0 through the kernel's virtual HCI driver, and BlueZ runs on top:
 # bluetoothd for pairing and connections, bluez-alsa for A2DP, which the daemon plays into. The
 # daemon's Home Assistant proxy listens on hci0 alongside them. All of it needs a kernel with
 # CONFIG_BT and CONFIG_BT_HCIVHCI (tools/linux/build-kernel.sh); on the stock kernel there is no
@@ -163,7 +163,7 @@ else
 # The bridge, restarted if it exits (a chip reset ends it).
 ( while true; do
 	# -max-feature-page 1: this controller claims a second extended features page and refuses to read
-	# it, which the 3.18 kernel takes as a failed init (cmd/btbridge/h4.go).
+	# it, which the 3.18 kernel takes as a failed init (echod/cmd/internal/btbridge/h4.go).
 	# -accept-as-peripheral: asked for a role switch when it accepts a phone's connection, it leaves
 	# the link unable to authenticate, and no phone could connect to play to the Dot.
 	btbridge -bdaddr "$bdaddr" -max-feature-page 1 -accept-as-peripheral $LEGACY_ADV >> $LOG/btbridge.log 2>&1

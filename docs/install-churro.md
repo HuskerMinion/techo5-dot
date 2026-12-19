@@ -23,6 +23,7 @@ there.
 | Fire OS on adb with a root shell (adbd as root; `su` or `adb root` only with `--adb-root`) | **(b)** back up, write, and verify slot B from Fire OS over adb |
 | Nothing on fastboot or adb, Fire OS on adb without root, or Amazon's locked fastboot on the factory 2023 U-Boot (`2019.04-g566fab8`) | **(c)** the USB route at power-on (BL2 window and TECHO5's RAM access loader) |
 | Amazon's locked fastboot on any other U-Boot | **(d)** stop; nothing is written |
+| After the USB upload, TECHO5's own RAM loader answers (its version marker, `U-Boot 2019.04-t...`) but its boot settings are missing | stop before any kernel is started; nothing is written |
 | Lock answers that disagree, a `getvar` that fails without a bootloader answer, or TECHO5's own slot-B U-Boot (`getvar t5` answers) | stop; nothing is written |
 
 - **Path (c) is the route TECHO5 has been run on**: the factory boot chain (U-Boot `2019.04-g566fab8` and the
@@ -35,16 +36,20 @@ there.
   `current-slot` follows `misc`, so it is not separate proof of what booted; what keeps slot A bootable is
   the stock factory `uboot_a`. A U-Boot that does not report `current-slot` stops path (a) after the
   backup. Otherwise they stop after the backup with nothing written.
-- **The newer boot chain is not written to.** On the newer BL2 that
-  [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141) met, TECHO5's RAM access loader
-  ends in Amazon's own fastboot; whether that BL2 starts TECHO5's slot-B loader from flash has not been
-  tried, and a refused loader may leave no way back over USB. On such a Pop the installer can take a backup
+- **The newer boot chain is not written to.** On the newer boot chain that
+  [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141) met (U-Boot `2019.04-g0a0a16d`),
+  BL2 does run TECHO5's RAM access loader (shown there by changing the loader's version string), but the
+  loader's boot settings do not take, and starting a kernel from it resets the Pop inside U-Boot. The
+  installer now builds that loader with its own version marker of the same length (`U-Boot 2019.04-t...`), so
+  it knows when its loader is the one answering; then it stops before trying to start any kernel, with
+  nothing written, and the Pop starts Fire OS after a power cycle. Booting TECHO5 from that U-Boot is not
+  supported yet. Whether that BL2 starts TECHO5's slot-B loader from flash has not been tried either, and a
+  refused loader may leave no way back over USB. On such a Pop the installer can take a backup
   (`--backup-only`, through an unlocked fastboot or a rooted Fire OS) and stops before any write or wipe, in
   every mode (`--select-a`, `--restore`, and `--update-kernel` included).
-- **If the USB upload ends in a fastboot that is not TECHO5's loader**, the installer reads it: locked is (d).
-  Going on as path (a) from there applies only to an unlocked fastboot on a U-Boot other than TECHO5's own
-  loader's version, which in practice rarely happens: a factory Pop runs TECHO5's loader, and an updated Pop's
-  own U-Boot has that loader's version and is on the newer boot chain anyway.
+- **If the USB upload ends in a fastboot that is not TECHO5's loader** (no marker), the installer reads it:
+  Amazon's locked fastboot is (d); an unlocked one is path (a), behind `--untested-route`, which in practice
+  rarely happens.
 - **Unlocking or rooting is not part of this installer.** See the XDA Echo threads and
   [firebreak](https://github.com/Gamer92000/firebreak); run this installer once the Pop is unlocked or rooted.
 - **Path (b) runs from Fire OS in slot A only.** A backup needs `sha256sum`, `od`, `dd`, `head`, `tail`, `tr`,
@@ -69,8 +74,20 @@ Paths (a) and (b) write slot B by routes that have not been tested on a real uni
 writes through them only with `--untested-route`. Without it, a Pop detected for path (a) or (b) gets a
 message saying so and nothing is written: if it is a factory 2023 Pop, unplug it and run the same command
 with nothing on fastboot or adb (the USB route, path c); otherwise report on the techo5-dot issue with the
-output of the same command with `--check-pop` (a Pop on Fire OS) or `--dry-run`. With `--untested-route`,
-the installer warns and asks before any write, and every check described below still runs. `--dry-run`
+output of the check or the dry run below. With `--untested-route`, the installer warns and asks you to type
+`UNTESTED` before any write, also with `--force` (which never answers it), and every check described below
+still runs.
+
+The two read-only commands, exactly (put in your own checkout paths):
+
+```bash
+python3 tools/install-churro.py --check-pop
+python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder --echo64 ../echo64 --dry-run
+```
+
+`--check-pop` is for a Pop on Fire OS (add `--adb-root` if root comes from `su`, and `--backups <folder>` if
+your backups are not in the default folder); its whole output is meant to be shared. From a dry run, post only
+its `== unit state` block and its `chosen:` and `error:` lines, which carry no paths. `--dry-run`
 reports which route would be taken and that it needs the flag; `--backup-only` writes nothing to flash and
 runs without it.
 
@@ -250,8 +267,8 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
    (`/dev/techo5-churro.claim`, shared by adbd and `su` runs, kept in memory so a restart clears it).
    Another run, in either mode, stops while it is held, and no run ever sets one aside.
    **When anything stops, the advice is the same unless the unit is in one of two checked states:** leave
-   the Pop powered, do not restart it, check it with the same command and `--check-pop` (add `--adb-root` if
-   root comes from `su`), and ask for help in the TECHO5 issues with that output. `--check-pop` uses adb only
+   the Pop powered, do not restart it, check it with `python3 tools/install-churro.py --check-pop` (add
+   `--adb-root` if root comes from `su`), and ask for help in the TECHO5 issues with that output. `--check-pop` uses adb only
    and sends only read commands; it never uploads, writes or takes the USB route, and if adb shows no Pop
    (offline, unauthorized, none) or no root shell, it says so and stops. It says more only when every check
    holds (every process read and no `ubiupdatevol` running, no `PENDING` from this boot in either staging
@@ -270,7 +287,7 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
    A, `--check-pop` does not say to power-cycle; it gives these steps, in this order:
    1. Stop the installer on every computer that may be running it, including one that is asleep or paused
       (close it): a computer that wakes up resumes its install.
-   2. Run the same command with `--check-pop` again.
+   2. Run `python3 tools/install-churro.py --check-pop` again.
    3. Power-cycle only if that new check, made after step 1, gives the same result (exit status 5) or the
       plain slot-A result (exit status 0). If any installer ran or resumed during or after it, discard it and
       start again from step 1.

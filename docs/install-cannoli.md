@@ -24,8 +24,10 @@ Keep its backups, and please open an issue with what worked and what didn't.
 > [Updates with Fire OS kept](#updates-with-fire-os-kept-in-place)
 > ([#113](https://github.com/HuskerMinion/techo5-dot/issues/113)). A unit that still has Fire OS's
 > preinstalled packs on userdata could not update in place to dot-v1.0.109 and dot-v1.0.110 either ("the new
-> root filesystem needs ... bytes once unpacked"): the root filesystem has since been made smaller to fit, see
-> [The root filesystem's size](#the-root-filesystems-size)
+> root filesystem needs ... bytes once unpacked"). From the release after dot-v1.0.110 the root filesystem
+> is smaller: an in-place update needs about 110.7 MB of room where dot-v1.0.110 needed 120.3 MB, which fits
+> such a unit. If an update still says there isn't enough room, see
+> [If an update still says there isn't enough room](#if-an-update-still-says-there-isnt-enough-room)
 > ([#1073](https://github.com/HuskerMinion/techo5/issues/1073)).
 
 [hardware-cannoli.md](hardware-cannoli.md) has the board, why the unit is pinned to Fire OS 8349 and 8888, and which
@@ -454,6 +456,39 @@ place, and the tarball is 44.1 MB instead of 48.2 MB. That is before `techo5-lib
 which should take it to about 89 MB unpacked and 106.4 MB needed. A unit on dot-v1.0.110 also gets back the
 4 MB the smaller tarball does not take. A unit's own numbers are in the update card's message when an update
 does not fit.
+
+What this means if your Echo Dot 5th gen keeps Fire OS: from the release after dot-v1.0.110, an update in
+place needs about 110.7 MB of room (the tree, a tenth more and 8 MB) where dot-v1.0.110 needed 120.3 MB. On a
+unit set up like the one in [#1073](https://github.com/HuskerMinion/techo5/issues/1073), which had 111.5 MB
+for dot-v1.0.110, the smaller release fits, with under 1 MB to spare (a little more once the smaller tarball is
+the one downloaded), so anything else that takes room on the store can still stop it. It has been installed on an Echo Dot 5th gen both into an empty slot and in place over
+dot-v1.0.110, and runs as before. Nothing changes in how you update: Home Assistant's update card installs it
+in place as described above.
+
+These numbers are the Echo Dot 5th gen's. The Echo Dot 4th gen and the Echo Pop have root filesystems and
+stores of their own sizes; their guides say what they need.
+
+#### If an update still says there isn't enough room
+
+Nothing on the unit is changed when an update is refused for room: it stays on the version it has. The update
+card says why, in one of these forms:
+
+- "update: the new root filesystem needs N bytes once unpacked and the store has M for it with the running
+  slot emptied (...)": the new tree does not fit where the running one is.
+- "update: N bytes free for the download of M bytes (and 8388608 to spare)": the tarball itself does not fit.
+
+What to do, in this order:
+
+1. If the message goes on "The store still holds boot_b-prev.img (N MB), the boot image update-boot.py kept
+   before it wrote boot_b", run `python3 tools/update-boot.py --serial <serial> --address <address>
+   --forget-previous` from this checkout (once the new `boot_b` has started TECHO5; the copy on the computer
+   stays). That frees about 12 MB, more than most units are short. Then update again from Home Assistant.
+2. If an earlier A/B update left a second, older slot beside the running one, `update-boot.py --stage
+   <rootfs.tar.gz> --dry-run` names it and offers `--drop-spare-slot` (see above).
+3. Fire OS's logs under `/data/acedropbox` can be cleared. **Do not delete `/data/davs`**: it holds the only
+   copy of the unit's non-`en-US` wake word models.
+4. If it still does not fit, please open an issue with the update card's message (its two numbers are what
+   is needed to tell how far short the unit is).
 
 This needs both a `boot_b` whose ramdisk knows `inplace-apply` and a running release whose daemon and
 `slotctl` know in-place updates (this release or later). A unit already in the field runs a release that

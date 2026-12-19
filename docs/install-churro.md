@@ -88,7 +88,7 @@ python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../l
 `--check-pop` is for a Pop on Fire OS (add `--adb-root` if root comes from `su`, and `--backups <folder>` if
 your backups are not in the default folder); its whole output is meant to be shared. From any other run (a dry
 run, `--backup-only` or an install), post only
-its `== unit state` block, its `chosen:` line and its last line, `result:`, which is fixed text with no
+its `== unit state` block, its `chosen:` line and the line beginning `result:` (not the lines after it), which is fixed text with no
 paths, serials or tokens (for any outcome it does not know it says `other error (not shareable; ask on the
 issue)`). Do not post `error:` lines: they can hold local paths. `--dry-run`
 reports which route would be taken and that it needs the flag; `--backup-only` writes nothing to flash and

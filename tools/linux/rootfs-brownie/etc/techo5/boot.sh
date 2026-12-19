@@ -92,9 +92,11 @@ echo 5 4 1 7 > /proc/sys/kernel/printk
 BOOTLOG=
 say() {
 	echo "techo5-brownie boot: $*"
-	# No network identifiers on userdata (the log may be shared): addresses and MACs replaced.
+	# No network identifiers on userdata (the log may be shared): addresses and MACs replaced, IPv6 first
+	# (with an IPv4 tail, the full form, then '::' forms, each with its zone) so the MAC and IPv4 rules
+	# never take a piece out of an IPv6 address and leave the rest.
 	[ -z "$BOOTLOG" ] || echo "$($BB cut -d' ' -f1 /proc/uptime) slot $SLOT: $*" |
-		LC_ALL=C $BB sed -E -e 's/([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}/<mac>/g' -e 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/<ipv4>/g' -e 's/[0-9A-Fa-f:]*::[0-9A-Fa-f:]*(%[A-Za-z0-9_.-]+)?/<ipv6>/g' -e 's/([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(%[A-Za-z0-9_.-]+)?/<ipv6>/g' -e 's/([0-9A-Fa-f]{1,4}:){6}<ipv4>/<ipv6>/g' >> "$BOOTLOG" 2>/dev/null
+		LC_ALL=C $BB sed -E -e 's/([0-9A-Fa-f]{0,4}:){2,7}[0-9]{1,3}(\.[0-9]{1,3}){3}(%[A-Za-z0-9_.-]+)?/<ipv6>/g' -e 's/([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(%[A-Za-z0-9_.-]+)?/<ipv6>/g' -e 's/[0-9A-Fa-f:]*::[0-9A-Fa-f:]*(%[A-Za-z0-9_.-]+)?/<ipv6>/g' -e 's/([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}/<mac>/g' -e 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/<ipv4>/g' >> "$BOOTLOG" 2>/dev/null
 	return 0
 }
 say "slot $SLOT release $($BB cat /etc/techo5-release 2>/dev/null)"

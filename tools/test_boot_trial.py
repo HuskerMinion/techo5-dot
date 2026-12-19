@@ -110,14 +110,16 @@ class TrialBoot(unittest.TestCase):
 
     def test_the_log_keeps_times_and_drops_every_ipv6_form(self):
         line = ('say "ready at 2026-12-19 12:34:56; v6 2001:db8:0:0:0:0:0:7 2001:db8::7 fe80::1%wlan0 '
-                '::1 2001:db8::/32 ::ffff:192.0.2.9 v4 192.0.2.9"')
+                '::1 2001:db8::/32 ::ffff:192.0.2.9 2001:db8:1234:56:78:9a:bc:de '
+                '2001:db8:aa:bb:cc:dd:ee:ff%eth0 fe80::ffff:198.51.100.9%eth0 v4 192.0.2.9"')
         for board in BOARDS:
             with self.subTest(board=board):
                 self.run_boot(board, 'trial 1', extra='BOOTLOG=%s/first-boot.log\n' % self.data + line)
                 log = self.log()
                 self.assertIn('ready at 2026-12-19 12:34:56;', log)
-                self.assertNotRegex(log, r'[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f]*:|::|wlan0|192\.0\.2')
-                self.assertEqual(log.count('<ipv6>'), 6, log)
+                self.assertNotRegex(log, r'[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f]*:|::|wlan0|eth0|<mac>|192\.0\.2|198\.51')
+                self.assertEqual(log.count('<ipv6>'), 9, log)
+                self.assertIn('<ipv6> <ipv6> <ipv6> v4 <ipv4>', log)
                 os.remove(os.path.join(self.data, 'first-boot.log'))
 
     def test_a_committed_slot_writes_nothing_there(self):
@@ -251,6 +253,17 @@ class NetTrace(unittest.TestCase):
             with open(path) as f:
                 got = f.read()
         self.assertRegex(got, r'^\S+ techo5-net: ready at 12:34:56 on 2026-12-19 v6 <ipv6> <ipv6> <ipv6> <ipv6> <ipv6>/32\n$')
+        # An IPv6 address is replaced whole, never a MAC- or IPv4-shaped piece of it with the rest left
+        # (techo5-dot#140): two-digit groups, a zone after the full form, an IPv4 tail with a zone.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'first-boot.log')
+            env = dict(os.environ, T5_BOOT_LOG=path)
+            r = subprocess.run(self.shell + ['-c', fns + '\ntrace "a 2001:db8:1234:56:78:9a:bc:de b 2001:db8:aa:bb:cc:dd:ee:ff%eth0 c fe80::ffff:198.51.100.9%eth0 d 0:0:0:0:0:ffff:198.51.100.9 e 02:00:5e:10:00:01 f"'],
+                               env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(path) as f:
+                got = f.read()
+        self.assertRegex(got, r'^\S+ techo5-net: a <ipv6> b <ipv6> c <ipv6> d <ipv6> e <mac> f\n$')
         # The network's name is never handed to the log at all.
         self.assertNotRegex(between(src, 'lease() {', '\n}\n'), r'trace "address[^"]*ssid')
         self.assertNotIn('say "address $IP on', src)

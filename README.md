@@ -454,7 +454,9 @@ python3 tools/install-brownie.py --rootfs techo5-brownie-rootfs-<version>.tar.gz
 ```
 
 [docs/install-brownie.md](docs/install-brownie.md) has what you need first (USB wires on the board's
-pads, once per unit), every step, and `--select-a`, which sends the unit back to Fire OS.
+pads, once per unit, or without soldering our 3D-printable
+[pogo-pin USB adapter](https://makerworld.com/en/models/3855696-echo-dot-4th-gen-solderless-pogo-pin-usb-adapter), printed and tested on our units), every step, and `--select-a`, which sends
+the unit back to Fire OS.
 
 The latest techo5-dot release carries the brownie root filesystem (`techo5-brownie-rootfs-<version>.tar.gz`)
 and its `echod-arm-brownie` daemon, so the commands above install straight from the downloaded file, and
@@ -532,7 +534,8 @@ It detects whether the unit is stock, rooted or in TWRP, unlocks it with firebre
 every UBI volume and the BL2 copies, builds and writes slot B, and waits for a healthy first boot. Once
 installed, Home Assistant updates go into the spare root filesystem slot like any other TECHO5 Dot.
 [docs/install-cannoli.md](docs/install-cannoli.md) has what you need first (USB connected to the 3×3 test
-pads under the rubber foot, straight into a computer port rather than a hub) and every step. Unlike the
+pads under the rubber foot, without soldering through our 3D-printable
+[pogo-pin guide with a pin-depth spacer](https://makerworld.com/en/models/3842885-echo-dot-5th-gen-pogo-pin-pin-depth-spacer), straight into a computer port rather than a hub) and every step. Unlike the
 Dots `install-dot.py` installs, it needs more than the release: the build inputs, the patched `wpa_supplicant` and
 `cannoli_hwfixup.ko` are built on your computer first (Linux or WSL), as that page's
 [Before the first run](docs/install-cannoli.md#before-the-first-run) says.
@@ -572,7 +575,7 @@ on Linux) and every step.
 
 For working on its USB test pads without soldering there's a 3D-printable pogo pin guide for the Pop,
 [Echo Pop pogo pin guide](https://makerworld.com/en/models/3844095-echo-pop-pogo-pin-guide#profileId-4441507)
-on MakerWorld, made by us.
+on MakerWorld, made by us and printed and tested on our units.
 
 ## Where things are
 

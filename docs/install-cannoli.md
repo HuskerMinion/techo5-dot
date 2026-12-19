@@ -545,6 +545,23 @@ Fire OS's logs under `/data/acedropbox` instead—both are safe to free.
 The TECHO5-only step below stays optional: it gives each slot a
 volume of its own and so keeps A/B updates with a rollback, at the cost of Fire OS.
 
+### Updates from the changed files only (delta)
+
+When a release publishes its per-file pack beside the tarball (`techo5-<board>-files-<version>.pack` and
+`.idx.gz`) and the unit's daemon has the delta client, the update is built in the other slot instead:
+the files the running slot already has are hard linked (under `/usr`, `/lib`, `/bin` and `/sbin`) or
+copied from it, and only the files that changed are downloaded (about 22 MB instead of the 44 MB tarball
+from v1.0.110 to v1.0.111). The new slot is checked file by file against the release's index before the
+unit switches to it, boots on trial as an A/B update does, and the slot it came from stays as the way back.
+Anything that goes wrong falls back to the tarball and the in-place update above.
+
+The other slot holds the previous release until the delta update is known to be possible (the index is
+fetched and checked, the build planned and the room found); only then is it emptied to build in. A
+connection that fails after that point, while the changed files download, leaves that slot empty, as the
+tarball path does once its download is complete: the unit keeps running the release it has, with no older
+one to roll back to until the next update. `update-boot.py --stage` needs that other slot empty when it
+shares files with the running one, and says so (`--drop-spare-slot`).
+
 ## No sound, wake word or LED ring (slot B without `cannoli_hwfixup.ko`)
 
 U-Boot leaves the ring, the amplifier and the microphone converter disabled on a slot-B boot, and

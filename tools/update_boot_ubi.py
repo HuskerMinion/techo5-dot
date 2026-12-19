@@ -757,6 +757,10 @@ def _remove_spare_slot_cmd(expected_spare, store=STORE, mark=INPLACE_MARK,
         '[ "$t" != "$b" ] && [ "$t" != "$a" ] || { echo "refused: target=$t booted=$b active=$a"; exit 1; }; '
         'st=$(cat "$S/slots/$b.state" 2>/dev/null); '
         '[ "$st" = good ] || { echo "refused: booted state=$st"; exit 1; }; '
+        # The daemon marks a slot it is building a delta update in (TECHO5 echod, slots/<x>.building):
+        # removing it under the build would only waste the update. Wait for the build to finish or fail.
+        '[ ! -e "$S/slots/$t.building" ] && [ ! -L "$S/slots/$t.building" ] || '
+        '{ echo "refused: the unit is building an update in slot $t ($S/slots/$t.building); wait for it to finish, then run again"; exit 1; }; '
         'devof() { p=$1; while [ ! -e "$p" ] && [ "$p" != / ] && [ "$p" != . ]; do p=$(dirname "$p"); done; '
         'stat -c %d "$p" 2>/dev/null; }; '
         'ds=$(devof "$S"); dt=$(devof "$S/slots/$t"); '

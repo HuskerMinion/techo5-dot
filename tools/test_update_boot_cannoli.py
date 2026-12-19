@@ -1708,6 +1708,16 @@ class DropSpareSlotGuard(unittest.TestCase):
             if no_perm is not None:
                 os.chmod(no_perm, 0o600)
 
+    def test_a_slot_the_unit_is_building_is_not_removed(self):
+        store, mark, slot_file = self._make_store()
+        open(os.path.join(store, 'slots', 'b.building'), 'w').write('v1.0.112\n')
+        mounts = self._write_mounts('mounts-building', ['/dev/root / ubifs rw 0 0'])
+        with self.assertRaises(techo5lib.Fail) as e:
+            self._run_drop(store, mark, slot_file, mounts)
+        self.assertIn('building an update in slot b', str(e.exception))
+        self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b', 'file.txt')))
+        self.assertTrue(os.path.isfile(os.path.join(store, 'slots', 'b.state')))
+
     def test_clean_slot_deleted(self):
         store, mark, slot_file = self._make_store()
         os.makedirs(os.path.join(store, 'slots', 'b', 'empty', 'deep'))

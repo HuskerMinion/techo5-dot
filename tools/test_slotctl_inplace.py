@@ -163,6 +163,31 @@ class InPlace(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIsNotNone(self.get('inplace.pending'))
 
+    def test_slots_as_a_delta_update_leaves_them_are_refused(self):
+        # Slot b as the daemon builds it: every file of slot a under sbin and usr hard linked, etc copied.
+        a = os.path.join(self.store, 'slots', 'a')
+        b = os.path.join(self.store, 'slots', 'b')
+        os.makedirs(os.path.join(a, 'usr', 'lib'), exist_ok=True)
+        for i in range(5):
+            open(os.path.join(a, 'usr', 'lib', 'lib%d.so' % i), 'w').write('library %d' % i)
+        linked = 0
+        for top, _, files in os.walk(a):
+            rel = os.path.relpath(top, a)
+            os.makedirs(os.path.join(b, rel), exist_ok=True)
+            for f in files:
+                src, dst = os.path.join(top, f), os.path.join(b, rel, f)
+                if rel.split(os.sep)[0] in ('usr', 'sbin', 'bin', 'lib'):
+                    os.link(src, dst)
+                    linked += 1
+                else:
+                    shutil.copy(src, dst)
+        self.put('slots/b.state', 'good')
+        r = self.run_ctl('inplace', self.tar)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('slot b shares %d files with the running slot a' % linked, r.stderr)
+        self.assertIsNone(self.get('inplace.pending'))
+        self.assertEqual(open(os.path.join(a, 'etc', 'techo5-release')).read(), 'old')
+
     def test_staging_is_a_rename(self):
         before = os.stat(self.tar).st_ino
         self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)

@@ -271,7 +271,8 @@ Once it's installed you rarely need USB (updates, SSH and Home Assistant all go 
 wires can come off afterward. Note which pad is which first.
 
 **Unlock** with amonet-radar v1.0.0 ([R0rt1z2's amonet, branch
-`mt8163-radar`](https://github.com/R0rt1z2/amonet/tree/mt8163-radar), release zip `amonet-radar-v1.0.0.zip`):
+`mt8163-radar`](https://github.com/R0rt1z2/amonet/tree/mt8163-radar); the release zip `amonet-radar-v1.0.0.zip` is in
+[R0rt1z2's XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-2nd-gen-2017-radar.4801290/)):
 1. Hold the action button (the dot) while you plug in the power. The ring turns blue, then white:
    that's stock fastboot.
 2. Run `fastbrick.ps1` on Windows, or `fastbrick.sh`. It prints `Exploit most likely successful!`.
@@ -304,7 +305,7 @@ adb shell twrp install /sdcard/update.zip
 The second install, after switching the active slot, puts it in the other slot as well. This is how two
 units were brought from 5.4.2.5 to Fire OS 6 and then installed
 ([techo5-dot#92](https://github.com/HuskerMinion/techo5-dot/issues/92), thanks @PhagoZ). Check the
-amonet-radar XDA thread first if you are unsure about a build.
+[amonet-radar XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-2nd-gen-2017-radar.4801290/) first if you are unsure about a build.
 
 **Back up.** The installer backs up every boot partition itself and checks each copy by md5. A full
 copy of the eMMC from TWRP is worth having too: the whole disk is about 3.9 GB and took about 30

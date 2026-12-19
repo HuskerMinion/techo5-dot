@@ -890,6 +890,7 @@ class FireOsShellOnFixtures(unittest.TestCase):
         s = ic.FireOsSide(self.LocalRoot(mode), SERIAL)
         s.stage = os.path.join(self.d, stage)
         s.claim_dir = os.path.join(self.d, 'claim')
+        s.all_stages = [os.path.join(self.d, 'stage'), os.path.join(self.d, 'stage-su')]
         s.nodes = dict(self.raw)
         s.poll_s = 0.05
         return s
@@ -1563,7 +1564,7 @@ class RoundThreeWrites(unittest.TestCase):
             try:
                 fresh.claim()
             except techo5lib.Fail as e:
-                fresh_claim_fails = 'power-cycle' in str(e)
+                fresh_claim_fails = 'selects slot A' in str(e)
             self.assertTrue(fresh_claim_fails)
             shutil.rmtree(self.side.claim_dir)
             fresh.claim()
@@ -1610,7 +1611,10 @@ class RoundFourClaim(unittest.TestCase):
                 with self.assertRaises(techo5lib.Fail) as ctx:
                     other.claim()
                 self.assertIn('holds the claim', str(ctx.exception))
-                self.assertIn('power-cycle', str(ctx.exception))
+                # A write is pending: leave it powered, never 'power-cycle' or 'slot A starts'.
+                self.assertIn('do not restart', str(ctx.exception))
+                self.assertNotIn('power-cycl', str(ctx.exception))
+                self.assertNotIn('starts slot A', str(ctx.exception))
                 with self.assertRaises(techo5lib.Fail):
                     other.write_volume('tee2', b'T5C')
                 self.assertTrue(os.path.exists(staged), other.root.mode)
@@ -1645,7 +1649,7 @@ class RoundFourClaim(unittest.TestCase):
         with self.assertRaises(techo5lib.Fail) as ctx:
             two.claim()
         self.assertIn('before the Pop last restarted', str(ctx.exception))
-        self.assertIn('power-cycle', str(ctx.exception))
+        self.assertIn('selects slot A', str(ctx.exception))
 
     def test_every_stage_change_start_and_cleanup_reads_the_claim_back(self):
         """If the claim no longer holds this run's token, the run stops before touching the stage."""
@@ -1787,6 +1791,7 @@ class RoundFiveInstallOrder(unittest.TestCase):
                 with self.assertRaises(techo5lib.Fail):
                     ic.main(self._install_args())
         self.assertNotIn(('backup',), events)
+        self.assertIn(('release',), events)
         self.assertEqual(written, [])
         # --backup-only also reads under the claim, and gives it back.
         with self._fireos_main(det) as (written, events, _, _):
@@ -1860,6 +1865,108 @@ class RoundFourBackupAndMisc(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             ic.note_kept_boot_command(bytes(misc))
         self.assertIn('may boot into recovery', out.getvalue())
+
+
+class RoundSixAdvice(unittest.TestCase):
+    """What a refused run tells the owner comes from what the unit shows, never from the write order."""
+
+    VOLS = FireOsShellOnFixtures.VOLS
+    setUp = FireOsShellOnFixtures.setUp
+    _side = FireOsShellOnFixtures._side
+    _kill_writers = FireOsShellOnFixtures._kill_writers
+    _slow_writer = RoundThreeWrites._slow_writer
+    _short = RoundFourClaim._short
+
+    def _misc_b_pending(self, seconds):
+        self._slow_writer(seconds)
+        with self._short(), mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, misc=self.ebs['misc'])):
+            with self.assertRaises(ic.StillWriting) as ctx:
+                self.side.write_volume('misc', ic.build_misc_image('b')[:1200])
+        self.side.release()          # what the finally does: kept, a write may be running
+        self.assertTrue(os.path.isdir(self.side.claim_dir))
+        return str(ctx.exception)
+
+    def test_a_refused_run_while_misc_is_being_written_says_leave_it_powered(self):
+        """Case 1: misc's detached write still running; a fresh su run is refused and must not be told to
+        power-cycle or that slot A will start."""
+        msg = self._misc_b_pending(1.6)
+        self.assertIn('do not restart', msg)
+        self.assertNotIn('run the installer again', msg)
+        fresh = self._side('su', stage='stage-su')
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            fresh.claim()
+        text = str(ctx.exception)
+        self.assertIn('A write may still be running', text)
+        self.assertIn('do not restart', text)
+        self.assertNotIn('power-cycling the Pop starts slot A', text)
+        self.assertNotIn('slot A (Fire OS) starts', text)
+
+    def test_after_misc_selected_b_the_advice_says_slot_b_not_a(self):
+        """Case 2: the writer finished (PENDING gone, misc.rc 0, misc now the slot-B image), nothing runs:
+        the advice says the next start is slot B, from the misc read back, and never promises slot A."""
+        self._misc_b_pending(0.8)
+        marker = os.path.join(self.side.stage, 'PENDING')
+        for _ in range(60):
+            if not os.path.exists(marker):
+                break
+            time.sleep(0.1)
+        self.assertFalse(os.path.exists(marker))
+        self.assertEqual(pathlib.Path(self.side.stage, 'misc.rc').read_text().strip(), '0')
+        fresh = self._side('su', stage='stage-su')
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            fresh.claim()
+        text = str(ctx.exception)
+        self.assertIn('selects slot B', text)
+        self.assertIn(ic.MISC_RECORD_B.hex(), text)
+        self.assertNotIn('starts slot A', text)
+
+    def test_a_claim_whose_answer_or_read_back_is_lost_is_still_given_back(self):
+        self.side.release()
+        for lost in ('claiming the unit', 'reading the claim back'):
+            side = self._side('su', stage='stage-su')
+            orig = side.run
+
+            def run(script, what, timeout, lost=lost, orig=orig):
+                out = orig(script, what, timeout)
+                if what == lost:
+                    techo5lib.fail('adb: device offline')
+                return out
+            side.run = run
+            with self.assertRaises(techo5lib.Fail):
+                side.claim()
+            self.assertTrue(os.path.isdir(side.claim_dir), lost)
+            side.run = orig
+            side.release()
+            self.assertFalse(os.path.exists(side.claim_dir), lost)
+        # A refused claim never removes the holder's.
+        holder = self._side('adbd')
+        holder.claim()
+        other = self._side('su', stage='stage-su')
+        with self.assertRaises(techo5lib.Fail):
+            other.claim()
+        other.release()
+        self.assertTrue(os.path.isdir(holder.claim_dir))
+
+    def test_only_misc_read_back_as_a_with_nothing_running_says_slot_a(self):
+        fresh = self._side('su', stage='stage-su')
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            fresh.claim()
+        self.assertIn('selects slot A', str(ctx.exception))
+        self.assertIn('power-cycling the Pop starts slot A', str(ctx.exception))
+        # A PENDING in the other mode's staging folder alone is enough to say leave it powered.
+        os.makedirs(os.path.join(self.d, 'stage-su'))
+        pathlib.Path(self.d, 'stage-su', 'PENDING').write_text('boot_b x y\n')
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            fresh.claim()
+        self.assertIn('PENDING in %s' % os.path.join(self.d, 'stage-su'), str(ctx.exception))
+        self.assertNotIn('starts slot A', str(ctx.exception))
+        # misc that selects neither slot: do not restart.
+        os.remove(os.path.join(self.d, 'stage-su', 'PENDING'))
+        pathlib.Path(self.dev, 'ubi0_3').write_bytes(b'\x00' * 1200)
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            fresh.claim()
+        self.assertIn('do not restart', str(ctx.exception))
+        self.assertNotIn('starts slot A', str(ctx.exception))
 
 
 if __name__ == '__main__':

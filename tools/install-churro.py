@@ -724,6 +724,16 @@ def build_loaders_from_bytes(fit_mod, img_mod, sig_mod, uboot_raw, bl2_raw, el3_
     return build_id, loader_version_of(acc), access_img, techo5b_img
 
 
+def misc_record_selects_b(rec_hex):
+    """Whether an 8-byte misc +0x360 record (hex) makes BL2 pick slot B."""
+    if not re.fullmatch(r'[0-9a-f]{16}', rec_hex or ''):
+        return False
+    rec = bytes.fromhex(rec_hex)
+    if struct.unpack_from('<I', rec, 0)[0] != MISC_MAGIC:
+        return False
+    return (rec[6] & 15) > (rec[5] & 15) and bool(rec[6] & 0x80)
+
+
 def misc_record_selects_a(rec_hex):
     """Whether an 8-byte misc +0x360 record (hex) makes BL2 pick slot A."""
     if not re.fullmatch(r'[0-9a-f]{16}', rec_hex or ''):
@@ -2355,8 +2365,11 @@ class FireOsSide:
         self.stage = '/dev/techo5-churro' if root.mode == 'adbd' else '/data/local/tmp/techo5-churro'
         self.pending = None
         self.claim_dir = CLAIM_DIR
+        # Both root modes' staging folders: a write started from either may be the one running.
+        self.all_stages = ['/dev/techo5-churro', '/data/local/tmp/techo5-churro']
         self.token = secrets.token_hex(8)
         self.claimed = False
+        self.claim_tried = False
         self.misc_source = 'backups/<serial>/misc.img'
 
     def verify_serial(self):
@@ -2488,9 +2501,47 @@ class FireOsSide:
         return '/dev/' + node
 
     def _pending_hint(self):
-        return ('Leave the Pop powered and wait; the write is over when %s/PENDING is gone and %s/<volume>.rc '
-                'holds its exit status, and no UBI volume shows upd_marker 1 under /sys/class/ubi/ubi0. '
-                'Then run the installer again' % (self.stage, self.stage))
+        """For a write that may still be running. A rerun stays refused while the claim is held (until
+        the Pop restarts), and the Pop must not be restarted until the write is over."""
+        return ('Leave the Pop powered and do not restart it while the write may be running. It is over when '
+                'PENDING is gone from %s, the volume\'s .rc file there holds its exit status, no ubiupdatevol '
+                'process runs, and no UBI volume shows upd_marker 1 under /sys/class/ubi/ubi0. Wait until then. '
+                'Starting the installer meanwhile is safe as a check: it stops at the claim, writes nothing, and '
+                'reports what the unit shows, including which slot misc now selects' % ' and '.join(self.all_stages))
+
+    def state_advice(self):
+        """What to do, from what the unit shows now, never from the order the writes were meant to run in:
+        a write that may be running (PENDING in either root mode's staging folder, a ubiupdatevol process,
+        a UBI volume mid-update) means leave the Pop powered; otherwise the misc record read back from the
+        unit says which slot the next start takes."""
+        try:
+            pend = self.run('for d in %s; do [ -e "$d/PENDING" ] && echo "$d"; done; true'
+                            % ' '.join(self.all_stages), 'looking for unfinished writes', 20).split()
+            proof = self._writer_idle()
+        except techo5lib.Fail as e:
+            return ('The unit could not be checked for a running write (%s): leave the Pop powered and do not '
+                    'restart it; run the installer again later to check' % e)
+        if pend or proof != 'IDLE':
+            why = ', '.join(['PENDING in %s' % d for d in pend] + ([proof] if proof != 'IDLE' else []))
+            return 'A write may still be running on the Pop (%s). %s' % (why, self._pending_hint())
+        try:
+            rec = self.run(VOL_FUNCS_SH + 'mn=$(volnode misc) || exit 1\n'
+                           "dd if=\"$DEV/$mn\" bs=864 skip=1 count=1 2>/dev/null | head -c 8 | od -An -v -tx1 | "
+                           "tr -d ' \\n'\n", 'reading misc back', 30).strip()
+        except techo5lib.Fail as e:
+            rec = 'unreadable (%s)' % e
+        if misc_record_selects_a(rec):
+            return ('Nothing is writing, and misc as read back from the unit selects slot A (%s): power-cycling the '
+                    'Pop starts slot A (Fire OS) and clears the claim kept in memory under /dev; then run the '
+                    'installer again' % rec)
+        if misc_record_selects_b(rec):
+            return ('Nothing is writing, and misc as read back from the unit selects slot B (%s): the next start '
+                    'of the Pop starts slot B (TECHO5), not Fire OS. Each slot-B volume was read back before misc '
+                    'was written, but if the install stopped before its final check that check has not been '
+                    'made. If slot B does not come up, the USB route (path c) reaches the Pop at power-on and '
+                    '--select-a selects slot A again; %s' % (rec, DOCS_HINT))
+        return ('Nothing is writing, but misc does not read back as selecting either slot (%s): do not restart '
+                'the Pop; its next start is uncertain. Ask for help in the TECHO5 issues with this output' % rec)
 
     def boot_id(self):
         bid = self.run('cat "${T5_PROC:-/proc}/sys/kernel/random/boot_id"', 'reading the boot ID', 20).strip()
@@ -2502,9 +2553,7 @@ class FireOsSide:
         return self.run(WRITER_PROOF_SH, 'checking for a running write', 30).strip()
 
     def _held_hint(self):
-        return ('If no other install is running against this Pop, power-cycle it: slot A (Fire OS) starts, because '
-                'misc is written last and only after everything else is checked, and the claim, kept in memory '
-                'under /dev, is gone after the restart. Then run the installer again')
+        return ('If no other install is running against this Pop: ' + self.state_advice())
 
     def claim(self):
         """The one claim on the unit, shared by both root modes: an atomic mkdir of CLAIM_DIR (root's, in
@@ -2518,6 +2567,7 @@ class FireOsSide:
             return
         lock, bid = self.claim_dir, self.boot_id()
         mine = '%s %s' % (self.token, bid)
+        self.claim_tried = True
         out = self.run(
             'if mkdir %s 2>/dev/null; then echo %s > %s/owner && echo CLAIMED; '
             'else echo "HELD $(cat %s/owner 2>/dev/null)"; fi' % (lock, shlex.quote(mine), lock, lock),
@@ -2542,16 +2592,16 @@ class FireOsSide:
                  % (self.claim_dir, what, self._pending_hint()))
 
     def release(self):
-        """Give the claim back, only if it is still this run's and no write of this run may be running."""
-        if not self.claimed or self.pending:
+        """Give the claim back, only if it holds this run's token and no write of this run may be running.
+        Also tried after a claim whose answer was lost, so a claim this run made is never left behind."""
+        if not (self.claimed or self.claim_tried) or self.pending:
             return
         try:
             self.run('if [ "$(cut -d" " -f1 %s/owner 2>/dev/null)" = %s ]; then rm -rf %s; fi'
                      % (self.claim_dir, self.token, self.claim_dir), 'releasing the claim', 20)
             self.claimed = False
         except techo5lib.Fail as e:
-            note('warning: the claim %s was not released (%s); a power-cycle of the Pop clears it'
-                 % (self.claim_dir, e))
+            note('warning: the claim %s was not released (%s). %s' % (self.claim_dir, e, self.state_advice()))
 
     def _stage_dir(self):
         """A fresh staging folder, made only under this run's claim, and refused while a write started
@@ -2642,7 +2692,7 @@ class FireOsSide:
                 return
         raise StillWriting(
             'ubiupdatevol %s did not finish in %d seconds and may still be writing. Do NOT restart or unplug '
-            'the Pop, and do not run the installer again yet. %s' % (vol, int(timeout), self._pending_hint()))
+            'the Pop. %s' % (vol, int(timeout), self._pending_hint()))
 
     def write_volume(self, vol, image_source):
         """Stage the image (mode 0600 in a 0700 folder), check its hash on the unit, write it with
@@ -3579,8 +3629,8 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
     side.check_ready(writing=not a.backup_only)
     # The claim is taken before the backup and held through the writes, their status and the final
     # check, so two installs never back up and write the same Pop at once.
-    side.claim()
     try:
+        side.claim()
         current_misc = []
         bdir, backup_sums, live_misc_rec = back_up_unit(side, serial, a.backups, allow_misc_drift=True,
                                                         current_misc_out=current_misc)

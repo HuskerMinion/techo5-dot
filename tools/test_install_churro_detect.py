@@ -98,6 +98,10 @@ def fake_fastboot(units):
         if args[0] == 'devices':
             return 0, ''.join('%s\tfastboot\n' % s for s, _ in units)
         if args[0] == 'getvar':
+            if args[1].startswith('has-slot:'):
+                return 1, 'getvar:%s %s' % (args[1], NI)
+            if args[1] == 'max-download-size':
+                return 0, 'max-download-size: 0x1e00000\nFinished.'
             ans = units[0][1][args[1]]
             return (1 if 'FAILED' in ans else 0), ans
         return 0, 'OKAY\nFinished.'
@@ -746,10 +750,17 @@ class MainPaths(unittest.TestCase):
         self.assertEqual(written, [])
 
         # Fire OS reporting another slot just before misc: misc is never written.
-        with self._fireos_main(det, slots=['_a', '_b']) as (written, _, _, _):
+        with self._fireos_main(det, slots=['_a', '_a', '_b']) as (written, _, _, _):
             with self.assertRaises(techo5lib.Fail):
                 ic.main(self._install_args())
         self.assertEqual(written, ['boot_b', 'tee2', 'uboot_b'])
+
+        # Round 2 P1-2: another slot right after the backup, before the first write: nothing is written.
+        with self._fireos_main(det, slots=['_a', '_b']) as (written, _, _, _):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.main(self._install_args())
+        self.assertEqual(written, [])
+        self.assertIn('nothing was written', str(ctx.exception))
 
         h = self.h
         with self._main(det):
@@ -1038,23 +1049,307 @@ class FireOsReadyAndUpdaters(unittest.TestCase):
         with self.assertRaises(techo5lib.Fail):
             side.check_ready(writing=False)
 
-    def test_updaters_are_stopped_or_the_run_stops(self):
-        state = {'running': ['update_engine', 'amzn_ota']}
+    def test_updaters_stop_by_exact_name_on_a_sample_getprop(self):
+        """Round 2 P1-3 and P2: the exact services are read with `getprop init.svc.<name>` through a real
+        sh and a getprop that serves sample output; look-alikes (rotationd, iotad, vendor.qotacore) are
+        never touched; a failing getprop or an unclear state stops the run; a service that will not stop
+        stops the run."""
+        with tempfile.TemporaryDirectory() as d:
+            props = os.path.join(d, 'props')
+            stops = os.path.join(d, 'stops')
+            gp = os.path.join(d, 'getprop')
+            sp = os.path.join(d, 'setprop')
+            pathlib.Path(gp).write_text(
+                '#!/bin/sh\n[ -e %s.fail ] && exit 1\n'
+                'sed -n "s/^\\[$1\\]: \\[\\(.*\\)\\]$/\\1/p" %s\n' % (props, props))
+            pathlib.Path(sp).write_text(
+                '#!/bin/sh\necho "$2" >> %s\n'
+                '[ -e %s.sticky ] || sed -i "s/^\\[init.svc.$2\\]: \\[running\\]/[init.svc.$2]: [stopped]/" %s\n'
+                % (stops, props, props))
+            os.chmod(gp, 0o755)
+            os.chmod(sp, 0o755)
 
-        def listing():
-            return '\n'.join(state['running'])
+            class Root:
+                mode = 'adbd'
+                serial = SERIAL
 
-        def stop():
-            state['running'] = []
-            return ''
-        side, scripts = self._side([('init\\.svc', listing), ('setprop ctl.stop', stop)])
-        side.stop_updaters()
-        self.assertIn('setprop ctl.stop update_engine', scripts)
-        self.assertIn('setprop ctl.stop amzn_ota', scripts)
+                def run(self, script, what='x', timeout=0, detached=False):
+                    env = dict(os.environ, PATH=d + ':' + os.environ['PATH'])
+                    r = subprocess.run(['sh', '-e', '-c', script], env=env, capture_output=True, text=True)
+                    if r.returncode != 0:
+                        techo5lib.fail('%s failed on the Pop' % what)
+                    return r.stdout
 
-        side, _ = self._side([('init\\.svc', 'update_engine'), ('setprop ctl.stop', '')])
-        with self.assertRaises(techo5lib.Fail):
+            sample = ('[init.svc.update_engine]: [running]\n[init.svc.update_verifier]: [stopped]\n'
+                      '[init.svc.rotationd]: [running]\n[init.svc.iotad]: [running]\n'
+                      '[init.svc.vendor.qotacore]: [running]\n[ro.serialno]: [%s]\n' % SERIAL)
+
+            def side_for(text):
+                pathlib.Path(props).write_text(text)
+                for extra in (stops, props + '.fail', props + '.sticky'):
+                    if os.path.exists(extra):
+                        os.remove(extra)
+                side = ic.FireOsSide(Root(), SERIAL)
+                side.poll_s = 0
+                return side
+
+            side = side_for(sample)
             side.stop_updaters()
+            self.assertEqual(pathlib.Path(stops).read_text().split(), ['update_engine'])
+            self.assertIn('[init.svc.rotationd]: [running]', pathlib.Path(props).read_text())
+            self.assertIn('[init.svc.vendor.qotacore]: [running]', pathlib.Path(props).read_text())
+
+            side = side_for('[ro.serialno]: [x]\n')
+            side.stop_updaters()
+            self.assertFalse(os.path.exists(stops))
+
+            side = side_for(sample)
+            pathlib.Path(props + '.fail').write_text('')
+            with self.assertRaises(techo5lib.Fail):
+                side.stop_updaters()
+
+            side = side_for('[init.svc.update_engine]: [weird]\n')
+            with self.assertRaises(techo5lib.Fail):
+                side.stop_updaters()
+
+            side = side_for(sample)
+            pathlib.Path(props + '.sticky').write_text('')
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                side.stop_updaters()
+            self.assertIn('still running', str(ctx.exception))
+
+
+def mark_newer_chain(bdir):
+    """Give a seeded backup the newer BL2 and rewrite its SHA256SUMS so it stays a complete backup."""
+    for name in ('brhgptlk_0', 'brhgptlk_1'):
+        p = os.path.join(bdir, name + '.img')
+        raw = pathlib.Path(p).read_bytes()
+        pathlib.Path(p).write_bytes(raw[:-32] + b'fdt_check_range fail !'.ljust(32, b'\xff'))
+    sums = {}
+    for f in sorted(os.listdir(bdir)):
+        if f.endswith('.img') and '-' not in f:
+            sums[f] = ic.sha_file(os.path.join(bdir, f))
+    os.remove(os.path.join(bdir, 'SHA256SUMS'))
+    ic.write_private_exclusive(bdir, 'SHA256SUMS', ''.join('%s  %s\n' % (sums[k], k) for k in sorted(sums)))
+    return sums
+
+
+class RoundTwo(unittest.TestCase):
+    """Round-2 findings, each reproduced and shown fixed."""
+
+    setUp = MainPaths.setUp
+    _install_args = MainPaths._install_args
+    _stand_ins = MainPaths._stand_ins
+    _main = MainPaths._main
+    _fireos = MainPaths._fireos
+    _fireos_main = MainPaths._fireos_main
+
+    def _patched(self, det, live=None):
+        """The mocked flow with the real UnitFastboot class replaced by a stand-in that records flashes."""
+        events = []
+        stack = contextlib.ExitStack()
+        flashed, verified, pushed, wiped = stack.enter_context(self.h._patched_env(live_misc_rec=live))
+        ram, unit = self._stand_ins(flashed, events)
+        stack.enter_context(mock.patch.object(ic, 'probe_unit', return_value=det))
+        stack.enter_context(mock.patch.object(ic, 'RamLoader', ram))
+        stack.enter_context(mock.patch.object(ic, 'UnitFastboot', unit))
+        return stack, flashed, verified, wiped, events
+
+    def _mode_args(self, *mode):
+        h = self.h
+        return h._base_args() + ['--ro-fit', h.ro_fit, '--boot-fit', h.boot_fit, '--wifi', 'TestNet',
+                                 '--wifi-passphrase-file', h.pw_file, '--ssh-key', h.ssh_pub, '--force'] + list(mode)
+
+    def test_p1_1_newer_chain_refused_in_every_mode_before_any_write_or_wipe(self):
+        det = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-newer'))
+        pdir = ic.unit_private_dir(self.h.work, SERIAL)
+        priv_hk, _ = ic.make_dropbear_ed25519_host_key(b'\x78' * 32)
+        if not os.path.exists(os.path.join(pdir, 'dropbear_ed25519_host_key')):
+            ic.write_private_exclusive(pdir, 'dropbear_ed25519_host_key', priv_hk)
+        for mode, live in ((['--select-a'], None), (['--restore'], None),
+                           (['--restore', '--wipe-userdata'], ic.MISC_RECORD_B), (['--update-kernel'], ic.MISC_RECORD_B)):
+            stack, flashed, verified, wiped, _ = self._patched(det, live)
+            with stack:
+                sums = mark_newer_chain(os.path.join(self.h.backups, SERIAL))
+                ic.back_up_unit_ro.return_value = (os.path.join(self.h.backups, SERIAL), sums,
+                                                   (live or ic.MISC_RECORD_A_DEFAULT).hex())
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    ic.main(self._mode_args(*mode))
+                self.assertTrue(ic.back_up_unit_ro.called, mode)
+            self.assertIn('newer boot chain', str(ctx.exception), mode)
+            self.assertEqual((flashed, verified, wiped), ([], [], []), mode)
+
+    def test_p1_2_a_write_session_that_reports_slot_b_never_flashes(self):
+        run_fb, sent = fake_fastboot([(SERIAL, RECORDED['unlocked-factory'])])
+        u = ic.UnitFastboot('fastboot', expected_serial=SERIAL)
+        with mock.patch.object(REAL_RAMLOADER, '_run_fb', run_fb), \
+                mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[SERIAL]):
+            u.verify_session(VER_FACTORY)
+        u.require_slot_a = True
+        now_b = answers_of('unlocked-factory', **{'current-slot': 'current-slot: b\nFinished.'})
+        run_fb2, sent2 = fake_fastboot([(SERIAL, now_b)])
+        with mock.patch.object(REAL_RAMLOADER, '_run_fb', run_fb2), \
+                mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[SERIAL]):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                u.flash('boot_b', b'\x01' * 4096)
+            self.assertIn("current-slot 'b'", str(ctx.exception))
+            self.assertFalse(any(a[0] == 'flash' for a in sent2))
+            # current-slot not reported at all is not slot A either.
+            no_slot = answers_of('unlocked-factory', **{'current-slot': 'getvar:current-slot ' + NI})
+            run_fb3, sent3 = fake_fastboot([(SERIAL, no_slot)])
+            with mock.patch.object(REAL_RAMLOADER, '_run_fb', run_fb3):
+                with self.assertRaises(techo5lib.Fail):
+                    u.flash('boot_b', b'\x01' * 4096)
+            self.assertFalse(any(a[0] == 'flash' for a in sent3))
+        # Slot a: the flash goes ahead.
+        run_fb4, sent4 = fake_fastboot([(SERIAL, RECORDED['unlocked-factory'])])
+        with mock.patch.object(REAL_RAMLOADER, '_run_fb', run_fb4), \
+                mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[SERIAL]):
+            u.flash('boot_b', b'\x01' * 4096)
+        self.assertTrue(any(a[0] == 'flash' for a in sent4))
+
+    def test_p2_1_only_not_implemented_reads_as_absent(self):
+        with self.assertRaises(techo5lib.Fail):
+            facts_of('unlocked-factory', unlock_status="getvar:unlock_status FAILED (remote: 'Value not set')")
+        with self.assertRaises(techo5lib.Fail):
+            facts_of('unlocked-factory', t5="getvar:t5 FAILED (remote: 'unknown command')")
+        # The two display-only variables become None instead of stopping (round 2 P3-b).
+        f = facts_of('unlocked-factory', secure="getvar:secure FAILED (remote: 'Value not set')",
+                     **{'current-slot': 'garbled'})
+        self.assertEqual((f['secure'], f['current-slot']), (None, None))
+
+    def test_p3_b_proven_route_is_not_stopped_by_an_odd_reply_it_does_not_need(self):
+        odd = answers_of('access-loader', unlock_status="getvar:unlock_status FAILED (remote: 'Value not set')",
+                         fastboot_locked='garbled')
+        run_fb, _ = fake_fastboot([(SERIAL, odd)])
+        r = ic.RamLoader('fastboot')
+        with mock.patch.object(REAL_RAMLOADER, '_run_fb', run_fb), \
+                mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[SERIAL]), \
+                mock.patch.object(r, 'window'):
+            self.assertEqual(r.load(b'x', VER_FACTORY, detect=True), 'access-loader')
+
+    def test_p3_a_path_c_pins_only_a_serial_fastboot_reported(self):
+        for det, want in ((ic.detection('fireos', serial='g000churrotest1', props={'ro.serialno': 'x'}), None),
+                          (ic.detection('locked-factory', serial=SERIAL, facts=facts_of('locked-factory')), SERIAL)):
+            stack, flashed, _, _, events = self._patched(det)
+            with stack:
+                ic.main(self._install_args())
+            self.assertEqual([e for e in events if e[0] == 'ram'][0], ('ram', want))
+
+    def test_p2_3_path_b_checks_the_whole_current_misc_before_writing_misc(self):
+        det = ic.detection('rooted', serial=SERIAL, root='su')
+        written, events, side, fb, fv, ff = self._fireos()
+        metas = []
+
+        def fake_verify(side_, backup_sums, misc_rec, meta, what='final'):
+            metas.append((misc_rec, dict(meta)))
+        with self._main(det):
+            with mock.patch.object(ic, 'FireOsSide', side), mock.patch.object(ic, 'back_up_unit', side_effect=fb), \
+                    mock.patch.object(ic, 'verify_written_fireos', side_effect=fake_verify), \
+                    mock.patch.object(ic, 'finish_install', side_effect=ff):
+                ic.main(self._install_args())
+        backup_misc = pathlib.Path(self.h.backups, SERIAL, 'misc.img').read_bytes()
+        want = bytearray(backup_misc)
+        want[0x360:0x368] = ic.MISC_RECORD_A_DEFAULT
+        self.assertEqual(metas[0][1]['misc'], (ic.VOLMAX['misc'], ic.sha(bytes(want))))
+
+    def test_p3_e_select_a_rebuilds_misc_from_the_current_copy(self):
+        det = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-factory'))
+        stack, flashed, _, _, _ = self._patched(det, ic.MISC_RECORD_B)
+        drifted = bytearray(ic.build_misc_image('b'))
+        drifted[0x10] = 0x5A
+        with stack:
+            ret = ic.back_up_unit_ro.return_value
+            cur = os.path.join(self.h.backups, SERIAL, 'misc-20261219-000000-abcd.img')
+            pathlib.Path(cur).write_bytes(bytes(drifted))
+
+            def backup(*args, **kw):
+                self.assertTrue(kw.get('allow_misc_drift'))
+                kw['current_misc_out'].append(cur)
+                return ret
+            ic.back_up_unit_ro.side_effect = backup
+            ic.main(self._mode_args('--select-a'))
+        self.assertEqual([v for v, _, _ in flashed], ['misc'])
+        self.assertEqual(flashed[0][2], ic.sha(ic.build_misc_image('a', bytes(drifted))))
+
+
+class RoundTwoBackup(unittest.TestCase):
+    def test_p2_2_a_stale_misc_copy_beside_the_backup_is_never_used(self):
+        with tempfile.TemporaryDirectory() as d:
+            dev = {}
+            for mtd, name, sz in ic.RAW_MTD_PARTITIONS:
+                dev['/dev/' + mtd] = bytes([len(name)]) * sz
+            names = {}
+            for i, v in enumerate(ic.BACKUP_UBI_VOLUMES):
+                dev['/dev/ubi0_%d' % i] = ic.build_misc_image('a') if v == 'misc' else bytes([i]) * ic.VOLMAX[v]
+                names[v] = '/dev/ubi0_%d' % i
+
+            class Side:
+                def verify_serial(self):
+                    pass
+
+                def precheck(self, what):
+                    pass
+
+                def mtd_dev(self, m):
+                    return '/dev/' + m
+
+                def misc_record_script(self, devp):
+                    return 'MISC ' + devp
+
+                def run(self, script, what, timeout):
+                    if what == 'listing UBI volumes':
+                        return ''.join('%s %s %d\n' % (names[v][5:], v, ic.VOLMAX[v]) for v in ic.BACKUP_UBI_VOLUMES)
+                    if what == 'listing raw MTD partitions':
+                        return ''.join('%s %s %d\n' % r for r in ic.RAW_MTD_PARTITIONS)
+                    if script.startswith('MISC '):
+                        return dev[script[5:]][0x360:0x368].hex()
+                    for k in sorted(dev, key=len, reverse=True):
+                        if k in script:
+                            return ic.sha(dev[k]) + '\n'
+                    raise AssertionError(script)
+
+                def pull(self, devp, size, dest, label):
+                    pathlib.Path(dest).write_bytes(dev[devp])
+                    return ic.sha(dev[devp])
+
+            backups = os.path.join(d, 'b')
+            ic.back_up_unit(Side(), SERIAL, backups)
+            bdir = os.path.join(backups, SERIAL)
+            # A copy that only differs in the record, left under the old name for this very second.
+            stale = ic.build_misc_image('b', ic.build_misc_image('a'))
+            pathlib.Path(bdir, 'misc-20261219-000001.img').write_bytes(stale)
+            changed = bytearray(stale)
+            changed[0x20] ^= 0x01
+            dev[names['misc']] = bytes(changed)
+            with mock.patch.object(ic.time, 'strftime', return_value='20261219-000001'):
+                with self.assertRaises(techo5lib.Fail):
+                    ic.back_up_unit(Side(), SERIAL, backups)
+                out = []
+                bdir2, _, _ = ic.back_up_unit(Side(), SERIAL, backups, allow_misc_drift=True, current_misc_out=out)
+            self.assertEqual(len(out), 1)
+            self.assertEqual(pathlib.Path(out[0]).read_bytes(), bytes(changed))
+
+
+class RoundTwoStillWriting(unittest.TestCase):
+    VOLS = FireOsShellOnFixtures.VOLS
+    setUp = FireOsShellOnFixtures.setUp
+    _side = FireOsShellOnFixtures._side
+
+    def test_p3_d_a_timed_out_write_never_suggests_a_rerun(self):
+        upd = os.path.join(self.bin, 'ubiupdatevol')
+        pathlib.Path(upd).write_text('#!/bin/sh\nsleep 3\n')
+        orig = ic.FireOsSide._ubiupdatevol
+
+        def short(self_, vol, node, remote, timeout=300):
+            return orig(self_, vol, node, remote, timeout=0.3)
+        with mock.patch.object(ic.FireOsSide, '_ubiupdatevol', short), \
+                mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, boot_b=self.ebs['boot_b'])):
+            with self.assertRaises(ic.StillWriting) as ctx:
+                self.side.write_volume('boot_b', b'BOOTB-IMG')
+        msg = str(ctx.exception)
+        self.assertIn('may still be writing', msg)
+        self.assertNotIn('run the installer again (its backup', msg)
 
 
 if __name__ == '__main__':

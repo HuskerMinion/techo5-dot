@@ -734,20 +734,11 @@ def misc_record_selects_a(rec_hex):
     return (rec[5] & 15) > (rec[6] & 15) and bool(rec[5] & 0x80)
 
 
-def slot_b_loader_for_unlocked(fit_mod, img_mod, sig_mod, bdir, el3_stub, live_misc_rec, running_slot):
-    """The techo5b image for uboot_b on a unit reached through its own unlocked fastboot (path a) or a
-    rooted Fire OS (path b), from the unit's verified backup, or a stop after the backup with nothing
-    written. Returns (source volume, build id, techo5b bytes).
-
-    techo5b is the unit's own stock U-Boot re-sealed as a shadowed FIT, the image path (c) writes. BL2
-    must take it from flash, or slot B does not start, and on a newer BL2 the USB window may give no way
-    back. Paths (a) and (b) have not been run on a unit yet, so they write only where every check below
-    holds, and refuse otherwise:
-    - no BL2 copy (brhgptlk_0..3) carries the newer BL2's fdt_check_range, the two populated copies
-      (brhgptlk_0, brhgptlk_1) are identical, and brhgptlk_2/3 are either the same or erased; the newer
-      boot chain is not written to at all, whatever its uboot_a holds;
-    - uboot_a is the stock factory 2023 U-Boot (signed, anti-rollback 2), so slot A stays bootable;
-    - misc selects slot A and the running system reports slot A, so slot B is not the one in use."""
+def refuse_unsupported_chain(bdir):
+    """Run right after the backup on paths (a) and (b), before anything that writes, in every mode: the
+    backed-up BL2 copies must be the factory boot chain TECHO5 has been run on. Returns brhgptlk_0's
+    bytes. No BL2 copy may carry the newer BL2's fdt_check_range; brhgptlk_0 and brhgptlk_1 must be the
+    same; brhgptlk_2/3 must be the same or erased."""
     bl2s = {}
     for _, name, _ in RAW_MTD_PARTITIONS:
         if name.startswith('brhgptlk_'):
@@ -764,6 +755,26 @@ def slot_b_loader_for_unlocked(fit_mod, img_mod, sig_mod, bdir, el3_stub, live_m
         if bl2s[extra] != bl2 and bl2s[extra] != b'\xff' * len(bl2s[extra]):
             fail('%s is neither erased nor the same BL2 as brhgptlk_0; nothing was written (backup kept)'
                  % extra)
+    return bl2
+
+
+def slot_b_loader_for_unlocked(fit_mod, img_mod, sig_mod, bdir, el3_stub, live_misc_rec, running_slot):
+    """The techo5b image for uboot_b on a unit reached through its own unlocked fastboot (path a) or a
+    rooted Fire OS (path b), from the unit's verified backup, or a stop after the backup with nothing
+    written. Returns (source volume, build id, techo5b bytes).
+
+    techo5b is the unit's own stock U-Boot re-sealed as a shadowed FIT, the image path (c) writes. BL2
+    must take it from flash, or slot B does not start, and on a newer BL2 the USB window may give no way
+    back. Paths (a) and (b) have not been run on a unit yet, so they write only where every check below
+    holds, and refuse otherwise:
+    - no BL2 copy (brhgptlk_0..3) carries the newer BL2's fdt_check_range, the two populated copies
+      (brhgptlk_0, brhgptlk_1) are identical, and brhgptlk_2/3 are either the same or erased; the newer
+      boot chain is not written to at all, whatever its uboot_a holds;
+    - uboot_a is the stock factory 2023 U-Boot (signed, anti-rollback 2), so slot A stays bootable;
+    - misc selects slot A and the running system reports slot A, so slot B is not the one in use.
+      (U-Boot's current-slot follows misc, so on path (a) this repeats the misc check; what keeps slot A
+      bootable is the stock factory uboot_a above.)"""
+    bl2 = refuse_unsupported_chain(bdir)
     ua = pathlib.Path(os.path.join(bdir, 'uboot_a.img')).read_bytes()
     try:
         build_id = identify_stock_uboot(fit_mod, sig_mod, ua, bl2)[0]
@@ -1147,7 +1158,7 @@ class RamLoader:
         not the access loader (a newer BL2 ends in the unit's own U-Boot) is classified and its state
         returned instead of failing, so the caller can stop (locked) or go on through it (unlocked)."""
         self.window(access_bytes)
-        if detect:
+        if detect and not self._looks_like_access_loader():
             state = classify_fastboot(self.peek())
             if state == 'unlocked' and self.last_facts.get('version-bootloader') == expected_version:
                 # TECHO5's own RAM loader carries the unlock patch and this very version: with no
@@ -1162,6 +1173,19 @@ class RamLoader:
         self.verify_session(expected_version)
         note('RAM access loader ready (%s, product %s)' % (expected_version, PRODUCT))
         return 'access-loader'
+
+    def _looks_like_access_loader(self):
+        """The proven route's own two markers, read first so a benign odd reply to a variable that
+        decides nothing on path (c) cannot stop it: t5 not implemented and bootimage_size above 0. The
+        full session check (verify_session) follows either way."""
+        self._pin_device()
+        _, t5 = self.getvar_raw('t5')
+        _, bis = self.getvar_raw('bootimage_size')
+        try:
+            bis_val = int(parse_getvar(bis, 'bootimage_size') or '0', 16)
+        except ValueError:
+            bis_val = 0
+        return NOT_IMPLEMENTED in (t5 or '') and bis_val > 0
 
     def flash(self, vol, image_source):
         with private_snapshot(image_source, vol) as (snap, size, digest):
@@ -1206,6 +1230,10 @@ class RamLoader:
 FACT_VARS = ('product', 'version-bootloader', 'secure', 'unlock_status', 'unlocked', 'fastboot_locked',
              't5', 'bootimage_size', 'current-slot')
 TRUE_WORDS = ('true', 'yes', '1')
+# The one answer read as 'this bootloader has no such variable'; any other FAILED reply is not.
+NOT_IMPLEMENTED = "FAILED (remote: 'Variable not implemented')"
+# Read for display and for checks that refuse on None; an unclear answer is None, not a stop.
+SOFT_FACT_VARS = frozenset({'secure', 'current-slot'})
 FALSE_WORDS = ('false', 'no', '0')
 
 # State -> path. a: the unit's own unlocked fastboot; b: rooted Fire OS over adb; c: today's USB route
@@ -1268,11 +1296,15 @@ def read_fastboot_facts(getvar_raw):
     for name in FACT_VARS:
         rc, text = getvar_raw(name)
         text = text or ''
-        if 'FAILED (remote:' in text:
+        if NOT_IMPLEMENTED in text:
             facts[name] = None
             continue
         val = parse_getvar(text, name)
         if rc != 0 or val is None:
+            if name in SOFT_FACT_VARS:
+                # Shown, never relied on: anything that needs it (path a's slot check) treats None as no.
+                facts[name] = None
+                continue
             fail('fastboot getvar %s gave no clear answer (exit %s); stopping with nothing written' % (name, rc))
         facts[name] = val
     return facts
@@ -1498,6 +1530,20 @@ class UnitFastboot(RamLoader):
     same version-bootloader."""
 
     retry_hint = 'power-cycle the Pop back into its own fastboot first'
+    # Set for a full install's write sessions: every flash first needs the U-Boot to report slot A.
+    # current-slot comes from misc, so it is not independent evidence of what booted; it keeps a session
+    # whose misc already selects B from writing slot B, and the boot safety itself rests on the stock
+    # factory uboot_a that slot_b_loader_for_unlocked requires.
+    require_slot_a = False
+
+    def flash(self, vol, image_source):
+        if self.require_slot_a:
+            self.verify_session(self.expected_version)
+            slot = self.last_facts.get('current-slot')
+            if slot not in ('a', '_a'):
+                fail('fastboot reports current-slot %r, not a, before writing %s; nothing more was written'
+                     % (slot, vol))
+        return RamLoader.flash(self, vol, image_source)
 
     def verify_session(self, expected_version):
         """Every session and every flash/boot: the one Pop, the serial pinned since detection, still
@@ -1978,27 +2024,37 @@ class _SshSide:
         return pull_ro_device_file(self.host, self.identity, self.known_hosts, shlex.quote(dev), size, dest, label)
 
 
-def misc_drift_outside_record(backed_up_path, current_path, bdir, serial):
+def misc_drift_outside_record(backed_up_path, current_path, bdir, serial, allow=False):
     """misc is rebuilt from the backed-up misc.img with only its +0x360 boot record changed. If the
     unit's misc now differs from that backup anywhere else, rewriting it would put old bytes back over
-    the current ones, so the run stops."""
+    the current ones, so an install stops. With allow (--select-a, --restore: getting back to slot A),
+    the run goes on and misc is rebuilt from the current copy instead. Returns whether it drifted."""
     old = pathlib.Path(backed_up_path).read_bytes()
     cur = pathlib.Path(current_path).read_bytes()
     if len(old) != len(cur) or old[:0x360] != cur[:0x360] or old[0x368:] != cur[0x368:]:
+        if allow:
+            note('misc changed outside its boot record since the backup; slot A is selected from the '
+                 'current copy (%s), not the old one' % os.path.basename(current_path))
+            return True
         fail('misc on the unit changed outside its boot record since %s/misc.img was taken (the current '
              'copy is kept beside it as %s); stopping before any write rather than writing old bytes back'
              % (mask_serial(bdir, serial), os.path.basename(current_path)))
+    return False
 
 
-def back_up_unit_ro(host, identity, known_hosts, serial, backups_root, require_existing_stock=False):
+def back_up_unit_ro(host, identity, known_hosts, serial, backups_root, require_existing_stock=False,
+                    allow_misc_drift=False, current_misc_out=None):
     """Mandatory read-only backup of mtd0..mtd6 and 13 Pop UBI volumes into <backups>/<serial>/ (0700).
     Never overwrites partial/existing originals; refuses pre-write drift on protected slot-A/raw partitions."""
     return back_up_unit(_SshSide(host, identity, known_hosts, serial), serial, backups_root,
-                        require_existing_stock)
+                        require_existing_stock, allow_misc_drift, current_misc_out)
 
 
-def back_up_unit(side, serial, backups_root, require_existing_stock=False):
-    """The backup itself, the same for the read-only RAM kernel (SSH) and a rooted Fire OS (adb)."""
+def back_up_unit(side, serial, backups_root, require_existing_stock=False, allow_misc_drift=False,
+                 current_misc_out=None):
+    """The backup itself, the same for the read-only RAM kernel (SSH) and a rooted Fire OS (adb).
+    When misc differs from an existing backup, a fresh copy of it is always taken for the comparison,
+    and its path is appended to current_misc_out (when given) if misc drifted outside its record."""
     side.verify_serial()
     side.precheck('RO pre-backup check')
 
@@ -2064,13 +2120,19 @@ def back_up_unit(side, serial, backups_root, require_existing_stock=False):
             ).strip().splitlines()[-1].strip()
             if cur_sha != existing[fname]:
                 tag = 'drift-' + stamp if name in PROTECTED_BACKUP_ITEMS else stamp
+                if name == 'misc':
+                    # Never an older copy left beside the backup: a fresh one, under a name of its own.
+                    beside = os.path.join(bdir, 'misc-%s-%s.img' % (stamp, secrets.token_hex(4)))
+                    side.pull(dev, sz, beside, name)
+                    if misc_drift_outside_record(os.path.join(bdir, fname), beside, bdir, serial,
+                                                 allow=allow_misc_drift) and current_misc_out is not None:
+                        current_misc_out.append(beside)
+                    continue
                 beside = os.path.join(bdir, '%s-%s.img' % (name, tag))
                 if not os.path.lexists(beside):
                     side.pull(dev, sz, beside, name)
                 if name in PROTECTED_BACKUP_ITEMS:
                     drifted_protected.append(name)
-                if name == 'misc':
-                    misc_drift_outside_record(os.path.join(bdir, fname), beside, bdir, serial)
         side.precheck('RO post-backup ECC check')
         if drifted_protected:
             fail('protected partition(s) %s on the unit differ from %s/SHA256SUMS; stopping before any write'
@@ -2160,6 +2222,10 @@ done
 [ "$(cat "$SYS/class/mtd/mtd7/name" 2>/dev/null)" = ubi0 ] || { echo "mtd7 is not ubi0" >&2; exit 1; }
 [ "$(cat "$SYS/class/ubi/ubi0/mtd_num" 2>/dev/null)" = 7 ] || { echo "ubi0 is not attached to mtd7" >&2; exit 1; }
 ''' + UBI_FLAGS_SH
+# Fire OS services that can write slot B or misc during an install, stopped by exact name. Amazon's
+# own OTA client on the Pop has not been read from a unit's init files yet; it is added here once it is.
+FIREOS_UPDATE_SERVICES = ('update_engine', 'update_verifier')
+INIT_SVC_STATES = frozenset({'', 'running', 'stopped', 'stopping', 'restarting'})
 FIREOS_READ_TOOLS = ('cat', 'cut', 'dd', 'head', 'od', 'sha256sum', 'tail', 'tr', 'wc')
 FIREOS_WRITE_TOOLS = ('ubiupdatevol', 'nohup', 'setsid', 'chmod', 'mkdir', 'rm', 'getprop', 'setprop')
 
@@ -2195,6 +2261,10 @@ def verify_written_ro(host, identity, known_hosts, serial, backup_sums, misc_rec
     for line in out.splitlines():
         if line.startswith('OK '):
             note('verified ' + line[3:])
+
+
+class StillWriting(techo5lib.Fail):
+    """A detached write that has not finished: its message must not suggest a rerun."""
 
 
 class FireOsSide:
@@ -2260,19 +2330,31 @@ class FireOsSide:
             fail('Fire OS does not show all of mtd0..mtd6 as device nodes (%s); nothing was written'
                  % (', '.join(sorted(self.nodes)) or 'none'))
 
-    def stop_updaters(self):
-        """Stop every running init service named for updates or OTA, so Fire OS cannot write slot B or misc
-        while TECHO5 does (or before the power is pulled), and check that none is left running."""
-        list_sh = ("getprop | sed -n 's/^\\[init\\.svc\\.\\([^]]*\\)\\]: \\[running\\]$/\\1/p' | "
-                   "grep -i -E 'update|ota' || true")
-        running = [n for n in self.run(list_sh, 'listing update services', 20).split() if re.fullmatch(r'[\w.-]+', n)]
-        for name in running:
-            note('stopping Fire OS service %s for the install' % name)
+    def service_state(self, name):
+        """init's state of one service, read exactly ('' when Fire OS has no such service). An answer
+        that is not one of init's states stops the run rather than being read as 'not running'."""
+        state = self.run('getprop init.svc.%s' % name, 'reading service %s' % name, 20).strip()
+        if state not in INIT_SVC_STATES:
+            fail('Fire OS gave an unclear state %r for service %s; nothing was written' % (state, name))
+        return state
+
+    def stop_updaters(self, tries=10):
+        """Stop the Fire OS services named in FIREOS_UPDATE_SERVICES (exact names, nothing matched by
+        pattern) so Fire OS cannot write slot B or misc while TECHO5 does, and prove each is stopped or
+        absent, or stop the run."""
+        for name in FIREOS_UPDATE_SERVICES:
+            state = self.service_state(name)
+            if state in ('', 'stopped'):
+                continue
+            note('stopping Fire OS service %s for the install (was %s)' % (name, state))
             self.run('setprop ctl.stop %s' % name, 'stopping ' + name, 20)
-        time.sleep(self.poll_s * 2)
-        left = self.run(list_sh, 'listing update services', 20).split()
-        if left:
-            fail('Fire OS update service(s) %s still running; nothing was written' % ', '.join(left))
+            for _ in range(tries):
+                time.sleep(self.poll_s)
+                state = self.service_state(name)
+                if state == 'stopped':
+                    break
+            else:
+                fail('Fire OS service %s is still %s; nothing more was written' % (name, state))
 
     def run(self, script, what, timeout):
         return self.root.run(script, what, timeout)
@@ -2358,7 +2440,11 @@ class FireOsSide:
                 if got != '0':
                     fail('ubiupdatevol %s exited %s' % (vol, got))
                 return
-        fail('ubiupdatevol %s did not finish in %d seconds' % (vol, timeout))
+        raise StillWriting(
+            'ubiupdatevol %s did not finish in %d seconds and may still be writing. Do NOT restart or unplug '
+            'the Pop and do not run the installer again yet: wait, then check on the unit that %s exists '
+            '(the exit status) and that no UBI volume shows upd_marker 1 under /sys/class/ubi/ubi0'
+            % (vol, timeout, rc_file))
 
     def write_volume(self, vol, image_source):
         """Stage the image (mode 0600 in a 0700 folder), check its hash on the unit, write it with
@@ -2389,6 +2475,8 @@ class FireOsSide:
                                    'reading back ' + vol, 240)
                     if ('OK %s (' % vol) not in out:
                         fail('%s did not read back as written' % vol)
+                except StillWriting:
+                    raise
                 except techo5lib.Fail as e:
                     if vol == 'misc':
                         fail('%s. misc may be half written: do NOT restart or unplug the Pop. Write the backed-up '
@@ -3065,7 +3153,8 @@ def main(argv=None):
     step('2. read-only RAM boot and mandatory flash backup check')
     window_access = None
     if path == 'c':
-        loader = RamLoader('fastboot', expected_serial=det['serial'])
+        # Only a serial fastboot itself reported is pinned: adb's spelling of it may differ.
+        loader = RamLoader('fastboot', expected_serial=det['serial'] if det['facts'] else None)
         got = loader.load(access_8349, ver_8349, detect=True)
         if got != 'access-loader':
             det = detection(got, serial=loader.serial, facts=loader.last_facts)
@@ -3093,13 +3182,18 @@ def main(argv=None):
 
     loader.boot_ram_fit(a.ro_fit)
     ro_ip, ro_known = start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, ro_host_priv, ro_host_pub)
+    current_misc = []
     bdir, backup_sums, live_misc_rec = back_up_unit_ro(
-        ro_ip, a.identity, ro_known, serial, a.backups, require_existing_stock=a.restore
+        ro_ip, a.identity, ro_known, serial, a.backups, require_existing_stock=a.restore,
+        allow_misc_drift=a.select_a or a.restore, current_misc_out=current_misc,
     )
 
     if a.backup_only:
         step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
         return
+    if path != 'c':
+        # Every mode, before anything that writes or wipes: only the factory boot chain.
+        refuse_unsupported_chain(bdir)
 
     if a.restore and a.wipe_userdata:
         if live_misc_rec != MISC_RECORD_B.hex():
@@ -3133,7 +3227,7 @@ def main(argv=None):
         wipe_userdata_and_system_b_over_ssh(wipe_ip, a.identity, wipe_known, serial, ubiwipe_bin)
         note('userdata and system_b unmapped and erased')
 
-    unit_misc = pathlib.Path(os.path.join(bdir, 'misc.img')).read_bytes()
+    unit_misc = pathlib.Path(current_misc[-1] if current_misc else os.path.join(bdir, 'misc.img')).read_bytes()
     if path == 'c':
         unit_uboot_a = pathlib.Path(os.path.join(bdir, 'uboot_a.img')).read_bytes()
         unit_bl2 = pathlib.Path(os.path.join(bdir, 'brhgptlk_0.img')).read_bytes()
@@ -3196,6 +3290,7 @@ def main(argv=None):
         else:
             step("3. flashing %s via the Pop's own unlocked fastboot" % ', '.join(v for v, _ in flash_plan))
             flash_loader = UnitFastboot('fastboot', expected_serial=serial)
+            flash_loader.require_slot_a = is_install
             flash_loader.reach(loader.expected_version, window_access)
         # Path (a) install: slot B is selected (misc) only after the other three volumes were read back
         # from a read-only kernel, in a session of its own. Path (c) keeps its proven single session.
@@ -3213,6 +3308,7 @@ def main(argv=None):
         if misc_after:
             step("4b. writing misc last through the Pop's own unlocked fastboot, then the same read-back")
             misc_loader = UnitFastboot('fastboot', expected_serial=serial)
+            misc_loader.require_slot_a = True
             misc_loader.reach(loader.expected_version, window_access)
             written_meta['misc'] = misc_loader.flash('misc', dict(flash_plan)['misc'])
             misc_loader.boot_ram_fit(a.ro_fit)
@@ -3276,6 +3372,7 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
     if a.backup_only:
         step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
         return
+    refuse_unsupported_chain(bdir)
 
     unit_misc = pathlib.Path(os.path.join(bdir, 'misc.img')).read_bytes()
     if not misc_record_selects_a(live_misc_rec):
@@ -3298,6 +3395,8 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
                                           build_t5conf(wpa_block, pubkey + '\n', host_priv, DEFAULT_HOSTNAME))
     flash_plan = [('boot_b', a.boot_fit), ('tee2', t5conf_path), ('uboot_b', techo5b)]
     try:
+        if side.running_slot() != '_a':
+            fail('Fire OS no longer reports slot _a; nothing was written')
         side.stop_updaters()
         step('3. writing %s from Fire OS, each read back before the next' % ', '.join(v for v, _ in flash_plan))
         written_meta = {}
@@ -3309,8 +3408,10 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
             fail('Fire OS no longer reports slot _a; misc was not written, so the Pop still starts slot A')
         side.stop_updaters()
         before = dict(written_meta)
-        if bytes.fromhex(live_misc_rec) == unit_misc[0x360:0x368]:
-            before['misc'] = (VOLMAX['misc'], backup_sums['misc.img'])
+        # The whole of misc as it should be now: the backup with the boot record read at the backup.
+        expected_misc = bytearray(unit_misc)
+        expected_misc[0x360:0x368] = bytes.fromhex(live_misc_rec)
+        before['misc'] = (VOLMAX['misc'], sha(bytes(expected_misc)))
         verify_written_fireos(side, backup_sums, live_misc_rec, before, what='check before writing misc')
         written_meta['misc'] = side.write_volume('misc', misc_b)
 

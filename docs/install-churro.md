@@ -237,31 +237,19 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
    removed only once the exit status is written.
    The whole run, from the backup through the writes and the final check, holds one claim on the unit
    (`/dev/techo5-churro.claim`, shared by adbd and `su` runs, kept in memory so a restart clears it).
-   Another run, in either mode, stops while it is held, and no run ever sets one aside. When it stops, it
-   writes nothing and says what to do from what the unit shows at that moment, not from the order the
-   writes were meant to run in. Restart the Pop only once the install that held the claim has stopped too
-   (a pause between its volumes is not enough), and only as the advice says:
-   - a write may still be running (a `ubiupdatevol` process, or `PENDING` in either staging folder from this
-     boot whose writer is still there): leave the Pop powered and do not restart it until the write is over.
-     A `PENDING` from an earlier boot, or whose writer is gone, is not a running write;
-   - a volume is marked mid-update (`upd_marker 1`) and nothing is writing: if it is a slot-B volume and
-     `misc` reads slot A, power-cycling is safe (slot A starts) and the message says how to clear the volume;
-     if it is `misc`, do not restart: the message gives the steps to write back the `misc` the install
-     started from; any other volume: leave the Pop powered and ask for help;
-   - a misc write did not finish cleanly (its exit status is not 0 or is missing, or `misc` does not read
-     back as the image that was staged), a UBI volume is marked corrupted, or `misc` carries a boot command
-     Fire OS left there (for example `boot-recovery`): leave the Pop powered and ask for help with the
-     installer output;
-   - nothing is writing and `misc`, read back from the unit, selects slot A: power-cycling starts slot A
-     (Fire OS) and clears the claim; then run again;
-   - nothing is writing and `misc` selects slot B with no unfinished misc write left: the next start is slot
-     B (TECHO5); if it does not come up, the USB route (path c) with `--select-a` brings back slot A;
-   - `misc` selects neither: leave the Pop powered and ask for help.
-   To check the unit, run the same command with `--backup-only` (and `--adb-root` if you used it): it writes
-   nothing to flash, and stops with this report while another install holds the claim (a normal run could
-   take a claim that was just given back). A run that does not find root again sees Fire OS without root; if
-   the Pop shows an earlier install's claim or marker (or cannot be checked), it stops instead of taking the
-   USB route, which would ask for the power to be pulled.
+   Another run, in either mode, stops while it is held, and no run ever sets one aside.
+   **When anything stops, the advice is the same unless the unit is in one of two checked states:** leave
+   the Pop powered, do not restart it, check it with the same command and `--check-pop` (add `--adb-root` if
+   root comes from `su`), and ask for help in the TECHO5 issues with that output. `--check-pop` uses adb only
+   and sends only read commands; it never uploads, writes or takes the USB route, and if adb shows no Pop
+   (offline, unauthorized, none) or no root shell, it says so and stops. It says more only when every check
+   holds (no `ubiupdatevol` running, no `PENDING` from this boot in either staging folder, no claim from this
+   boot, no volume marked mid-update or corrupted, `misc` read whole and an image the installer can account
+   for from the backup folder, no boot command Fire OS left in `misc`), and then only:
+   - `misc` selects slot A: power-cycling starts slot A (Fire OS);
+   - `misc` is exactly the slot-B image the installer writes: the next start is slot B (TECHO5).
+   A `PENDING` recorded before the Pop last restarted has no writer; `--check-pop` names it as safe to
+   delete, and it does not stop the USB route.
    `--backup-only` takes the claim too. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
    the unit, and each volume is read back whole (`0xFF` tail included) before the next.
 5. **Checks the unit again before misc:** the running slot, the services, ECC and UBI flags, `mtd0..mtd6`,

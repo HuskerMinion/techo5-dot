@@ -235,11 +235,11 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
    installer waits on it rather than starting it again; if it still has not finished, it keeps the staging
    folder (with `PENDING` and the write's exit status file) and says so: leave the Pop powered. `PENDING` is
    removed only once the exit status is written.
-   Every write runs under one claim on the unit (`/dev/techo5-churro.claim`, shared by adbd and `su` runs),
-   taken before any staging folder is touched and held until the final check. A second run, in either mode,
-   stops while it is held. A claim (or a `PENDING`) from before the Pop last restarted is set aside on its
-   own; otherwise `--take-over-claim` sets one aside, and only when the unit shows no `ubiupdatevol` running
-   and no volume marked mid-update, never because of its age. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
+   The whole run, from the backup through the writes and the final check, holds one claim on the unit
+   (`/dev/techo5-churro.claim`, shared by adbd and `su` runs, kept in memory so a restart clears it).
+   Another run, in either mode, stops while it is held, and no run ever sets one aside: if an install
+   stopped and left its claim, power-cycle the Pop (slot A starts, because `misc` is written last) and run
+   again. `--backup-only` takes the claim too. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
    the unit, and each volume is read back whole (`0xFF` tail included) before the next.
 5. **Checks the unit again before misc:** the running slot, the services, ECC and UBI flags, `mtd0..mtd6`,
    `uboot_a`, `tee1`, and `misc` against the backup, and the three volumes just written. Only then is `misc`

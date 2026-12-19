@@ -555,12 +555,14 @@ from v1.0.110 to v1.0.111). The new slot is checked file by file against the rel
 unit switches to it, boots on trial as an A/B update does, and the slot it came from stays as the way back.
 Anything that goes wrong falls back to the tarball and the in-place update above.
 
-The other slot holds the previous release until the delta update is known to be possible (the index is
-fetched and checked, the build planned and the room found); only then is it emptied to build in. A
-connection that fails after that point, while the changed files download, leaves that slot empty, as the
-tarball path does once its download is complete: the unit keeps running the release it has, with no older
-one to roll back to until the next update. `update-boot.py --stage` needs that other slot empty when it
-shares files with the running one, and says so (`--drop-spare-slot`).
+When the store has room for the new files beside both slots, the new tree is built next to the other
+slot (`slots/<x>.next`), which keeps the previous release until the new tree has been checked and takes
+its place. When it does not, the other slot is emptied first only if what emptying it gives back, as
+measured when that slot was built, makes the build fit; otherwise the delta update is refused and nothing
+is removed. If the other slot was emptied for room and the connection then fails while the changed files
+download, the unit keeps running the release it has, with no older one to roll back to until the next
+update. `update-boot.py --stage` needs that other slot empty when it shares files with the running one,
+and says so (`--drop-spare-slot`).
 
 ## No sound, wake word or LED ring (slot B without `cannoli_hwfixup.ko`)
 

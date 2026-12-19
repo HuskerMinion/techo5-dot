@@ -260,13 +260,22 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
    1. Stop the installer on every computer that may be running it, including one that is asleep or paused
       (close it): a computer that wakes up resumes its install.
    2. Run the same command with `--check-pop` again.
-   3. Power-cycle only if that new check, made after step 1, gives the same result (exit status 0). If any
-      installer ran or resumed during or after it, discard it and start again from step 1.
+   3. Power-cycle only if that new check, made after step 1, gives the same result (exit status 5) or the
+      plain slot-A result (exit status 0). If any installer ran or resumed during or after it, discard it and
+      start again from step 1.
    The heartbeat is used for this advice only; nothing takes or deletes a claim because of it. Without a
    backup folder for the Pop's serial under `--backups`, `misc` cannot be verified and the check says so.
-   `--check-pop`'s output is meant to be shared: it shows no serial, local path, boot ID or claim token.
-   `--check-pop` exits with status 0 for one of the checked states, 3 for the default advice, and 4 when the
-   Pop could not be read at all (no Pop or no root shell on adb).
+   `--check-pop`'s output is meant to be shared: it shows no serial, local path, boot ID or claim token, and it
+   says only that Fire OS left a boot command in `misc`, never the command or its arguments. A backup folder
+   it cannot read counts as no backup (the default advice), and an unexpected error exits 4 naming only the
+   kind of error.
+   `--check-pop` exits with status 0 for one of the checked states, 3 for the default advice, 4 when the
+   Pop could not be read at all (no Pop or no root shell on adb), and 5 for the slot-A state seen under a
+   claim whose heartbeat went stale, which allows a power-cycle only after the numbered steps above (so
+   `--check-pop && power-cycle` never acts on it).
+   When asking for help, post the `--check-pop` output, not the install log: the install log is meant for
+   you. The installer shows your home folder as `~` in what it prints, but the log still holds other local
+   details.
    `--backup-only` takes the claim too. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
    the unit, and each volume is read back whole (`0xFF` tail included) before the next.
 5. **Checks the unit again before misc:** the running slot, the services, ECC and UBI flags, `mtd0..mtd6`,

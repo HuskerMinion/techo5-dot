@@ -11,11 +11,10 @@ microphones, speaker amplifier, LED bar, buttons, thermal sensors, and hardware 
 `linux-firmware` MT7663 files.
 
 > **Which units (December 2026):** the installer works on **factory launch units** (2023 Fire OS NS6559,
-> U-Boot `2019.04-g566fab8`). It does **not** work yet on a unit that Fire OS has **updated** (6562 through
-> 8888, U-Boot `2019.04-g0a0a16d`): that unit's newer boot chain refuses the installer's loader, and the
-> unit ends up in Amazon's own locked fastboot (`getvar bootimage_size` "Variable not implemented",
-> [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141)). Nothing is written when that
-> happens, and the unit boots Fire OS again. `fastboot getvar version-bootloader` in that state tells you
+> U-Boot `2019.04-g566fab8`). Units Fire OS has **updated** (6562 through 8888, U-Boot `2019.04-g0a0a16d`)
+> are not supported yet. In [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141) such a
+> unit entered Amazon's own locked fastboot (`getvar bootimage_size` "Variable not implemented") and the
+> installer stopped before writing anything; the unit boots Fire OS again. `fastboot getvar version-bootloader` in that state tells you
 > which U-Boot your unit has.
 
 ## How the two boot slots are laid out

@@ -3,5 +3,7 @@
 #
 # mtd-utils-ubi: ubiupdatevol, for techo5-bootslot and techo5-only. The Dot 4 boots from UBI volumes on its
 # SPI NAND (boot_a/b, uboot_a/b, misc), and a UBI volume is written only through the volume-update ioctl,
-# which Alpine's busybox has no applet for. Its tools need only musl. About 0.5 MB installed.
+# which Alpine's busybox has no applet for. The tools the Dot uses need only musl; mkfs.ubifs, which needs
+# liblzo2 and which nothing on the Dot runs, is left out of the image (build-dot-rootfs.py DROP_UNUSED).
+# About 0.5 MB installed.
 mtd-utils-ubi-2.2.1-r0.apk

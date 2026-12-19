@@ -95,6 +95,9 @@ DROP_UNUSED = (
     # A RADIUS test client wpa_supplicant's package builds beside it; the Dots join networks with
     # wpa_supplicant, and nothing runs eapol_test.
     ('sbin/eapol_test', ()),
+    # mtd-utils-ubi's UBIFS image maker (Echo Dot 4th gen): the Dot only updates volumes in place with
+    # ubiupdatevol and never makes a UBIFS image, and mkfs.ubifs needs liblzo2, which the image doesn't carry.
+    ('usr/sbin/mkfs.ubifs', ()),
     # BlueZ's HCI tracer (packages-bt.txt, for the rescue Bluetooth payload); nothing on the board runs it.
     ('usr/bin/btmon', ()),
     # GObject introspection: the typelibs and their tools are for language bindings (Python, GJS), and

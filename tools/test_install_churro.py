@@ -1300,7 +1300,8 @@ class EndToEndMockedFlows(unittest.TestCase):
         os.makedirs(bdir, mode=0o700, exist_ok=True)
         sums = {}
         for _, name, sz in ic.RAW_MTD_PARTITIONS:
-            data = self.bl2_2023.ljust(sz, b'\xff') if name == 'brhgptlk_0' else (b'\xff' * sz)
+            # The factory layout: two populated BL2 copies, brhgptlk_2/3 erased.
+            data = self.bl2_2023.ljust(sz, b'\xff') if name in ('brhgptlk_0', 'brhgptlk_1') else (b'\xff' * sz)
             pathlib.Path(os.path.join(bdir, name + '.img')).write_bytes(data)
             sums[name + '.img'] = ic.sha(data)
         for v in ic.BACKUP_UBI_VOLUMES:

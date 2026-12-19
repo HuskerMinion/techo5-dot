@@ -2,8 +2,10 @@
 
 Run: python3 -m unittest tools/test_install_churro_detect.py
 
-Recorded and faked fastboot getvar answers and adb replies for each state: the path chosen, that a
-locked unit (d) and a dry run write nothing, and that every path backs up and verifies before misc.
+Recorded and faked fastboot getvar answers and adb replies for each state: the path chosen; that a locked
+unit (d), an ambiguous one and a dry run write nothing; that the per-session checks refuse another unit,
+a relocked one or another version; that paths (a) and (b) select slot B (misc) only after the rest was
+read back and the unit checked again; and path (b)'s own shell run on a fixture /sys and /dev.
 """
 import contextlib
 import importlib.util
@@ -25,68 +27,81 @@ _spec.loader.exec_module(tc)
 ic = tc.ic
 import techo5lib  # noqa: E402
 
+REAL_RAMLOADER = ic.RamLoader
 SERIAL = tc.SERIAL
+SERIAL_TWO = tc.SERIAL_TWO
 NI = "FAILED (remote: 'Variable not implemented')"
+VER_NEW = 'U-Boot 2019.04-g0a0a16d'
+VER_FACTORY = 'U-Boot 2019.04-g566fab8'
 
+_BASE = {
+    'product': 'product: churro\nFinished.',
+    'secure': 'secure: yes\nFinished.',
+    'unlocked': 'getvar:unlocked ' + NI,
+    'fastboot_locked': 'getvar:fastboot_locked ' + NI,
+    't5': 'getvar:t5 ' + NI,
+    'bootimage_size': 'getvar:bootimage_size ' + NI,
+    'current-slot': 'current-slot: a\nFinished.',
+}
 # What each state's fastboot answers, as `fastboot getvar <name>` prints it.
 RECORDED = {
     # techo5-dot#141: an updated Pop after the USB upload, Amazon's own locked fastboot.
-    'issue141-locked': {
-        'product': 'product: churro\nFinished.',
-        'version-bootloader': 'version-bootloader: U-Boot 2019.04-g0a0a16d\nFinished.',
-        'secure': 'secure: yes\nFinished.',
+    'issue141-locked': dict(_BASE, **{
+        'version-bootloader': 'version-bootloader: %s\nFinished.' % VER_NEW,
         'unlock_status': 'getvar:unlock_status ' + NI,
-        'unlocked': 'getvar:unlocked ' + NI,
-        'fastboot_locked': 'getvar:fastboot_locked ' + NI,
-        't5': 'getvar:t5 ' + NI,
-        'bootimage_size': 'getvar:bootimage_size ' + NI,
-    },
-    'access-loader': {
-        'product': 'product: churro\nFinished.',
-        'version-bootloader': 'version-bootloader: U-Boot 2019.04-g566fab8\nFinished.',
-        'secure': 'secure: yes\nFinished.',
+        'current-slot': 'getvar:current-slot ' + NI,
+    }),
+    'access-loader': dict(_BASE, **{
+        'version-bootloader': 'version-bootloader: %s\nFinished.' % VER_FACTORY,
         'unlock_status': 'unlock_status: true\nFinished.',
-        'unlocked': 'getvar:unlocked ' + NI,
-        'fastboot_locked': 'getvar:fastboot_locked ' + NI,
-        't5': 'getvar:t5 ' + NI,
         'bootimage_size': 'bootimage_size: c1c000\nFinished.',
-    },
-    'unlocked-newer': {
-        'product': 'product: churro\nFinished.',
-        'version-bootloader': '(bootloader) version-bootloader: U-Boot 2019.04-g0a0a16d\nOKAY',
-        'secure': 'secure: yes\nFinished.',
+    }),
+    'unlocked-factory': dict(_BASE, **{
+        'version-bootloader': '(bootloader) version-bootloader: %s\nOKAY' % VER_FACTORY,
         'unlock_status': '(bootloader) unlock_status: true\nOKAY',
-        'unlocked': 'getvar:unlocked ' + NI,
         'fastboot_locked': 'fastboot_locked: 0\nFinished.',
-        't5': 'getvar:t5 ' + NI,
-        'bootimage_size': 'getvar:bootimage_size ' + NI,
-    },
-    'locked-factory': {
-        'product': 'product: churro\nFinished.',
-        'version-bootloader': 'version-bootloader: U-Boot 2019.04-g566fab8\nFinished.',
-        'secure': 'secure: yes\nFinished.',
-        'unlock_status': 'unlock_status: false\nFinished.',
-        'unlocked': 'getvar:unlocked ' + NI,
-        'fastboot_locked': 'fastboot_locked: 1\nFinished.',
-        't5': 'getvar:t5 ' + NI,
-        'bootimage_size': 'getvar:bootimage_size ' + NI,
-    },
-    'techo5-uboot': {
-        'product': 'product: churro\nFinished.',
-        'version-bootloader': 'version-bootloader: U-Boot 2019.04-g566fab8\nFinished.',
-        'secure': 'secure: yes\nFinished.',
+    }),
+    'unlocked-newer': dict(_BASE, **{
+        'version-bootloader': 'version-bootloader: %s\nFinished.' % VER_NEW,
         'unlock_status': 'unlock_status: true\nFinished.',
-        'unlocked': 'getvar:unlocked ' + NI,
-        'fastboot_locked': 'getvar:fastboot_locked ' + NI,
+    }),
+    'locked-factory': dict(_BASE, **{
+        'version-bootloader': 'version-bootloader: %s\nFinished.' % VER_FACTORY,
+        'unlock_status': 'unlock_status: false\nFinished.',
+        'fastboot_locked': 'fastboot_locked: 1\nFinished.',
+    }),
+    'techo5-uboot': dict(_BASE, **{
+        'version-bootloader': 'version-bootloader: %s\nFinished.' % VER_FACTORY,
+        'unlock_status': 'unlock_status: true\nFinished.',
         't5': 't5: 2cnf\nFinished.',
-        'bootimage_size': 'getvar:bootimage_size ' + NI,
-    },
+    }),
 }
 
 
+def answers_of(name, **over):
+    ans = dict(RECORDED[name])
+    ans.update(over)
+    return ans
+
+
 def facts_of(name, **over):
-    answers = dict(RECORDED[name], **over)
-    return ic.read_fastboot_facts(lambda var: (0, answers[var]))
+    ans = answers_of(name, **over)
+    return ic.read_fastboot_facts(lambda var: (1 if 'FAILED' in ans[var] else 0, ans[var]))
+
+
+def fake_fastboot(units):
+    """A _run_fb stand-in: units is a list of (serial, answers) currently on USB."""
+    sent = []
+
+    def run_fb(self_, args, timeout):
+        sent.append(tuple(args))
+        if args[0] == 'devices':
+            return 0, ''.join('%s\tfastboot\n' % s for s, _ in units)
+        if args[0] == 'getvar':
+            ans = units[0][1][args[1]]
+            return (1 if 'FAILED' in ans else 0), ans
+        return 0, 'OKAY\nFinished.'
+    return run_fb, sent
 
 
 class ClassifyFastboot(unittest.TestCase):
@@ -94,6 +109,7 @@ class ClassifyFastboot(unittest.TestCase):
         cases = {
             'issue141-locked': ('locked', 'd'),
             'access-loader': ('access-loader', 'c'),
+            'unlocked-factory': ('unlocked', 'a'),
             'unlocked-newer': ('unlocked', 'a'),
             'locked-factory': ('locked-factory', 'c'),
             'techo5-uboot': ('techo5-uboot', 'stop'),
@@ -103,14 +119,35 @@ class ClassifyFastboot(unittest.TestCase):
             self.assertEqual(got, state, name)
             self.assertEqual(ic.STATE_PATH[got], path, name)
 
-    def test_contradictions_and_other_products_refuse(self):
-        self.assertEqual(ic.classify_fastboot(facts_of('unlocked-newer', fastboot_locked='fastboot_locked: 1\n')),
-                         'locked')
-        self.assertEqual(ic.classify_fastboot(facts_of('unlocked-newer', unlock_status='unlock_status: false\n')),
-                         'locked')
+    def test_inconsistent_unlock_answers_are_ambiguous_and_stop(self):
+        """R7: unlock_status false + unlocked yes, the inverse, or fastboot_locked 1 is never 'unlocked'."""
+        for over in (
+            {'unlock_status': 'unlock_status: false\n', 'unlocked': 'unlocked: yes\n'},
+            {'unlock_status': 'unlock_status: true\n', 'unlocked': 'unlocked: no\n'},
+            {'fastboot_locked': 'fastboot_locked: 1\n'},
+            {'unlock_status': 'unlock_status: maybe\n', 'unlocked': 'unlocked: yes\n'},
+        ):
+            st = ic.classify_fastboot(facts_of('unlocked-newer', **over))
+            self.assertEqual(st, 'ambiguous', over)
+            self.assertEqual(ic.STATE_PATH[st], 'stop')
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.refuse_state(ic.detection(st, facts=facts_of('unlocked-newer', **over)))
+            self.assertIn('Nothing was written', str(ctx.exception))
         self.assertEqual(ic.classify_fastboot(facts_of('unlocked-newer', product='product: cannoli\n')),
                          'not-churro')
-        self.assertEqual(ic.classify_fastboot(facts_of('issue141-locked', unlocked='unlocked: yes\n')), 'unlocked')
+
+    def test_transport_failures_are_not_read_as_unsupported(self):
+        """R7: a t5 query that fails without a bootloader answer stops the run."""
+        for bad in ((1, 'fastboot: error: device not found'), (0, ''), (0, 'OKAY\nFinished.'), (-1, 'no answer')):
+            ans = dict(RECORDED['unlocked-newer'])
+
+            def gv(var, bad=bad):
+                if var == 't5':
+                    return bad
+                return (1 if 'FAILED' in ans[var] else 0), ans[var]
+            with self.assertRaises(techo5lib.Fail, msg=bad) as ctx:
+                ic.read_fastboot_facts(gv)
+            self.assertIn('getvar t5 gave no clear answer', str(ctx.exception))
         self.assertIsNone(ic.parse_getvar('getvar:x ' + NI, 'x'))
         self.assertEqual(ic.parse_getvar('(bootloader) x: 1\nOKAY', 'x'), '1')
 
@@ -124,82 +161,171 @@ class ClassifyFastboot(unittest.TestCase):
             self.assertIn('docs/install-churro.md', msg)
         with self.assertRaises(techo5lib.Fail) as ctx:
             ic.refuse_state(ic.detection('locked', facts=facts_of('issue141-locked')))
-        self.assertIn('U-Boot 2019.04-g0a0a16d', str(ctx.exception))
+        self.assertIn(VER_NEW, str(ctx.exception))
 
 
 class ProbeUnit(unittest.TestCase):
-    """probe_unit reads fastboot first, then adb, and asks nothing that writes."""
+    """probe_unit reads fastboot first, then adb; privilege changes only with --adb-root."""
+
+    BASE = {
+        ('devices',): 'List of devices attached\n%s\tdevice' % SERIAL,
+        ('-s', SERIAL, 'shell', 'getprop ro.product.device'): 'churro',
+        ('-s', SERIAL, 'shell', 'getprop ro.build.version.number'): '0000000000',
+        ('-s', SERIAL, 'shell', 'getprop ro.boot.slot_suffix'): '_a',
+        ('-s', SERIAL, 'shell', 'getprop ro.serialno'): SERIAL,
+    }
 
     def _adb(self, replies):
         calls = []
 
         def fake(exe, args, timeout=20):
             calls.append((exe,) + tuple(args))
+            if exe == 'fastboot':
+                return ''
             return replies.get(tuple(args))
         return fake, calls
 
+    def _which(self, exe):
+        return '/usr/bin/' + exe
+
     def test_fastboot_unit_is_read_with_getvar_only(self):
-        sent = []
-
-        def fake_run_fb(self_, args, timeout):
-            sent.append(tuple(args))
-            if args[0] == 'devices':
-                return 0, '%s\tfastboot\n' % SERIAL
-            return 0, RECORDED['unlocked-newer'][args[1]]
-
-        fake_out, _ = self._adb({('devices',): '%s\tfastboot' % SERIAL})
+        run_fb, sent = fake_fastboot([(SERIAL, RECORDED['unlocked-newer'])])
         with mock.patch.object(shutil, 'which', return_value='/usr/bin/fastboot'), \
-                mock.patch.object(ic, '_adb_out', side_effect=fake_out), \
+                mock.patch.object(ic, '_adb_out', return_value='%s\tfastboot' % SERIAL), \
                 mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[SERIAL]), \
-                mock.patch.object(ic.RamLoader, '_run_fb', fake_run_fb):
+                mock.patch.object(ic.RamLoader, '_run_fb', run_fb):
             det = ic.probe_unit()
         self.assertEqual((det['state'], det['path'], det['serial']), ('unlocked', 'a', SERIAL))
+        self.assertEqual(det['facts']['version-bootloader'], VER_NEW)
         self.assertTrue(all(a[0] in ('devices', 'getvar') for a in sent), sent)
 
-    def test_adb_states(self):
-        base = {
-            ('devices',): 'List of devices attached\n%s\tdevice' % SERIAL,
-            ('-s', SERIAL, 'shell', 'getprop ro.product.device'): 'churro',
-            ('-s', SERIAL, 'shell', 'getprop ro.build.version.number'): '0000000000',
-            ('-s', SERIAL, 'shell', 'getprop ro.boot.slot_suffix'): '_a',
-            ('-s', SERIAL, 'shell', 'getprop ro.serialno'): SERIAL,
-        }
-        which = lambda exe: None if exe == 'fastboot' else '/usr/bin/' + exe  # noqa: E731
-        for label, extra, want_state, want_root in (
-            ('adbd root', {('-s', SERIAL, 'shell', 'id -u'): '0'}, 'rooted', 'adbd'),
-            ('su', {('-s', SERIAL, 'shell', 'id -u'): '2000',
-                    ('-s', SERIAL, 'shell', "su -c 'id -u'"): '0'}, 'rooted', 'su'),
-            ('no root', {('-s', SERIAL, 'shell', 'id -u'): '2000'}, 'fireos', None),
+    def test_adb_states_and_root_changes_only_on_request(self):
+        """R8: without --adb-root no su, no adb root, no wait-for-device."""
+        for label, extra, allow, want_state, want_root in (
+            ('adbd root', {('-s', SERIAL, 'shell', 'id -u'): '0'}, False, 'rooted', 'adbd'),
+            ('su, not allowed', {('-s', SERIAL, 'shell', 'id -u'): '2000',
+                                 ('-s', SERIAL, 'shell', "su -c 'id -u'"): '0'}, False, 'fireos', None),
+            ('su, allowed', {('-s', SERIAL, 'shell', 'id -u'): '2000',
+                             ('-s', SERIAL, 'shell', "su -c 'id -u'"): '0'}, True, 'rooted', 'su'),
+            ('no root', {('-s', SERIAL, 'shell', 'id -u'): '2000'}, False, 'fireos', None),
         ):
-            fake_out, calls = self._adb({**base, **extra})
-            with mock.patch.object(shutil, 'which', side_effect=which), \
+            fake_out, calls = self._adb({**self.BASE, **extra})
+            with mock.patch.object(shutil, 'which', side_effect=self._which), \
                     mock.patch.object(ic, '_adb_out', side_effect=fake_out):
-                det = ic.probe_unit()
+                det = ic.probe_unit(allow_root_change=allow)
             self.assertEqual((det['state'], det['root']), (want_state, want_root), label)
             self.assertEqual(det['path'], 'b' if want_state == 'rooted' else 'c', label)
-            for c in calls:
-                self.assertNotIn('push', c)
-                self.assertFalse(any('ubiupdatevol' in str(x) or 'flash' in str(x) for x in c), c)
+            flat = [' '.join(c) for c in calls]
+            if not allow:
+                self.assertFalse(any(f.endswith(' root') or 'su -c' in f or 'wait-for-device' in f for f in flat),
+                                 (label, flat))
+            for f in flat:
+                self.assertNotIn('push', f)
+                self.assertNotIn('ubiupdatevol', f)
 
-        # No unit anywhere: the USB route decides after the upload.
         fake_out, _ = self._adb({('devices',): 'List of devices attached\n'})
-        with mock.patch.object(shutil, 'which', side_effect=which), \
+        with mock.patch.object(shutil, 'which', side_effect=self._which), \
                 mock.patch.object(ic, '_adb_out', side_effect=fake_out):
             self.assertEqual(ic.probe_unit()['path'], 'c')
 
-        # Two Pops on adb: refuse rather than guess.
-        two = dict(base)
-        two[('devices',)] = 'List of devices attached\n%s\tdevice\n%s\tdevice' % (SERIAL, tc.SERIAL_TWO)
-        two[('-s', tc.SERIAL_TWO, 'shell', 'getprop ro.product.device')] = 'churro'
+        two = dict(self.BASE)
+        two[('devices',)] = 'List of devices attached\n%s\tdevice\n%s\tdevice' % (SERIAL, SERIAL_TWO)
+        two[('-s', SERIAL_TWO, 'shell', 'getprop ro.product.device')] = 'churro'
         fake_out, _ = self._adb(two)
-        with mock.patch.object(shutil, 'which', side_effect=which), \
+        with mock.patch.object(shutil, 'which', side_effect=self._which), \
                 mock.patch.object(ic, '_adb_out', side_effect=fake_out):
             with self.assertRaises(techo5lib.Fail):
                 ic.probe_unit()
 
 
+class UnitSessions(unittest.TestCase):
+    """P2-5: the real UnitFastboot and RamLoader.load(detect=True) session checks with a faked fastboot."""
+
+    def _unit(self, units, expected_serial=SERIAL):
+        run_fb, sent = fake_fastboot(units)
+        u = ic.UnitFastboot('fastboot', expected_serial=expected_serial)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(ic.RamLoader, '_run_fb', run_fb))
+        stack.enter_context(mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[s for s, _ in units]))
+        self.addCleanup(stack.close)
+        return u, sent
+
+    def test_session_refuses_another_unit_a_relock_and_another_version(self):
+        u, _ = self._unit([(SERIAL, RECORDED['unlocked-newer'])])
+        u.verify_session(VER_NEW)
+        self.assertEqual(u.last_facts['current-slot'], 'a')
+
+        u, _ = self._unit([(SERIAL_TWO, RECORDED['unlocked-newer'])])
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            u.verify_session(VER_NEW)
+        self.assertIn('changed across phases', str(ctx.exception))
+
+        u, _ = self._unit([(SERIAL, RECORDED['issue141-locked'])])
+        with self.assertRaises(techo5lib.Fail):
+            u.verify_session(VER_NEW)
+
+        u, _ = self._unit([(SERIAL, RECORDED['unlocked-factory'])])
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            u.verify_session(VER_NEW)
+        self.assertIn('version-bootloader', str(ctx.exception))
+
+        u, _ = self._unit([(SERIAL, RECORDED['unlocked-newer'])])
+        with self.assertRaises(techo5lib.Fail):
+            u.verify_session(None)
+
+    def test_a_flash_rechecks_the_session_and_a_relocked_unit_is_never_written(self):
+        u, _ = self._unit([(SERIAL, RECORDED['unlocked-newer'])])
+        u.verify_session(VER_NEW)
+        run_fb2, sent2 = fake_fastboot([(SERIAL, answers_of('unlocked-newer',
+                                                             unlock_status='unlock_status: false\n'))])
+        with mock.patch.object(ic.RamLoader, '_run_fb', run_fb2):
+            with self.assertRaises(techo5lib.Fail):
+                u.flash('misc', ic.build_misc_image('b'))
+        self.assertFalse(any(a[0] == 'flash' for a in sent2))
+
+    def test_reach_waits_for_the_owner_and_checks_the_session(self):
+        u, _ = self._unit([(SERIAL, RECORDED['unlocked-newer'])])
+        with mock.patch.dict(os.environ, {'TECHO5_NO_PROMPT': '1'}), mock.patch.object(ic.time, 'sleep'):
+            u.reach(VER_NEW)
+        self.assertEqual(u.expected_version, VER_NEW)
+
+        u, _ = self._unit([(SERIAL_TWO, RECORDED['unlocked-newer'])])
+        with mock.patch.dict(os.environ, {'TECHO5_NO_PROMPT': '1'}), mock.patch.object(ic.time, 'sleep'):
+            with self.assertRaises(techo5lib.Fail):
+                u.reach(VER_NEW)
+
+        u, _ = self._unit([(SERIAL, RECORDED['unlocked-newer'])])
+        with mock.patch.object(u, 'window') as win:
+            u.reach(VER_NEW, access_bytes=b'loader')
+        win.assert_called_once_with(b'loader')
+
+    def test_load_detect_tells_our_loader_from_the_units_own(self):
+        def loader(units):
+            run_fb, _ = fake_fastboot(units)
+            r = ic.RamLoader('fastboot')
+            stack = contextlib.ExitStack()
+            stack.enter_context(mock.patch.object(ic.RamLoader, '_run_fb', run_fb))
+            stack.enter_context(mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[s for s, _ in units]))
+            stack.enter_context(mock.patch.object(r, 'window'))
+            self.addCleanup(stack.close)
+            return r
+
+        self.assertEqual(loader([(SERIAL, RECORDED['access-loader'])]).load(b'x', VER_FACTORY, detect=True),
+                         'access-loader')
+        self.assertEqual(loader([(SERIAL, RECORDED['issue141-locked'])]).load(b'x', VER_NEW, detect=True), 'locked')
+        # P2-1: our own loader with no bootimage_size answers unlocked on our loader's version: never path (a).
+        ours = answers_of('access-loader', bootimage_size='getvar:bootimage_size ' + NI,
+                          **{'version-bootloader': 'version-bootloader: %s\nFinished.' % VER_NEW})
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            loader([(SERIAL, ours)]).load(b'x', VER_NEW, detect=True)
+        self.assertIn('cannot be told apart', str(ctx.exception))
+        self.assertEqual(loader([(SERIAL, RECORDED['unlocked-factory'])]).load(b'x', VER_NEW, detect=True),
+                         'unlocked')
+
+
 class SlotBLoaderGate(unittest.TestCase):
-    """slot_b_loader_for_unlocked builds techo5b only where BL2 is known to take a shadowed U-Boot."""
+    """slot_b_loader_for_unlocked writes only on the factory BL2 with a stock factory uboot_a, slot A
+    selected and running; the newer boot chain is never written (P1-1, R3)."""
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -213,34 +339,129 @@ class SlotBLoaderGate(unittest.TestCase):
             _, _, _, self.shadowed = ic.build_loaders_from_bytes(
                 tc.FakeFitMod, tc.FakeImgMod, tc.FakeSigMod, self.ub_fit, self.bl2, self.stub)
 
-    def _bdir(self, bl2, ua, ub):
+    def _bdir(self, ua, ub, bl2s=None):
         b = tempfile.mkdtemp(dir=self.d)
-        pathlib.Path(b, 'brhgptlk_0.img').write_bytes(bl2)
+        ff = b'\xff' * len(self.bl2)
+        bl2s = bl2s or (self.bl2, self.bl2, ff, ff)
+        for i, raw in enumerate(bl2s):
+            pathlib.Path(b, 'brhgptlk_%d.img' % i).write_bytes(raw)
         pathlib.Path(b, 'uboot_a.img').write_bytes(ua)
         pathlib.Path(b, 'uboot_b.img').write_bytes(ub)
         return b
 
-    def _gate(self, bdir, rec=ic.MISC_RECORD_A_DEFAULT.hex()):
+    def _gate(self, bdir, rec=ic.MISC_RECORD_A_DEFAULT.hex(), slot='a'):
         with mock.patch.dict(ic.UBOOT_BUILDS, self.table):
-            return ic.slot_b_loader_for_unlocked(tc.FakeFitMod, tc.FakeImgMod, tc.FakeSigMod, bdir, self.stub, rec)
+            return ic.slot_b_loader_for_unlocked(tc.FakeFitMod, tc.FakeImgMod, tc.FakeSigMod, bdir, self.stub,
+                                                 rec, slot)
 
-    def test_factory_bl2_with_factory_uboot_builds_techo5b(self):
-        vol, build, t5b = self._gate(self._bdir(self.bl2, self.ub_vol, self.ub_vol))
+    def test_factory_bl2_with_stock_factory_uboot_a_builds_techo5b(self):
+        vol, build, t5b = self._gate(self._bdir(self.ub_vol, self.ub_vol))
         self.assertEqual((vol, build, len(t5b)), ('uboot_a', '2023', ic.UBOOT_SLOT_SIZE))
+        self.assertEqual(self._gate(self._bdir(self.ub_vol, b'\xff' * ic.UBOOT_SLOT_SIZE), slot='_a')[0], 'uboot_a')
 
-    def test_newer_bl2_needs_a_shadowed_uboot_a_it_already_starts(self):
+    def test_only_bootable_b_is_never_overwritten(self):
+        """R3: erased uboot_a and a stock uboot_b with misc on B (or on A) is refused, as is misc on B
+        or a running slot other than A with a good uboot_a, and a non-stock uboot_a."""
+        erased = b'\xff' * ic.UBOOT_SLOT_SIZE
+        for rec in (ic.MISC_RECORD_B.hex(), ic.MISC_RECORD_A_DEFAULT.hex()):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                self._gate(self._bdir(erased, self.ub_vol), rec=rec)
+            self.assertIn('nothing was written', str(ctx.exception).lower())
+        with self.assertRaises(techo5lib.Fail):
+            self._gate(self._bdir(self.ub_vol, self.ub_vol), rec=ic.MISC_RECORD_B.hex())
+        for slot in ('b', '_b', None, ''):
+            with self.assertRaises(techo5lib.Fail):
+                self._gate(self._bdir(self.ub_vol, self.ub_vol), slot=slot)
+        with self.assertRaises(techo5lib.Fail):
+            self._gate(self._bdir(self.shadowed, self.ub_vol))
+
+    def test_newer_boot_chain_is_never_written(self):
         newer = self.bl2 + b'fdt_check_range fail !\x00'
-        with self.assertRaises(techo5lib.Fail) as ctx:
-            self._gate(self._bdir(newer, self.ub_vol, self.ub_vol))
-        self.assertIn('not proven', str(ctx.exception))
-        vol, _, _ = self._gate(self._bdir(newer, self.shadowed, self.ub_vol))
-        self.assertEqual(vol, 'uboot_b')
-        with self.assertRaises(techo5lib.Fail):
-            self._gate(self._bdir(newer, self.shadowed, self.ub_vol), rec=ic.MISC_RECORD_B.hex())
-        with self.assertRaises(techo5lib.Fail):
-            self._gate(self._bdir(newer, self.shadowed, self.shadowed))
-        with self.assertRaises(techo5lib.Fail):
-            self._gate(self._bdir(newer, b'\xff' * ic.UBOOT_SLOT_SIZE, self.ub_vol))
+        ff = b'\xff' * len(newer)
+        old = self.bl2.ljust(len(newer), b'\xff')
+        for bl2s in ((newer, newer, ff, ff), (old, newer, ff, ff), (old, old, newer, ff)):
+            for ua, ub in ((self.ub_vol, self.ub_vol), (self.shadowed, self.ub_vol)):
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    self._gate(self._bdir(ua, ub, bl2s))
+                self.assertIn('newer boot chain', str(ctx.exception))
+
+    def test_mixed_bl2_copies_are_refused(self):
+        other = self.bl2[:-1] + b'\x00'
+        ff = b'\xff' * len(self.bl2)
+        for bl2s in ((self.bl2, other, ff, ff), (self.bl2, self.bl2, other, ff)):
+            with self.assertRaises(techo5lib.Fail):
+                self._gate(self._bdir(self.ub_vol, self.ub_vol, bl2s))
+
+
+class MiscDrift(unittest.TestCase):
+    """R5: misc rebuilt from an old backup must not write old bytes over current ones."""
+
+    def test_drift_only_in_the_boot_record_is_allowed(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = ic.build_misc_image('a')
+            pathlib.Path(d, 'misc.img').write_bytes(old)
+            pathlib.Path(d, 'cur.img').write_bytes(ic.build_misc_image('b', old))
+            ic.misc_drift_outside_record(os.path.join(d, 'misc.img'), os.path.join(d, 'cur.img'), d, SERIAL)
+            changed = bytearray(old)
+            changed[0x10] ^= 0xFF
+            pathlib.Path(d, 'cur.img').write_bytes(bytes(changed))
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.misc_drift_outside_record(os.path.join(d, 'misc.img'), os.path.join(d, 'cur.img'), d, SERIAL)
+            self.assertIn('changed outside its boot record', str(ctx.exception))
+
+    def test_back_up_unit_stops_on_misc_drift_outside_the_record(self):
+        with tempfile.TemporaryDirectory() as d:
+            dev = {}
+            for mtd, name, sz in ic.RAW_MTD_PARTITIONS:
+                dev['/dev/' + mtd] = bytes([len(name)]) * sz
+            names = {}
+            for i, v in enumerate(ic.BACKUP_UBI_VOLUMES):
+                sz = ic.VOLMAX[v]
+                dev['/dev/ubi0_%d' % i] = ic.build_misc_image('a') if v == 'misc' else bytes([i]) * sz
+                names[v] = '/dev/ubi0_%d' % i
+
+            class Side:
+                def verify_serial(self):
+                    pass
+
+                def precheck(self, what):
+                    pass
+
+                def mtd_dev(self, m):
+                    return '/dev/' + m
+
+                def misc_record_script(self, devp):
+                    return 'MISC ' + devp
+
+                def run(self, script, what, timeout):
+                    if what == 'listing UBI volumes':
+                        return ''.join('%s %s %d\n' % (names[v][5:], v, ic.VOLMAX[v]) for v in ic.BACKUP_UBI_VOLUMES)
+                    if what == 'listing raw MTD partitions':
+                        return ''.join('%s %s %d\n' % r for r in ic.RAW_MTD_PARTITIONS)
+                    if script.startswith('MISC '):
+                        return dev[script[5:]][0x360:0x368].hex()
+                    for k in sorted(dev, key=len, reverse=True):
+                        if k in script:
+                            return ic.sha(dev[k]) + '\n'
+                    raise AssertionError(script)
+
+                def pull(self, devp, size, dest, label):
+                    pathlib.Path(dest).write_bytes(dev[devp])
+                    return ic.sha(dev[devp])
+
+            backups = os.path.join(d, 'b')
+            ic.back_up_unit(Side(), SERIAL, backups)
+            # A record-only change (a TECHO5 slot switch) passes; a change elsewhere stops before any write.
+            dev[names['misc']] = ic.build_misc_image('b', ic.build_misc_image('a'))
+            with mock.patch.object(ic.time, 'strftime', return_value='20261219-000000'):
+                ic.back_up_unit(Side(), SERIAL, backups)
+            changed = bytearray(dev[names['misc']])
+            changed[0x20] ^= 0x01
+            dev[names['misc']] = bytes(changed)
+            with mock.patch.object(ic.time, 'strftime', return_value='20261219-000001'):
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    ic.back_up_unit(Side(), SERIAL, backups)
+            self.assertIn('changed outside its boot record', str(ctx.exception))
 
 
 class MainPaths(unittest.TestCase):
@@ -264,6 +485,7 @@ class MainPaths(unittest.TestCase):
             def __init__(self, exe='fastboot', expected_serial=None):
                 self.serial = expected_serial or SERIAL
                 self.last_facts = dict(window_facts or {})
+                events.append(('ram', expected_serial))
 
             def load(self, access_bytes, expected_version, detect=False):
                 events.append(('window', 'access' if detect else 'unit-access'))
@@ -276,12 +498,15 @@ class MainPaths(unittest.TestCase):
                 assert ic.back_up_unit_ro.called, 'flash before backup'
                 raw = pathlib.Path(src).read_bytes() if isinstance(src, str) else bytes(src)
                 flashed.append((vol, len(raw), ic.sha(raw)))
+                events.append(('flash', vol))
                 return len(raw), ic.sha(raw)
 
         class Unit(Ram):
-            def verify_session(self, expected_version=None):
-                self.expected_version = 'U-Boot 2019.04-g0a0a16d'
-                events.append(('unit-session',))
+            def verify_session(self, expected_version):
+                assert expected_version, 'no expected version'
+                self.expected_version = expected_version
+                self.last_facts = {'current-slot': 'a', 'version-bootloader': expected_version}
+                events.append(('unit-session', self.serial, expected_version))
 
             def reach(self, expected_version, access_bytes=None):
                 events.append(('reach', 'window' if access_bytes is not None else 'owner'))
@@ -293,9 +518,15 @@ class MainPaths(unittest.TestCase):
         events = []
         with self.h._patched_env() as (flashed, verified, pushed, _):
             ram, unit = self._stand_ins(flashed, events, window_state, window_facts)
+            stub_verify = ic.verify_written_ro
+
+            def verify(*args):
+                events.append(('verify', args[5]))
+                return stub_verify(*args)
             with mock.patch.object(ic, 'probe_unit', return_value=det), \
                     mock.patch.object(ic, 'RamLoader', ram), \
-                    mock.patch.object(ic, 'UnitFastboot', unit):
+                    mock.patch.object(ic, 'UnitFastboot', unit), \
+                    mock.patch.object(ic, 'verify_written_ro', side_effect=verify):
                 yield flashed, verified, pushed, events
 
     def test_locked_newer_unit_d_writes_nothing_and_touches_no_loader(self):
@@ -310,7 +541,7 @@ class MainPaths(unittest.TestCase):
     def test_dry_run_shows_each_path_and_writes_nothing(self):
         h = self.h
         for det, word in (
-            (ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-newer')), 'path (a)'),
+            (ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-factory')), 'path (a)'),
             (ic.detection('rooted', serial=SERIAL, root='su'), 'path (b)'),
             (ic.detection('none'), 'path (c)'),
         ):
@@ -327,27 +558,94 @@ class MainPaths(unittest.TestCase):
                 ic.main(h._base_args() + ['--dry-run'])
         self.assertEqual((flashed, events), ([], []))
 
-    def test_path_a_backs_up_writes_misc_last_and_verifies_through_own_fastboot(self):
-        det = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-newer'))
+    def test_real_dry_run_probe_changes_no_privilege_and_bad_input_stops_before_any_probe(self):
+        """R8: main --dry-run with the real probe_unit, even with --adb-root, sends no su, no adb root and
+        no wait-for-device; and invalid input stops before anything is asked of a unit."""
+        h = self.h
+        real_probe = ic.probe_unit
+        calls = []
+        replies = dict(ProbeUnit.BASE)
+        replies[('-s', SERIAL, 'shell', 'id -u')] = '2000'
+        replies[('-s', SERIAL, 'shell', "su -c 'id -u'")] = '0'
+
+        def fake(exe, args, timeout=20):
+            calls.append(' '.join((exe,) + tuple(args)))
+            return '' if exe == 'fastboot' else replies.get(tuple(args))
+        with self._main(ic.detection('none')):
+            with mock.patch.object(ic, 'probe_unit', real_probe), mock.patch.object(ic, '_adb_out', side_effect=fake):
+                ic.main(h._base_args() + ['--ro-fit', h.ro_fit, '--boot-fit', h.boot_fit, '--rootfs', h.rootfs,
+                                          '--dry-run', '--adb-root'])
+                self.assertTrue(calls)
+                self.assertFalse(any('su -c' in c or c.endswith(' root') or 'wait-for-device' in c for c in calls),
+                                 calls)
+                calls.clear()
+                with self.assertRaises(techo5lib.Fail):
+                    ic.main(h._base_args() + ['--ro-fit', h.ro_fit, '--rootfs', os.path.join(h.d, 'missing.tar.gz'),
+                                              '--dry-run'])
+                self.assertEqual(calls, [])
+
+    def test_path_a_pins_the_detected_unit_and_version(self):
+        """R1, P3-2: the sessions are bound to the serial and version found at detection."""
+        det = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-factory'))
+        with self._main(det) as (_, _, _, events):
+            ic.main(self._install_args())
+        sessions = [e for e in events if e[0] == 'unit-session']
+        self.assertTrue(sessions)
+        self.assertTrue(all(e[1] == SERIAL and e[2] == VER_FACTORY for e in sessions), sessions)
+
+        # The real UnitFastboot with another unit on USB than the one detected: no backup, no write.
+        run_fb, sent = fake_fastboot([(SERIAL_TWO, RECORDED['unlocked-factory'])])
+        with self.h._patched_env() as (flashed, verified, _, _):
+            with mock.patch.object(ic, 'probe_unit', return_value=det), \
+                    mock.patch.object(REAL_RAMLOADER, '_run_fb', run_fb), \
+                    mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[SERIAL_TWO]):
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    ic.main(self._install_args())
+                self.assertFalse(ic.back_up_unit_ro.called)
+        self.assertIn('changed across phases', str(ctx.exception))
+        self.assertEqual((flashed, verified), ([], []))
+        self.assertFalse(any(a[0] in ('flash', 'boot') for a in sent))
+
+    def test_path_a_selects_slot_b_only_after_the_read_back(self):
+        """R6: boot_b, tee2, uboot_b, then a read-only read-back with misc still on A, then misc in a
+        session of its own and the read-back again."""
+        det = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-factory'))
         with self._main(det) as (flashed, verified, pushed, events):
             ic.main(self._install_args())
         self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'tee2', 'uboot_b', 'misc'])
-        self.assertEqual(len(verified), 1)
-        self.assertEqual(verified[0][2], ic.MISC_RECORD_B.hex())
-        self.assertEqual(sorted(verified[0][3]), ['boot_b', 'misc', 'tee2', 'uboot_b'])
-        self.assertNotIn(('window', 'access'), events)
-        self.assertIn(('reach', 'owner'), events)
+        order = [e for e in events if e[0] in ('flash', 'verify', 'reach')]
+        self.assertEqual(order, [
+            ('reach', 'owner'), ('flash', 'boot_b'), ('flash', 'tee2'), ('flash', 'uboot_b'),
+            ('verify', ic.MISC_RECORD_A_DEFAULT.hex()),
+            ('reach', 'owner'), ('flash', 'misc'), ('verify', ic.MISC_RECORD_B.hex()),
+        ])
+        self.assertEqual(sorted(verified[-1][3]), ['boot_b', 'misc', 'tee2', 'uboot_b'])
         self.assertEqual(pushed, [('slot_a_and_b', tc.TEST_IP, 'Office Pop')])
 
-    def test_window_landing_in_unlocked_fastboot_goes_on_as_path_a(self):
-        det = ic.detection('none')
-        with self._main(det, 'unlocked', facts_of('unlocked-newer')) as (flashed, verified, _, events):
+    def test_path_a_on_the_newer_boot_chain_stops_after_the_backup(self):
+        det = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-newer'))
+        with self._main(det) as (flashed, verified, _, events):
+            bdir = os.path.join(self.h.backups, SERIAL)
+            for name in ('brhgptlk_0', 'brhgptlk_1'):
+                p = os.path.join(bdir, name + '.img')
+                raw = pathlib.Path(p).read_bytes()
+                pathlib.Path(p).write_bytes(raw[:-32] + b'fdt_check_range fail !'.ljust(32, b'\xff'))
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.main(self._install_args())
+            self.assertTrue(ic.back_up_unit_ro.called)
+        self.assertIn('newer boot chain', str(ctx.exception))
+        self.assertEqual((flashed, verified), ([], []))
+
+    def test_window_landing_in_unlocked_fastboot_goes_on_as_path_a_with_its_version(self):
+        with self._main(ic.detection('none'), 'unlocked', facts_of('unlocked-factory')) as (flashed, verified, _, ev):
             ic.main(self._install_args())
-        self.assertEqual(events[0], ('window', 'access'))
-        self.assertIn(('reach', 'window'), events)
-        self.assertNotIn(('window', 'unit-access'), events)
+        self.assertIn(('window', 'access'), ev)
+        self.assertIn(('reach', 'window'), ev)
+        self.assertNotIn(('window', 'unit-access'), ev)
+        sessions = [e for e in ev if e[0] == 'unit-session']
+        self.assertTrue(sessions and all(e[2] == VER_FACTORY for e in sessions), sessions)
         self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'tee2', 'uboot_b', 'misc'])
-        self.assertEqual(len(verified), 1)
+        self.assertEqual(len(verified), 2)
 
     def test_window_landing_in_locked_fastboot_stops_with_nothing_written(self):
         for state, name in (('locked', 'issue141-locked'), ('locked-factory', 'locked-factory'),
@@ -357,19 +655,22 @@ class MainPaths(unittest.TestCase):
                     ic.main(self._install_args())
                 self.assertFalse(ic.back_up_unit_ro.called)
             self.assertIn('Nothing was written', str(ctx.exception), state)
-            self.assertEqual((flashed, verified, events), ([], [], [('window', 'access')]), state)
+            self.assertEqual((flashed, verified), ([], []), state)
+            self.assertEqual([e for e in events if e[0] != 'ram'], [('window', 'access')], state)
 
     def test_path_c_unchanged(self):
         with self._main(ic.detection('none')) as (flashed, verified, _, events):
             ic.main(self._install_args())
-        self.assertEqual(events[0], ('window', 'access'))
+        self.assertIn(('window', 'access'), events)
         self.assertIn(('window', 'unit-access'), events)
         self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'tee2', 'uboot_b', 'misc'])
+        self.assertEqual(len(verified), 1)
 
-    def _fireos(self, bl2_newer=False):
+    def _fireos(self, bl2_newer=False, slots=None):
         h = self.h
         written, events = [], []
         bdir = os.path.join(h.backups, SERIAL)
+        slot_answers = list(slots or [])
 
         class Side:
             def __init__(self, root, serial):
@@ -378,56 +679,78 @@ class MainPaths(unittest.TestCase):
             def verify_serial(self):
                 pass
 
-            def check_ready(self):
-                events.append(('ready',))
+            def check_ready(self, writing):
+                events.append(('ready', writing))
+
+            def running_slot(self):
+                return slot_answers.pop(0) if slot_answers else '_a'
+
+            def stop_updaters(self):
+                events.append(('stop_updaters',))
 
             def write_volume(self, vol, src):
                 assert ('backup',) in events, 'write before backup'
                 raw = pathlib.Path(src).read_bytes() if isinstance(src, str) else bytes(src)
                 written.append(vol)
+                events.append(('write', vol))
                 return len(raw), ic.sha(raw)
 
         def fake_backup(side, serial, backups_root, require_existing_stock=False):
             events.append(('backup',))
             if bl2_newer:
-                p = os.path.join(bdir, 'brhgptlk_0.img')
-                pathlib.Path(p).write_bytes(
-                    pathlib.Path(p).read_bytes()[:-32] + b'fdt_check_range fail !'.ljust(32, b'\xff'))
+                for name in ('brhgptlk_0', 'brhgptlk_1'):
+                    p = os.path.join(bdir, name + '.img')
+                    pathlib.Path(p).write_bytes(
+                        pathlib.Path(p).read_bytes()[:-32] + b'fdt_check_range fail !'.ljust(32, b'\xff'))
             return bdir, ic.backup_complete(bdir) or {}, ic.MISC_RECORD_A_DEFAULT.hex()
 
-        def fake_verify(side, backup_sums, misc_rec, meta):
+        def fake_verify(side, backup_sums, misc_rec, meta, what='final'):
             events.append(('verify', misc_rec, tuple(sorted(meta))))
 
         def fake_finish(*args):
             events.append(('finish',))
         return written, events, Side, fake_backup, fake_verify, fake_finish
 
-    def test_path_b_rooted_fireos_backs_up_writes_misc_last_and_verifies(self):
-        det = ic.detection('rooted', serial=SERIAL, root='su')
-        written, events, side, fb, fv, ff = self._fireos()
+    @contextlib.contextmanager
+    def _fireos_main(self, det, **kw):
+        written, events, side, fb, fv, ff = self._fireos(**kw)
         with self._main(det) as (flashed, verified, _, ev2):
             with mock.patch.object(ic, 'FireOsSide', side), \
                     mock.patch.object(ic, 'back_up_unit', side_effect=fb), \
                     mock.patch.object(ic, 'verify_written_fireos', side_effect=fv), \
                     mock.patch.object(ic, 'finish_install', side_effect=ff):
-                ic.main(self._install_args())
-        self.assertEqual(written, ['boot_b', 'tee2', 'uboot_b', 'misc'])
-        self.assertEqual([e[0] for e in events], ['side', 'ready', 'backup', 'verify', 'finish'])
-        self.assertEqual(events[3], ('verify', ic.MISC_RECORD_B.hex(), ('boot_b', 'misc', 'tee2', 'uboot_b')))
-        self.assertEqual((flashed, verified, ev2), ([], [], []))
+                yield written, events, flashed, verified
 
-    def test_path_b_refuses_newer_boot_chain_with_stock_uboot_and_other_modes(self):
+    def test_path_b_checks_again_before_misc_and_verifies_after(self):
+        det = ic.detection('rooted', serial=SERIAL, root='su')
+        with self._fireos_main(det) as (written, events, flashed, verified):
+            ic.main(self._install_args())
+        self.assertEqual(written, ['boot_b', 'tee2', 'uboot_b', 'misc'])
+        A, B = ic.MISC_RECORD_A_DEFAULT.hex(), ic.MISC_RECORD_B.hex()
+        self.assertEqual(events, [
+            ('side', 'su', SERIAL), ('ready', True), ('backup',), ('stop_updaters',),
+            ('write', 'boot_b'), ('write', 'tee2'), ('write', 'uboot_b'), ('stop_updaters',),
+            ('verify', A, ('boot_b', 'misc', 'tee2', 'uboot_b')),
+            ('write', 'misc'),
+            ('verify', B, ('boot_b', 'misc', 'tee2', 'uboot_b')),
+            ('finish',),
+        ])
+        self.assertEqual((flashed, verified), ([], []))
+
+    def test_path_b_refusals_write_nothing_or_never_misc(self):
         det = ic.detection('rooted', serial=SERIAL, root='adbd')
-        written, events, side, fb, fv, ff = self._fireos(bl2_newer=True)
-        with self._main(det):
-            with mock.patch.object(ic, 'FireOsSide', side), \
-                    mock.patch.object(ic, 'back_up_unit', side_effect=fb), \
-                    mock.patch.object(ic, 'verify_written_fireos', side_effect=fv), \
-                    mock.patch.object(ic, 'finish_install', side_effect=ff):
-                with self.assertRaises(techo5lib.Fail) as ctx:
-                    ic.main(self._install_args())
-        self.assertIn('not proven', str(ctx.exception))
+        with self._fireos_main(det, bl2_newer=True) as (written, _, _, _):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.main(self._install_args())
+        self.assertIn('newer boot chain', str(ctx.exception))
         self.assertEqual(written, [])
+
+        # Fire OS reporting another slot just before misc: misc is never written.
+        with self._fireos_main(det, slots=['_a', '_b']) as (written, _, _, _):
+            with self.assertRaises(techo5lib.Fail):
+                ic.main(self._install_args())
+        self.assertEqual(written, ['boot_b', 'tee2', 'uboot_b'])
+
         h = self.h
         with self._main(det):
             with self.assertRaises(techo5lib.Fail):
@@ -436,8 +759,9 @@ class MainPaths(unittest.TestCase):
 
 
 class FireOsShellOnFixtures(unittest.TestCase):
-    """FireOsSide's own shell (VOL_FUNCS_SH, od-based misc read, ubiupdatevol, read-back and the final
-    check) run with sh against a fixture /sys and /dev, as a rooted Fire OS would run it."""
+    """FireOsSide's own shell (precheck, VOL_FUNCS_SH, od-based misc read, detached ubiupdatevol, read-back
+    and the checks before and after misc) run with sh against a fixture /sys and /dev, as a rooted Fire
+    OS would run it. In su mode, root and adb's shell user are told apart (R9)."""
 
     VOLS = (('boot_b', 8), ('tee2', 4), ('uboot_b', 4), ('misc', 300), ('uboot_a', 4), ('tee1', 4))
 
@@ -453,12 +777,15 @@ class FireOsShellOnFixtures(unittest.TestCase):
             m = os.path.join(self.sys, 'class', 'mtd', 'mtd%d' % i)
             os.makedirs(m)
             pathlib.Path(m, 'ecc_failures').write_text('0\n')
+        pathlib.Path(self.sys, 'class', 'mtd', 'mtd7', 'name').write_text('ubi0\n')
         self.raw = {}
         for mtd, name, _ in ic.RAW_MTD_PARTITIONS:
             p = os.path.join(self.dev, mtd)
             pathlib.Path(p).write_bytes(name.encode() * 4)
             self.raw[mtd] = p
         self.ebs = {}
+        os.makedirs(os.path.join(self.sys, 'class', 'ubi', 'ubi0'))
+        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'mtd_num').write_text('7\n')
         for n, (vol, ebs) in enumerate(self.VOLS):
             v = os.path.join(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_%d' % n)
             os.makedirs(v)
@@ -467,71 +794,267 @@ class FireOsShellOnFixtures(unittest.TestCase):
                 pathlib.Path(v, k).write_text(val + '\n')
             pathlib.Path(self.dev, 'ubi0_%d' % n).write_bytes(b'\x00' * (4 * ebs))
             self.ebs[vol] = 4 * ebs
+        pathlib.Path(self.dev, 'ubi0_3').write_bytes(ic.build_misc_image('a')[:1200])
         pathlib.Path(self.dev, 'ubi0_4').write_bytes(b'UA' + b'\xff' * 14)
         pathlib.Path(self.dev, 'ubi0_5').write_bytes(b'T1' + b'\xff' * 14)
+        self.upd_rc = os.path.join(self.d, 'upd_rc')
+        pathlib.Path(self.upd_rc).write_text('0')
         upd = os.path.join(self.bin, 'ubiupdatevol')
         pathlib.Path(upd).write_text(
-            '#!/bin/sh\nset -e\ndst="$T5_DEV/${1##*/}"\nn=$(cat "$T5_SYS/class/ubi/ubi0/${1##*/}/reserved_ebs")\n'
+            '#!/bin/sh\nset -e\n[ "$(cat %s)" = 0 ] || exit 3\n'
+            'dst="$T5_DEV/${1##*/}"\nn=$(cat "$T5_SYS/class/ubi/ubi0/${1##*/}/reserved_ebs")\n'
             'cat "$2" > "$dst"\nsz=$(wc -c < "$2")\n'
-            'head -c $(( n * 4 - sz )) /dev/zero | tr "\\000" "\\377" >> "$dst"\n')
+            'head -c $(( n * 4 - sz )) /dev/zero | tr "\\000" "\\377" >> "$dst"\n' % self.upd_rc)
         os.chmod(upd, 0o755)
         test = self
+        self.calls = []
 
         class LocalRoot:
-            mode = 'adbd'
             serial = SERIAL
 
-            def run(self, script, what='x', timeout=0, detached=False):
+            def __init__(self, mode):
+                self.mode = mode
+                self.owner = {}
+
+            def _sh(self, script, what, who):
+                test.calls.append((who, script))
                 env = dict(os.environ, T5_SYS=test.sys, T5_DEV=test.dev, PATH=test.bin + ':' + os.environ['PATH'])
-                r = subprocess.run(['sh', '-e', '-c', script.replace('getprop ro.serialno', 'echo ' + SERIAL)],
-                                   env=env, capture_output=True, text=True)
+                script_run = script.replace('getprop ro.serialno', 'echo ' + SERIAL)
+                r = subprocess.run(['sh', '-e', '-c', script_run], env=env, capture_output=True, text=True)
                 if r.returncode != 0:
                     techo5lib.fail('%s failed on the Pop (%s)' % (what, r.stderr.strip()))
+                if 'mkdir -p ' in script:
+                    self.owner[script.split('mkdir -p ')[1].split()[0]] = who
                 return r.stdout
 
+            def run(self, script, what='x', timeout=0, detached=False):
+                return self._sh(script, what, 'root')
+
+            def run_plain(self, script, what='x', timeout=0):
+                return self._sh(script, what, 'root' if self.mode == 'adbd' else 'shell')
+
             def push(self, local, remote, timeout=0):
+                # adb push runs as adbd's user: root with adbd root, the shell user with su. A 0700 folder
+                # made by root cannot be entered by the shell user.
+                pusher = 'root' if self.mode == 'adbd' else 'shell'
+                if pusher == 'shell' and self.owner.get(os.path.dirname(remote)) != 'shell':
+                    techo5lib.fail('adb push to %s failed: Permission denied' % remote)
                 shutil.copyfile(local, remote)
+        self.LocalRoot = LocalRoot
+        self.side = self._side('adbd')
 
-        self.side = ic.FireOsSide(LocalRoot(), SERIAL)
-        self.side.stage = os.path.join(self.d, 'stage')
-        self.side.nodes = dict(self.raw)
+    def _side(self, mode):
+        s = ic.FireOsSide(self.LocalRoot(mode), SERIAL)
+        s.stage = os.path.join(self.d, 'stage')
+        s.nodes = dict(self.raw)
+        s.poll_s = 0.05
+        return s
 
-    def test_write_read_back_and_final_check(self):
-        misc = ic.build_misc_image('b')[:1200]
+    def _write_three(self):
         meta = {}
-        for vol, data in (('boot_b', b'BOOTB-IMG'), ('tee2', b'T5C'), ('uboot_b', b'UB'), ('misc', misc)):
+        for vol, data in (('boot_b', b'BOOTB-IMG'), ('tee2', b'T5C'), ('uboot_b', b'UB')):
             with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, **{vol: self.ebs[vol]})):
                 meta[vol] = self.side.write_volume(vol, data)
-        self.assertFalse(os.path.exists(self.side.stage))
+        return meta
+
+    def _sums(self):
         sums = {name + '.img': ic.sha_file(self.raw[mtd]) for mtd, name, _ in ic.RAW_MTD_PARTITIONS}
         sums['uboot_a.img'] = ic.sha(b'UA')
         sums['tee1.img'] = ic.sha(b'T1')
-        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, uboot_a=2, tee1=2)):
+        return sums
+
+    def _flag(self, vol_index, name, value):
+        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_%d' % vol_index, name).write_text(value + '\n')
+
+    def test_write_check_before_misc_then_misc_then_final_check(self):
+        meta = self._write_three()
+        self.assertFalse(os.path.exists(self.side.stage))
+        sums = self._sums()
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, misc=self.ebs['misc'], uboot_a=2, tee1=2)):
+            ic.verify_written_fireos(self.side, sums, ic.MISC_RECORD_A_DEFAULT.hex(), meta)
+            meta['misc'] = self.side.write_volume('misc', ic.build_misc_image('b')[:1200])
             ic.verify_written_fireos(self.side, sums, ic.MISC_RECORD_B.hex(), meta)
-            # misc record read with od must be the slot-B one, so a slot-A expectation fails closed.
             with self.assertRaises(techo5lib.Fail):
                 ic.verify_written_fireos(self.side, sums, ic.MISC_RECORD_A_DEFAULT.hex(), meta)
-            # A changed raw partition fails closed.
             pathlib.Path(self.raw['mtd3']).write_bytes(b'changed')
             with self.assertRaises(techo5lib.Fail):
                 ic.verify_written_fireos(self.side, sums, ic.MISC_RECORD_B.hex(), meta)
+        # ubiupdatevol ran apart from the adb session (P2-2).
+        self.assertTrue(any('nohup setsid sh -c' in s for _, s in self.calls))
 
-    def test_misc_record_script_and_staged_mismatch(self):
-        pathlib.Path(self.dev, 'ubi0_3').write_bytes(ic.build_misc_image('a')[:1200])
+    def test_corrupted_protected_volume_stops_before_any_write_and_before_misc(self):
+        """R2: a corrupted (or mid-update) uboot_a is caught by the precheck that starts the backup, and a
+        volume corrupted after the first writes is caught by the check before misc, so misc is never
+        written."""
+        for flag in ('corrupted', 'upd_marker'):
+            self._flag(4, flag, '1')
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                self.side.precheck('RO pre-backup check')
+            self.assertIn('uboot_a', str(ctx.exception))
+            self._flag(4, flag, '0')
+        misc_before = pathlib.Path(self.dev, 'ubi0_3').read_bytes()
+        meta = self._write_three()
+        self._flag(4, 'corrupted', '1')
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, uboot_a=2, tee1=2)):
+            with self.assertRaises(techo5lib.Fail):
+                ic.verify_written_fireos(self.side, self._sums(), ic.MISC_RECORD_A_DEFAULT.hex(), meta,
+                                         what='check before writing misc')
+        self.assertEqual(pathlib.Path(self.dev, 'ubi0_3').read_bytes(), misc_before)
+
+    def test_ecc_failure_and_ubi_parent_are_checked_before_and_after(self):
+        """R4: an ECC failure on mtd7 (ubi0's own partition), ubi0 attached elsewhere, or mtd7 not ubi0
+        fails the precheck and the final check; the final check ends with the precheck again."""
+        meta = self._write_three()
+        sums = self._sums()
+        for path, bad in ((('class', 'mtd', 'mtd7', 'ecc_failures'), '1'), (('class', 'ubi', 'ubi0', 'mtd_num'), '6'),
+                          (('class', 'mtd', 'mtd7', 'name'), 'userdata')):
+            p = pathlib.Path(self.sys, *path)
+            good = p.read_text()
+            p.write_text(bad + '\n')
+            with self.assertRaises(techo5lib.Fail, msg=path):
+                self.side.precheck('RO pre-backup check')
+            with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, uboot_a=2, tee1=2)):
+                with self.assertRaises(techo5lib.Fail, msg=path):
+                    ic.verify_written_fireos(self.side, sums, ic.MISC_RECORD_A_DEFAULT.hex(), meta)
+            p.write_text(good)
+        script = ic._fireos_check_script(self.side, sums, ic.MISC_RECORD_A_DEFAULT.hex(), meta)
+        self.assertTrue(script.rstrip().endswith('echo FIREOS-VERIFY-PASS'))
+        self.assertGreater(script.rindex('ecc_failures'), script.rindex('vol_check '))
+
+    def test_su_stage_belongs_to_the_adb_user_and_hides_the_image(self):
+        """R9: with su, root and adb's shell user differ. The folder adb push writes into is made by the
+        shell user (0700), the staged image is made 0600 before anything reads it, and the folder is
+        removed afterwards."""
+        side = self._side('su')
+        self.side = side
+        seen = {}
+        orig_push = side.root.push
+
+        def push(local, remote, timeout=0):
+            orig_push(local, remote, timeout)
+            seen['folder_mode'] = os.stat(os.path.dirname(remote)).st_mode & 0o777
+
+        side.root.push = push
+        orig_run = side.run
+
+        def run(script, what, timeout):
+            if what == 'hashing staged boot_b':
+                seen['file_mode'] = os.stat(os.path.join(side.stage, 'boot_b.img')).st_mode & 0o777
+            return orig_run(script, what, timeout)
+        side.run = run
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, boot_b=self.ebs['boot_b'])):
+            side.write_volume('boot_b', b'BOOTB-IMG')
+        self.assertEqual(seen, {'folder_mode': 0o700, 'file_mode': 0o600})
+        self.assertFalse(os.path.exists(side.stage))
+        self.assertIn(('shell', 'rm -rf %s && mkdir -p %s && chmod 700 %s' % ((side.stage,) * 3)), self.calls)
+
+        # Had root made the folder, adb push as the shell user would be refused: the model holds.
+        side.root.owner[side.stage] = 'root'
+        os.makedirs(side.stage)
+        with self.assertRaises(techo5lib.Fail):
+            orig_push(__file__, os.path.join(side.stage, 'x'))
+
+    def test_write_failures_say_what_was_written_and_cleanup_never_hides_them(self):
+        """P2-2 / P3-4: a failed ubiupdatevol says whether misc was written; a failing cleanup keeps the
+        original error."""
+        pathlib.Path(self.upd_rc).write_text('1')
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, boot_b=self.ebs['boot_b'])):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                self.side.write_volume('boot_b', b'BOOTB-IMG')
+        self.assertIn('misc was not written', str(ctx.exception))
+        self.assertIn('exited', str(ctx.exception))
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, misc=self.ebs['misc'])):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                self.side.write_volume('misc', ic.build_misc_image('b')[:1200])
+        self.assertIn('do NOT restart', str(ctx.exception))
+
+        orig_run = self.side.root.run
+
+        def run(script, what='x', timeout=0, detached=False):
+            if script.startswith('rm -rf ') and '&&' not in script:
+                techo5lib.fail('adb: device offline')
+            return orig_run(script, what, timeout, detached)
+        self.side.root.run = run
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, boot_b=self.ebs['boot_b'])):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                self.side.write_volume('boot_b', b'BOOTB-IMG')
+        self.assertIn('exited', str(ctx.exception))
+        self.assertNotIn('device offline', str(ctx.exception))
+
+    def test_staged_copy_that_differs_is_never_written(self):
+        before = pathlib.Path(self.dev, 'ubi0_0').read_bytes()
+        self.side.root.push = lambda local, remote, timeout=0: pathlib.Path(remote).write_bytes(b'tampered')
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, boot_b=self.ebs['boot_b'])):
+            with self.assertRaises(techo5lib.Fail):
+                self.side.write_volume('boot_b', b'BOOTB-IMG')
+        self.assertEqual(pathlib.Path(self.dev, 'ubi0_0').read_bytes(), before)
+
+    def test_misc_record_script(self):
         rec = self.side.run(self.side.misc_record_script(os.path.join(self.dev, 'ubi0_3')), 'misc', 20).strip()
         self.assertEqual(rec, ic.MISC_RECORD_A_DEFAULT.hex())
         self.assertTrue(ic.misc_record_selects_a(rec))
         self.assertFalse(ic.misc_record_selects_a(ic.MISC_RECORD_B.hex()))
 
-        # A staged copy that differs from the built image is never written.
-        before = pathlib.Path(self.dev, 'ubi0_0').read_bytes()
-        orig_push = self.side.root.push
-        self.side.root.push = lambda local, remote, timeout=0: pathlib.Path(remote).write_bytes(b'tampered')
-        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, boot_b=self.ebs['boot_b'])):
-            with self.assertRaises(techo5lib.Fail):
-                self.side.write_volume('boot_b', b'BOOTB-IMG')
-        self.side.root.push = orig_push
-        self.assertEqual(pathlib.Path(self.dev, 'ubi0_0').read_bytes(), before)
+
+class FireOsReadyAndUpdaters(unittest.TestCase):
+    """check_ready asks for write tools only when writing (P3-3) and refuses a device-tree serial that is
+    not the adb serial before writing (P3-6); stop_updaters stops update/OTA services or refuses (P2-3)."""
+
+    NODES = ''.join('mtd%d /dev/mtd%d\n' % (i, i) for i in range(7))
+
+    def _side(self, answers):
+        scripts = []
+
+        class Root:
+            mode = 'adbd'
+            serial = SERIAL
+
+            def run(self, script, what='x', timeout=0, detached=False):
+                scripts.append(script)
+                for key, out in answers:
+                    if key in script:
+                        return out() if callable(out) else out
+                return ''
+        side = ic.FireOsSide(Root(), SERIAL)
+        side.poll_s = 0
+        return side, scripts
+
+    def test_check_ready_tools_and_device_tree_serial(self):
+        ok = 'DEV=churro\nSLOT=_a\nDTSER=%s\n' % SERIAL
+        side, scripts = self._side([('DTSER=', ok), ('for i in 0 1', self.NODES)])
+        side.check_ready(writing=False)
+        self.assertNotIn('ubiupdatevol', scripts[0])
+        side, scripts = self._side([('DTSER=', ok), ('for i in 0 1', self.NODES)])
+        side.check_ready(writing=True)
+        self.assertIn('ubiupdatevol', scripts[0])
+
+        other = 'DEV=churro\nSLOT=_a\nDTSER=%s\n' % SERIAL_TWO
+        side, _ = self._side([('DTSER=', other), ('for i in 0 1', self.NODES)])
+        side.check_ready(writing=False)
+        side, _ = self._side([('DTSER=', other), ('for i in 0 1', self.NODES)])
+        with self.assertRaises(techo5lib.Fail):
+            side.check_ready(writing=True)
+        side, _ = self._side([('DTSER=', 'DEV=churro\nSLOT=_b\nDTSER=%s\n' % SERIAL), ('for i in 0 1', self.NODES)])
+        with self.assertRaises(techo5lib.Fail):
+            side.check_ready(writing=False)
+
+    def test_updaters_are_stopped_or_the_run_stops(self):
+        state = {'running': ['update_engine', 'amzn_ota']}
+
+        def listing():
+            return '\n'.join(state['running'])
+
+        def stop():
+            state['running'] = []
+            return ''
+        side, scripts = self._side([('init\\.svc', listing), ('setprop ctl.stop', stop)])
+        side.stop_updaters()
+        self.assertIn('setprop ctl.stop update_engine', scripts)
+        self.assertIn('setprop ctl.stop amzn_ota', scripts)
+
+        side, _ = self._side([('init\\.svc', 'update_engine'), ('setprop ctl.stop', '')])
+        with self.assertRaises(techo5lib.Fail):
+            side.stop_updaters()
 
 
 if __name__ == '__main__':

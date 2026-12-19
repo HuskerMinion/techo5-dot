@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for techo5-net's IPv6 address settings (ipv6_private, ipv6_secret, techo5#1063), against a
-stand-in for /proc/sys/net/ipv6/conf. No root, no network.
+stand-in for /proc/sys/net/ipv6/conf, and for the name its DHCP client sends (t5_dhcp_name, #130). No
+root, no network.
 
     python3 tools/test_ipv6_private.py
 """
@@ -302,6 +303,86 @@ class LeasePathBusybox(LeasePath):
 
 @unittest.skipUnless(shutil.which('busybox'), 'needs busybox on the host')
 class LeaseWaitBusybox(LeaseWait):
+    shell = ['busybox', 'sh']
+
+
+# The names TECHO5's lib/wifi dhcp_name_test.go gives the daemon's own dhcpLabel, with what both send.
+DHCP_NAMES = [
+    ('Kitchen\n', 'kitchen'),
+    ("Anna's room\n", 'anna-s-room'),
+    ('Küche\n', 'k-che'),
+    ('厨房\n', 'techo5'),
+    ('living_room\n', 'living-room'),
+    ('--Bad--Name--\n', 'bad-name'),
+    ('', 'techo5'),
+    ('Living Room 2\n', 'living-room-2'),
+    ('x; reboot\n', 'x-reboot'),
+    ('$(reboot)\n', 'reboot'),
+    ('`id` -F evil\n', 'id-f-evil'),
+    ('Hall\r\n', 'hall'),
+    ('Kitchen\nsecond line\n', 'kitchen'),
+    # Cut to 63 before the end's "-" goes: 62 letters, "-" and b, cut to the 62 letters and the "-".
+    ('a' * 62 + ' b\n', 'a' * 62),
+    ('a' * 70 + '\n', 'a' * 63),
+]
+
+
+def dhcp_functions():
+    """t5_dhcp_name and t5_dhcp_args out of techo5-net."""
+    with open(NET, encoding='utf-8') as f:
+        src = f.read()
+    start = src.index('t5_dhcp_name() {')
+    end = src.index('\n}\n', src.index('t5_dhcp_args() {')) + 3
+    return src[start:end]
+
+
+class DhcpName(unittest.TestCase):
+    """The Dot's name as the DNS label its DHCP client sends (#130), in a UTF-8 locale so LC_ALL=C is
+    what makes it byte by byte, and lease()'s client is started with it."""
+    shell = ['sh']
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.name = os.path.join(self.tmp.name, 'name')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_sh(self, call):
+        env = dict(os.environ, T5_NAME_FILE=self.name, LANG='C.UTF-8', LC_ALL='C.UTF-8')
+        r = subprocess.run(self.shell + ['-c', dhcp_functions() + '\n' + call], env=env, capture_output=True,
+                           cwd=self.tmp.name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.decode()
+
+    def test_names(self):
+        self.assertEqual(len(DHCP_NAMES), 15)
+        for body, want in DHCP_NAMES:
+            with open(self.name, 'wb') as f:
+                f.write(body.encode('utf-8'))
+            self.assertEqual(self.run_sh('t5_dhcp_name'), want + '\n', repr(body))
+        # Windows-1252, as an installer run on Windows wrote it.
+        with open(self.name, 'wb') as f:
+            f.write('Küche\n'.encode('cp1252'))
+        self.assertEqual(self.run_sh('t5_dhcp_name'), 'k-che\n')
+        os.remove(self.name)
+        self.assertEqual(self.run_sh('t5_dhcp_name'), 'techo5\n')
+
+    def test_args_are_four_words_and_run_nothing(self):
+        with open(self.name, 'w') as f:
+            f.write('$(touch pwned) x\n')
+        self.assertEqual(self.run_sh('set -- $(t5_dhcp_args); echo $#; echo "$@"'),
+                         '4\n-x hostname:touch-pwned-x -F touch-pwned-x\n')
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, 'pwned')))
+
+    def test_lease_client_sends_it(self):
+        lines = [l for l in lease_function().splitlines() if re.search(r'^\s*[^#]*udhcpc -i', l)]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn('$(t5_dhcp_args)', lines[0])
+
+
+@unittest.skipUnless(shutil.which('busybox'), 'needs busybox on the host')
+class DhcpNameBusybox(DhcpName):
     shell = ['busybox', 'sh']
 
 

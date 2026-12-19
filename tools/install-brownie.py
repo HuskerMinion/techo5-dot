@@ -536,8 +536,9 @@ def rescue_setup(a, serial, console, pub, name):
         ip = address(console.run('techo5-net', 90))
     if not ip:
         # The one udhcpc start outside techo5-net sends the Dot's name too (DHCP option 12): the
-        # name written above as a DNS label, "techo5" if it is gone.
-        hn = ("h=$(tr 'A-Z' 'a-z' 2>/dev/null < %s/name | sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-//; s/-$//' | cut -c1-63); "
+        # name written above as a DNS label, "techo5" if it is gone (techo5-net's t5_dhcp_name).
+        hn = ("h=$(head -n 1 %s/name 2>/dev/null | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sed 's/[^a-z0-9]/-/g; s/--*/-/g' "
+              "| cut -c1-63 | LC_ALL=C sed 's/^-//; s/-$//'); "
               '[ -n "$h" ] || h=techo5; ' % STATE)
         cmd = (hn + 'killall udhcpc 2>/dev/null; sleep 1; [ -x /run/techo5/udhcpc.sh ] && '
                'udhcpc -i wlan0 -s /run/techo5/udhcpc.sh -n -q -t 8 -T 3 -x hostname:"$h" -F "$h" >/dev/null 2>&1; '

@@ -82,7 +82,13 @@ $BB mdev -s
 echo 0 > /sys/module/printk/parameters/disable_uart 2>/dev/null
 echo 7 4 1 7 > /proc/sys/kernel/printk
 
-say() { echo "techo5-cannoli boot: $*"; }
+# On a slot on trial, say's lines also go to userdata (BOOTLOG, set below once the store is read).
+BOOTLOG=
+say() {
+	echo "techo5-cannoli boot: $*"
+	[ -z "$BOOTLOG" ] || echo "$($BB cut -d' ' -f1 /proc/uptime) slot $SLOT: $*" >> "$BOOTLOG" 2>/dev/null
+	return 0
+}
 say "slot $SLOT release $($BB cat /etc/techo5-release 2>/dev/null)"
 
 # --- Userdata and the store: moved in by the ramdisk; mounted here only if they were not.
@@ -113,6 +119,19 @@ lock_store() {
 }
 lock_store
 say "store $([ -e $S/.techo5-store ] && echo mounted || echo unavailable)"
+# A slot on trial keeps its own boot log on userdata as well (techo5-dot#140): these lines otherwise reach
+# the kernel log only, which is gone by the time a trial that never got to ready is looked at from the
+# rescue. They go to the ramdisk's own first-boot.log (init-cannoli writes it), uptime first as it writes them,
+# only on a trial, so a slot that is committed writes nothing more there. A link there was removed above
+# with the other logs.
+TRIAL=
+case "$($BB cat $S/slots/$SLOT.state 2>/dev/null)" in
+trial*) [ -n "$SLOT" ] && [ -d /data/techo5-linux ] && TRIAL=1 ;;
+esac
+if [ -n "$TRIAL" ]; then
+	BOOTLOG=/data/techo5-linux/first-boot.log
+	say "on trial ($($BB cat $S/slots/$SLOT.state 2>/dev/null)): this boot's lines are kept in $BOOTLOG"
+fi
 [ -d /data/techo5-linux ] && $BB mkdir -p /data/misc/echolocal
 [ -d /data/misc/echolocal ] && [ ! -L /data/misc/echolocal ] && $BB chmod 700 /data/misc/echolocal
 if [ -d /data/misc/echolocal ] && { [ ! -e /data/misc/echolocal/timezone ] || [ ! -e /data/misc/echolocal/localtime ]; }; then
@@ -317,12 +336,39 @@ if [ -e $AA/AFE.cfg ]; then
 	say "audio coefficients at /vendor/etc/audio-algorithms"
 fi
 
+# --- A deadline for a slot on trial (techo5-dot#140). From here to ready normally takes under three minutes
+# (association 45 s at most, the lease 54 s, Bluetooth 35 s), and the watcher that restarts a trial that
+# never becomes healthy starts only at ready, so a trial that hangs before it would wait for someone to
+# pull the power, its tries never spent. After READY_DEADLINE seconds without ready it restarts instead:
+# the ramdisk's next boot spends one of the slot's tries (slotctl next), and with none left marks it bad
+# and boots the other slot, or the rescue, which has SSH. busybox init holds a reboot request back until
+# its sysinit (this script) has ended, so this one goes straight to the kernel after a sync (reboot -f), as
+# the ramdisk's own reboot does. Only on a trial: a good slot is never restarted from here (no restart
+# loop). Not while someone holds the daemon off for maintenance (techo5-run's /run/techo5/hold).
+READY_DEADLINE=600
+if [ -n "$TRIAL" ]; then
+	(
+		$BB sleep $READY_DEADLINE
+		[ -e /run/techo5/ready ] && exit 0
+		if [ -e /run/techo5/hold ]; then
+			say "slot $SLOT on trial not ready after ${READY_DEADLINE}s; held for maintenance, not restarting"
+			exit 0
+		fi
+		say "slot $SLOT on trial not ready after ${READY_DEADLINE}s; restarting to leave it"
+		echo recovery > /data/techo5-linux/restart-reason
+		$BB sync
+		$BB sleep 2
+		$BB reboot -f
+	) < /dev/null &
+fi
+
 # --- The same address every boot, before wpa_supplicant (usr/local/sbin/techo5-wlan-mac), then the
 # network: the one set with wifi-set, or the one Fire OS saved (usr/local/sbin/techo5-net).
 [ -e /sys/class/net/wlan0 ] && /usr/local/sbin/techo5-wlan-mac > /dev/null
 # T5_V6_EARLY: on a network with no IPv4 at all, stop waiting for a lease once it is plainly IPv6 only
 # (techo5#1063); this boot only logs the address. The rescue and wifi-set wait for IPv4 as before.
-IP=$(T5_V6_EARLY=1 /usr/local/sbin/techo5-net)
+# T5_BOOT_LOG: on a trial, techo5-net keeps its lines and the steps it reaches in the same log.
+IP=$(T5_BOOT_LOG="$BOOTLOG" T5_V6_EARLY=1 /usr/local/sbin/techo5-net)
 say "address ${IP:-none}"
 
 # --- SSH belongs to the daemon (feature/security); here it only gets its places on userdata.

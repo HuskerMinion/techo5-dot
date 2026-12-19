@@ -39,7 +39,7 @@ class Ipv6Private(unittest.TestCase):
         self.secret = os.path.join(self.d, 'data', 'misc', 'echolocal', 'ipv6-secret')
         self.lib = os.path.join(self.d, 'lib.sh')
         with open(self.lib, 'w', encoding='utf-8') as f:
-            f.write('say() { echo "say: $*"; }\n' + functions() + '\n')
+            f.write('say() { echo "say: $*"; }\ntrace() { :; }\n' + functions() + '\n')
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -227,6 +227,7 @@ LEASE_SCRIPT = r'''
     . "$LIB"
     LOG="$TMPD"; from=test
     say() { echo "techo5-net: $*" >&2; }
+    trace() { :; }
     wpa_cli() { :; }
     SLEPT=0
     sleep() { SLEPT=$((SLEPT+1)); }

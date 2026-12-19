@@ -53,9 +53,9 @@ there.
 - **A Pop stopped in TECHO5's own slot-B U-Boot** is not written through that fastboot. On the factory boot
   chain BL2's USB window opens at every power-on before U-Boot: power-cycle it with nothing on fastboot or adb
   and run the installer with `--update-kernel`, `--select-a`, or `--restore`.
-- **If `misc` changed outside its boot record since the first backup**, a full install stops (it would write
-  old bytes back). `--select-a` and `--restore` go on, building `misc` from a fresh copy of the current one
-  (kept beside the backup) with only the boot record changed.
+- **If `misc` changed outside its boot record since the first backup** (Fire OS writes there, for example
+  before a recovery reboot), every mode builds `misc` from a fresh copy of the current one (checked against
+  the unit and kept beside the backup) with only the boot record changed, never from the older backup.
 
 ## How the two boot slots are laid out
 
@@ -221,10 +221,14 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
    the unit's own SHA-256) into `backups/<serial>/`, with the same refusal on drift of protected partitions.
 3. **Stops Fire OS's update services by exact name** (`update_engine`, `update_verifier`), proving each is
    stopped or absent, or stops the run. Amazon's own OTA client on the Pop has not been read from a unit
-   yet, so keep the Pop off Wi-Fi under Fire OS while installing.
+   yet, so keep the Pop off Wi-Fi under Fire OS while installing. Before a first try of this path, list the
+   Pop's services with `adb shell getprop | grep init.svc` and look for Amazon's update or OTA client among
+   them.
 4. **Writes** `boot_b`, `tee2`, and `uboot_b` with `ubiupdatevol`, run apart from the adb session so a USB drop
-   cannot cut a write in half (if a write takes too long the installer says it may still be running: leave
-   the Pop powered and do not rerun until it has finished). Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
+   cannot cut a write in half. If a write takes too long, or the answer to starting it is lost, the
+   installer waits on it rather than starting it again; if it still has not finished, it keeps the staging
+   folder (with `PENDING` and the write's exit status file) and says so: leave the Pop powered. A rerun
+   refuses to write while `PENDING` is there. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
    the unit, and each volume is read back whole (`0xFF` tail included) before the next.
 5. **Checks the unit again before misc:** the running slot, the services, ECC and UBI flags, `mtd0..mtd6`,
    `uboot_a`, `tee1`, and `misc` against the backup, and the three volumes just written. Only then is `misc`

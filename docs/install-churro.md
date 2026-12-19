@@ -54,7 +54,7 @@ microphones, speaker amplifier, LED bar, buttons, thermal sensors, and hardware 
     lets you keep USB reachable after reassembly.
   - **Without soldering:** a 3D-printable
     [pogo-pin guide](https://makerworld.com/en/models/3844095-echo-pop-pogo-pin-guide) on MakerWorld holds
-    spring pins against the same pads (we haven't printed it ourselves). Leave the 5 V wire off with it too,
+    spring pins against the same pads (made by us, printed and tested on our units). Leave the 5 V wire off with it too,
     and keep the pins completely still while the installer runs: a pad that loses contact mid-write is a
     write that stops partway.
 - **Linux (x86_64 or arm64)** with:

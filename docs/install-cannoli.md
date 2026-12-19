@@ -2,9 +2,10 @@
 
 `tools/install-cannoli.py` takes an Echo Dot 5th gen (2022, `cannoli`, MT8519, NAND with UBI) from
 stock or rooted Fire OS to TECHO5 Linux in one run. It has installed a handful of units so far, from the
-launch firmware, 6574.1 and 8349. Units on Fire OS NS65751/8888 are accepted too once slot A is rooted on
-8888, but no 8888 unit has run TECHO5 yet: the first installs on 8888 are new ground (see
-[What you need](#what-you-need)).
+launch firmware, 6574.1 and 8349, and the first units on Fire OS NS65751/8888, rooted keeping 8888 first
+([#135](https://github.com/HuskerMinion/techo5-dot/issues/135), TECHO5 discussion [#610](https://github.com/HuskerMinion/techo5/discussions/610)); see
+[What you need](#what-you-need). Fewer 8888 units have run it than 8349 ones, and in-place updates and the
+TECHO5-only mode haven't been reported on 8888 yet.
 Keep its backups, and please open an issue with what worked and what didn't.
 
 > **The release alone is not enough for this one.** Unlike the Dots `tools/install-dot.py` installs, the Echo
@@ -79,14 +80,23 @@ the slot-B image on your computer from the backup it takes of the unit it runs o
   to type `8349` to accept it (`--accept-8349` where nobody is at the terminal). Anything else, or
   nobody to answer, stops with nothing written and firebreak not run. On an 8888 unit that should keep
   8888, don't accept: root it with firebreak's route first too.
-  **No 8888 unit has run TECHO5 yet:** the first installs on one are new ground, so have the USB test pads
-  soldered and know how you would put stock Fire OS back (firebreak's guide says which builds its restore
-  puts back), and please tell us how it went in an issue. Which Fire OS builds firebreak's unlock works
+  **The first 8888 installs went this way** ([#135](https://github.com/HuskerMinion/techo5-dot/issues/135), TECHO5 discussion
+  [#610](https://github.com/HuskerMinion/techo5/discussions/610)): firebreak's route rooted the unit keeping 8888, its root adb
+  locked to the computer's key worked on the first boot (no `--insecure-adb`), the installer put
+  dot-v1.0.109 in slot B on 8888's own kernel, and `cannoli-boot-default.py techo5` then made TECHO5 the
+  default. Fewer 8888 units have run it than 8349 ones, so have the USB test pads wired and know how you
+  would put stock Fire OS back (firebreak's guide says which builds its restore puts back), and please
+  tell us how it went in an issue. Which Fire OS builds firebreak's unlock works
   on is in firebreak's [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md).
   **Keep the unit off Wi-Fi** until it is installed, so it takes no update past the build it is on.
 - A [firebreak](https://github.com/Gamer92000/firebreak) checkout next to this one (`../firebreak`, or
   `--firebreak`), with [uv](https://docs.astral.sh/uv/) and `adb`/`fastboot` installed (plus
-  `contrib/73-cannoli.rules` in `/etc/udev/rules.d/` on Linux). **No bundle is needed:** firebreak
+  `contrib/73-cannoli.rules` in `/etc/udev/rules.d/` on Linux). firebreak's "Prepare the host" adds you
+  to `plugdev` and `dialout` in one `usermod`; on Arch, which has no `dialout` group (its serial ports
+  belong to `uucp`), that command fails as a whole and adds you to neither
+  ([#136](https://github.com/HuskerMinion/techo5-dot/issues/136)), so add the groups one at a time:
+  `sudo usermod -aG plugdev "$USER"`, then `sudo usermod -aG dialout "$USER"`, or on Arch
+  `sudo usermod -aG uucp "$USER"`. **No bundle is needed:** firebreak
   downloads the pinned recovery and tools itself and builds the rooted slot-A image on your computer, with
   no overlay (`--overlay` is not passed, so plain rooted stock Fire OS goes into slot A without `hassmic`
   holding the speaker and microphones). Linux works directly; on Windows, run from **Windows' own Python**
@@ -124,6 +134,22 @@ details of each build.
    with `u_<N>` the `boot_a` row of `backups/<serial>/m0/ubi-sha256.txt`
    ([building.md](building.md#the-echo-dot-5th-gens-slot-b-image) says which folder `FILL` is). It writes
    `build/cannoli-hwfixup/cannoli_hwfixup.ko`, where the installer looks (or pass `--hwfixup <file>`).
+   **When Amazon's source page can't be reached**, the release's
+   `techo5-cannoli-bt-modules-source.tar.xz` serves instead of both drops: it is the tree the release's
+   modules were built from, with what came from 6.5.5.5 already in it. Unpack it where the script keeps its
+   tree, `kernel/mediatek/` under `WORK` (default `~/cannoli-kernel-6571`), and leave `FILL` unset:
+
+   ```
+   mkdir -p ~/cannoli-kernel-6571/kernel/mediatek
+   tar xJf techo5-cannoli-bt-modules-source.tar.xz -C ~/cannoli-kernel-6571/kernel/mediatek
+   tools/linux/build-cannoli-hwfixup.sh none backups/<serial>/m0/u_<N>.bin backups/<serial>/m0/modules/*.ko
+   ```
+
+   With the tree there the script doesn't open `platform.tar`, but it still takes a first argument, so any
+   word does (`none` above). The CRC check is the same: on an 8888 unit, with its own `boot_a` and
+   modules, it printed `47 imports, every CRC the shipped kernel's`
+   ([#135](https://github.com/HuskerMinion/techo5-dot/issues/135)). `build-cannoli-bt-modules.sh` takes
+   the same arguments ([building.md](building.md#kernel-modules)).
 5. **The install**, below.
 
 ## Run it

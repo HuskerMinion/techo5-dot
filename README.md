@@ -505,8 +505,9 @@ slots onto Fire OS's old `system_a` and `system_b` UBI volumes ([docs/install-ca
 
 > **In daily use on several units across board revisions.** TECHO5's slot B is built for Fire OS
 > NS6575/8349 and NS65751/8888 (8888 ships 8349's boot chain byte for byte, and its kernel the same
-> exported-symbol CRCs, so TECHO5's kernel modules load on both). No 8888 unit has run TECHO5 yet, so the
-> first installs on 8888 are new ground. Units on 6574.1 (8149, 8138) already carry 8349's protected
+> exported-symbol CRCs, so TECHO5's kernel modules load on both). The first units on 8888, rooted keeping
+> 8888, run TECHO5 ([#135](https://github.com/HuskerMinion/techo5-dot/issues/135), TECHO5 discussion
+> [#610](https://github.com/HuskerMinion/techo5/discussions/610)). Units on 6574.1 (8149, 8138) already carry 8349's protected
 > volumes and unlock directly; older launch builds take a one-way upgrade to 8349 through firebreak after
 > asking; a stock 8888 unit whose adb the installer can read stops before firebreak's unlock (which would put
 > 8349 in slot A) and is rooted first with firebreak's own route. A locked unit's build can't be read

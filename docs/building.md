@@ -291,6 +291,25 @@ trimmed to what Amazon compiled and has no Bluetooth sources or `scripts/config`
 files it lacks from the full 6.5.5.5 drop, never replacing one. Plain GCC works: the script hides the
 attributes Amazon's GCC 4.9 didn't have, since genksyms hashes them too.
 
+**Without Amazon's drops.** When the source page can't be reached, the release's
+`techo5-cannoli-bt-modules-source.tar.xz` is the same tree, already filled from 6.5.5.5 (its folder is
+`5.4/`). The scripts unpack `platform.tar` only when `WORK/kernel/mediatek/5.4/Makefile` is missing, and
+use `FILL` only when it is set, so unpack the tarball there and leave `FILL` unset. The first argument is
+then not read, but it is still required, so any word does:
+
+```
+mkdir -p ~/cannoli-kernel-6571/kernel/mediatek
+tar xJf techo5-cannoli-bt-modules-source.tar.xz -C ~/cannoli-kernel-6571/kernel/mediatek
+tools/linux/build-cannoli-hwfixup.sh none backups/<serial>/m0/u_<N>.bin backups/<serial>/m0/modules/*.ko
+tools/linux/build-cannoli-bt-modules.sh none backups/<serial>/m0/u_<N>.bin backups/<serial>/m0/modules/*.ko
+```
+
+The config still comes from the unit's own `boot_a` and every imported CRC is still checked against it.
+On an 8888 unit, with its own `boot_a` and `m0/modules/*.ko`, the hwfixup printed
+`47 imports, every CRC the shipped kernel's` and the Bluetooth modules built too
+([#135](https://github.com/HuskerMinion/techo5-dot/issues/135)). A tree already in `WORK` from the drops is
+used as it is; unpack into another `WORK` to keep both.
+
 Copy the payload over SSH from slot-B Linux and start it (or reboot into slot B):
 
 ```

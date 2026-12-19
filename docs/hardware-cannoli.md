@@ -19,7 +19,7 @@ Installing: [install-cannoli.md](install-cannoli.md). Building the slot-B pieces
 |---|---|
 | Model (on the label) | C2N6L4 (2022) |
 | Fire OS `ro.product.device` | `cannoli` |
-| Firmware TECHO5 is pinned to | Fire OS 6.5.7.5, **NS6575/8349**, and 6575.1, **NS65751/8888** (same boot chain, a kernel rebuild; no 8888 unit has run TECHO5 yet) |
+| Firmware TECHO5 is pinned to | Fire OS 6.5.7.5, **NS6575/8349**, and 6575.1, **NS65751/8888** (same boot chain, a kernel rebuild; the first 8888 units run TECHO5, [#135](https://github.com/HuskerMinion/techo5-dot/issues/135)) |
 | USB ids | Fire OS adb `1949:*` (Amazon), firebreak's TWRP `18d1:d001` ("Cannoli-TWRP"; `lsusb` may name it "Nexus 4 (fastboot)"), TECHO5's console `1d6b:0104` ("Echo Dot 5 Linux") |
 
 ## Board
@@ -88,7 +88,8 @@ read the same before and after a reboot, and the slot record still read A 15/7/1
   with the same configuration and every exported symbol's CRC the same (checked on 2026-12-17 against
   Amazon's 8888 update), so the same modules load on it; their vermagic carries 8349's release, which a
   `MODVERSIONS` kernel does not compare. Slot B on a unit whose slot A was rooted keeping 8888 runs
-  8888's own kernel, and none has booted TECHO5 yet.
+  8888's own kernel; the first such units boot TECHO5, with speaker, microphones and wake word working
+  ([#135](https://github.com/HuskerMinion/techo5-dot/issues/135), TECHO5 discussion [#610](https://github.com/HuskerMinion/techo5/discussions/610)).
 - The installer doesn't upgrade an 8888 unit it can read. The firebreak unlock it runs (a pinned
   firebreak) puts rooted 8349 in slot A whatever the unit ran, so a stock 8888 unit stops before it, with
   nothing written, and is rooted first with firebreak's own route ([its guide](https://github.com/Gamer92000/gamer-firebreak/blob/main/docs/cannoli.md#a-dot-on-build-8888) says which
@@ -110,7 +111,7 @@ and every image that holds Amazon's kernel or drivers is built on your computer 
 | [firebreak](https://github.com/Gamer92000/firebreak) | Gamer92000 | `unlock --device cannoli` (roots slot A with keyless adb, puts headless TWRP in slot B, and upgrades older launch firmware + `brhgptlk` to 8349 after asking) and `stock --device cannoli` |
 | [twrp_device_amazon_cannoli](https://github.com/Gamer92000/twrp_device_amazon_cannoli) | Gamer92000 | Publishes the pinned TWRP ramdisk, `adbd`, `ubivol` and SELinux policy tool that firebreak downloads |
 | [TECHO5](https://github.com/HuskerMinion/techo5) | HuskerMinion | `echod` (`-tags dot,cannoli`) and `btbridge` |
-| Amazon's GPL kernel source | [amazon.com/echonotices](https://amazon.com/echonotices) | The kernel tree the modules build against: `Echo_Dot_5th_Gen_src-6.5.7.1-20251027` (every CRC matches), with the full `6.5.5.5-20221208` drop for the files the newer one lacks |
+| Amazon's GPL kernel source | [amazon.com/echonotices](https://amazon.com/echonotices) | The kernel tree the modules build against: `Echo_Dot_5th_Gen_src-6.5.7.1-20251027` (every CRC matches), with the full `6.5.5.5-20221208` drop for the files the newer one lacks; or the release's `techo5-cannoli-bt-modules-source.tar.xz`, the same tree already filled ([building.md](building.md#kernel-modules)) |
 | The 8349 OTA | [FTVDB's record](https://ftvdb.com/echo/firmware/com.amazon.cannoli.android.os/0bf96b3cd8fca30fdd12f61208e44d76-13323246980-fire-os-6-5-7-5-ns6575-8349-2026-10-27/) (`update-kindle-cannoli-NS6575_user_8349_0013323246980.bin`, MD5 `0bf96b3cd8fca30fdd12f61208e44d76`) | Downloaded and verified by firebreak during `unlock --device cannoli` (and kept in `~/.cache/firebreak/cannoli-parts/`) |
 | Alpine Linux armv7 | Alpine's mirrors, pinned in `tools/linux/packages-*.txt` | The rescue ramdisk and the root filesystem, BlueZ and bluez-alsa |
 

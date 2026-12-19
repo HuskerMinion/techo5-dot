@@ -1967,7 +1967,7 @@ def provision_rescue_and_slots(a, serial, priv_dir, host, known_hosts, ubiwipe_b
         ssh_run(
             host, a.identity, known_hosts,
             'if ! grep -q " /data ubifs rw," /proc/mounts; then\n'
-            '  mount -o remount,rw /data 2>/dev/null || { umount /data 2>/dev/null || true; mount -t ubifs -o noatime ubi0:userdata /data; }\n'
+            '  mount -o remount,rw /data 2>/dev/null || {{ umount /data 2>/dev/null || true; mount -t ubifs -o noatime ubi0:userdata /data; }}\n'
             'fi\n'
             'mkdir -p {store}/slots/b\n'
             '{unmount_sb}\n'

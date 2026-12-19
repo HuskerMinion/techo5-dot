@@ -1146,6 +1146,44 @@ class ProductionShellAndConsoleTests(unittest.TestCase):
                         )
                     self.assertIn('malformed userdata probe', str(bad_ctx.exception))
 
+    def test_reinstall_keeping_the_store_builds_its_system_b_script(self):
+        """A reinstall that keeps an existing TECHO5 store reaches 'preparing system_b', whose script holds
+        a literal shell { ...; } group inside a str.format template."""
+        with tempfile.TemporaryDirectory() as d:
+            priv_dir = ic.ensure_private_dir(os.path.join(d, 'priv'))
+            wipe_bin = os.path.join(d, 'ubiwipe')
+            pathlib.Path(wipe_bin).write_bytes(b'ELF')
+            host_priv, _ = ic.make_dropbear_ed25519_host_key(b'\x56' * 32)
+            wpa = ic.wpa_network_block(techo5lib.wifi_conf('Net', 'password123'))
+            args = type('A', (), {
+                'identity': os.path.join(d, 'id'), 'wipe_userdata': False,
+                'key_file': None, 'rootfs': os.path.join(d, 'r.tar.gz'), 'host': None,
+            })()
+            seen = []
+
+            class Stop(Exception):
+                pass
+
+            def fake_ssh(host, ident, kh, script, **kw):
+                if 't5_serial' in script:
+                    return SERIAL + '\n'
+                if 'MOUNTED=' in script:
+                    return 'MOUNTED=rw\nSTORE=yes\nPSK=\nPROBE_OK=1\n'
+                if kw.get('what') == 'uploading churro-ubiwipe':
+                    return ''
+                seen.append((kw.get('what'), script))
+                raise Stop()
+
+            with mock.patch.object(ic, 'ssh_run', side_effect=fake_ssh):
+                with self.assertRaises(Stop):
+                    ic.provision_rescue_and_slots(
+                        args, SERIAL, priv_dir, TEST_IP, os.path.join(d, 'kh'),
+                        wipe_bin, wpa, TEST_PUBKEY, host_priv, 'Office Pop',
+                    )
+            self.assertEqual(seen[0][0], 'preparing system_b')
+            self.assertIn('|| { umount /data 2>/dev/null || true; mount -t ubifs', seen[0][1])
+            self.assertIn('mkdir -p %s/slots/b' % ic.STORE, seen[0][1])
+
     def test_wait_healthy_requires_positive_console_commit_evidence(self):
         class FakeConn:
             def __enter__(self):

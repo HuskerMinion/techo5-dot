@@ -30,15 +30,21 @@ there.
 - **Paths (a) and (b) have not been run on a unit yet.** They write only where every check holds: the
   factory BL2 (both populated BL2 copies the same, the others the same or erased), a stock factory U-Boot in
   `uboot_a` so slot A stays bootable, `misc` selecting slot A, and the running system reporting slot A
-  (`getvar current-slot` in fastboot, `ro.boot.slot_suffix` in Fire OS). Otherwise they stop after the backup
-  with nothing written.
+  (`getvar current-slot` in fastboot, checked again before every write of a full install, and
+  `ro.boot.slot_suffix` in Fire OS, checked again before the first write and before `misc`). U-Boot's
+  `current-slot` follows `misc`, so it is not separate proof of what booted; what keeps slot A bootable is
+  the stock factory `uboot_a`. A U-Boot that does not report `current-slot` stops path (a) after the
+  backup. Otherwise they stop after the backup with nothing written.
 - **The newer boot chain is not written to.** On the newer BL2 that
   [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141) met, TECHO5's RAM access loader
   ends in Amazon's own fastboot; whether that BL2 starts TECHO5's slot-B loader from flash has not been
   tried, and a refused loader may leave no way back over USB. On such a Pop the installer can take a backup
-  (`--backup-only`, through an unlocked fastboot or a rooted Fire OS) and stops before any write.
-- **If the USB upload ends in a fastboot that is not TECHO5's loader**, the installer reads it: unlocked (on
-  a version other than TECHO5's own loader's) goes on as path (a) after asking; locked is (d).
+  (`--backup-only`, through an unlocked fastboot or a rooted Fire OS) and stops before any write or wipe, in
+  every mode (`--select-a`, `--restore`, and `--update-kernel` included).
+- **If the USB upload ends in a fastboot that is not TECHO5's loader**, the installer reads it: locked is (d).
+  Going on as path (a) from there applies only to an unlocked fastboot on a U-Boot other than TECHO5's own
+  loader's version, which in practice rarely happens: a factory Pop runs TECHO5's loader, and an updated Pop's
+  own U-Boot has that loader's version and is on the newer boot chain anyway.
 - **Unlocking or rooting is not part of this installer.** See the XDA Echo threads and
   [firebreak](https://github.com/Gamer92000/firebreak); run this installer once the Pop is unlocked or rooted.
 - **Path (b) runs from Fire OS in slot A only.** A backup needs `sha256sum`, `od`, `dd`, `head`, `tail`, `tr`,
@@ -47,6 +53,9 @@ there.
 - **A Pop stopped in TECHO5's own slot-B U-Boot** is not written through that fastboot. On the factory boot
   chain BL2's USB window opens at every power-on before U-Boot: power-cycle it with nothing on fastboot or adb
   and run the installer with `--update-kernel`, `--select-a`, or `--restore`.
+- **If `misc` changed outside its boot record since the first backup**, a full install stops (it would write
+  old bytes back). `--select-a` and `--restore` go on, building `misc` from a fresh copy of the current one
+  (kept beside the backup) with only the boot record changed.
 
 ## How the two boot slots are laid out
 
@@ -210,9 +219,12 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
    corrupted or mid-update.
 2. **Backs up** `mtd0..mtd6` and the same 13 UBI volumes from Fire OS (each copy checked by size and against
    the unit's own SHA-256) into `backups/<serial>/`, with the same refusal on drift of protected partitions.
-3. **Stops Fire OS's update and OTA services**, or stops the run if one keeps running.
+3. **Stops Fire OS's update services by exact name** (`update_engine`, `update_verifier`), proving each is
+   stopped or absent, or stops the run. Amazon's own OTA client on the Pop has not been read from a unit
+   yet, so keep the Pop off Wi-Fi under Fire OS while installing.
 4. **Writes** `boot_b`, `tee2`, and `uboot_b` with `ubiupdatevol`, run apart from the adb session so a USB drop
-   cannot cut a write in half. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
+   cannot cut a write in half (if a write takes too long the installer says it may still be running: leave
+   the Pop powered and do not rerun until it has finished). Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
    the unit, and each volume is read back whole (`0xFF` tail included) before the next.
 5. **Checks the unit again before misc:** the running slot, the services, ECC and UBI flags, `mtd0..mtd6`,
    `uboot_a`, `tee1`, and `misc` against the backup, and the three volumes just written. Only then is `misc`

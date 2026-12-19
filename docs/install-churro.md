@@ -243,11 +243,13 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
    root comes from `su`), and ask for help in the TECHO5 issues with that output. `--check-pop` uses adb only
    and sends only read commands; it never uploads, writes or takes the USB route, and if adb shows no Pop
    (offline, unauthorized, none) or no root shell, it says so and stops. It says more only when every check
-   holds (no `ubiupdatevol` running, no `PENDING` from this boot in either staging folder, no claim from this
-   boot, no volume marked mid-update or corrupted, `misc` read whole and an image the installer can account
+   holds (every process read and no `ubiupdatevol` running, no `PENDING` from this boot in either staging
+   folder, no claim from this boot (a boot ID that is missing or not complete counts as this boot), no volume marked mid-update or corrupted, `misc` read whole and an image the installer can account
    for from the backup folder, no boot command Fire OS left in `misc`), and then only:
    - `misc` selects slot A: power-cycling starts slot A (Fire OS);
-   - `misc` is exactly the slot-B image the installer writes: the next start is slot B (TECHO5).
+   - `misc` is exactly the slot-B image the installer builds: the next start tries slot B. The check does not
+     verify what slot B holds; if TECHO5 does not come up, the USB route (path c) with `--select-a` selects
+     slot A again.
    A `PENDING` recorded before the Pop last restarted has no writer; `--check-pop` names it as safe to
    delete, and it does not stop the USB route.
    `--backup-only` takes the claim too. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on

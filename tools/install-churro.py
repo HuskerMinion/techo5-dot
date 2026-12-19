@@ -1545,8 +1545,7 @@ def refuse_if_fireos_install_left(adb_exe, serial):
         parts = line.split()
         path, rec = parts[1], parts[2:]
         # A PENDING recorded under another boot ID has no writer (su mode's folder survives restarts).
-        if path.endswith('/PENDING') and len(rec) >= 2 and re.fullmatch(r'[0-9a-f-]{8,64}', boot or '') \
-                and rec[1] != boot:
+        if path.endswith('/PENDING') and len(rec) >= 2 and other_boot(rec[1], boot):
             note('%s was left by an install before the Pop last restarted; no write of it can be running, '
                  'and the file is safe to delete' % path)
             continue
@@ -1596,7 +1595,7 @@ def run_check_pop(a):
     if facts['misc_head'] is not None and len(facts['misc_head']) >= 0x368:
         note('%-10s %s' % ('misc slot', facts['misc_head'][0x360:0x368].hex()))
     for p in facts.get('pending') or []:
-        if len(p) >= 3 and facts.get('boot') and p[2] != facts['boot']:
+        if len(p) >= 3 and other_boot(p[2], facts.get('boot')):
             note('%s/PENDING was left before the Pop last restarted: no write of it can be running, and the file '
                  'is safe to delete' % p[0])
     verified, text = advise(facts, known_misc_images(side.backup_dir))
@@ -2417,8 +2416,13 @@ WRITER_PROOF_SH = r'''
 P="${T5_PROC:-/proc}"
 SYS="${T5_SYS:-/sys}"
 busy=""
-for c in "$P"/[0-9]*/comm; do
-	[ "$(cat "$c" 2>/dev/null)" = ubiupdatevol ] && busy="ubiupdatevol running"
+for d in "$P"/[0-9]*; do
+	[ -d "$d" ] || continue
+	if n=$(cat "$d/comm" 2>/dev/null); then
+		[ "$n" = ubiupdatevol ] && busy="ubiupdatevol running"
+	elif [ -d "$d" ]; then
+		busy="$busy process scan incomplete (${d##*/})"
+	fi
 done
 for v in "$SYS"/class/ubi/ubi0/ubi0_*; do
 	[ -d "$v" ] || continue
@@ -2437,10 +2441,17 @@ POP_STATE_SH = VOL_FUNCS_SH + r'''
 P="${T5_PROC:-/proc}"
 echo "BOOT $(cat "$P/sys/kernel/random/boot_id")"
 ls "$P" >/dev/null && {
-	for c in "$P"/[0-9]*/comm; do
-		[ "$(cat "$c" 2>/dev/null)" = ubiupdatevol ] && echo RUNNING
+	scan_ok=1
+	for d in "$P"/[0-9]*; do
+		[ -d "$d" ] || continue
+		if n=$(cat "$d/comm" 2>/dev/null); then
+			[ "$n" = ubiupdatevol ] && echo RUNNING
+		elif [ -d "$d" ]; then
+			# Still there but unreadable: the scan cannot say no writer runs. Gone: it ended, fine.
+			scan_ok=0
+		fi
 	done
-	echo PROCSCAN_OK
+	[ "$scan_ok" = 1 ] && echo PROCSCAN_OK
 }
 ubi_ok=1
 for v in "$SYS"/class/ubi/ubi0/ubi0_*; do
@@ -2466,6 +2477,16 @@ true
 '''
 
 
+BOOT_ID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+
+
+def other_boot(recorded, current):
+    """True only when both boot IDs are complete, well-formed and different: then what was recorded under
+    `recorded` belongs to an earlier boot. Unknown or malformed counts as this boot."""
+    return (bool(recorded) and bool(current) and bool(BOOT_ID_RE.match(recorded))
+            and bool(BOOT_ID_RE.match(current)) and recorded != current)
+
+
 def parse_pop_state(text):
     """POP_STATE_SH's answer as facts. A scan that did not report OK leaves its facts None (unknown)."""
     f = {'boot': None, 'running': None, 'marked': None, 'corrupted': None, 'claim': None,
@@ -2475,7 +2496,7 @@ def parse_pop_state(text):
     for line in lines:
         k, _, v = line.partition(' ')
         kv.setdefault(k, []).append(v.strip())
-    if kv.get('BOOT') and re.fullmatch(r'[0-9a-f-]{8,64}', kv['BOOT'][0]):
+    if kv.get('BOOT') and BOOT_ID_RE.match(kv['BOOT'][0]):
         f['boot'] = kv['BOOT'][0]
     if 'PROCSCAN_OK' in kv:
         f['running'] = 'RUNNING' in kv
@@ -2520,11 +2541,9 @@ def known_misc_images(bdir):
             except techo5lib.Fail:
                 continue
             known[slot].add(sha(img))
-        rec = raw[0x360:0x368].hex()
-        if misc_record_selects_a(rec):
+        if misc_record_selects_a(raw[0x360:0x368].hex()):
             known['a'].add(sha(raw))
-        elif misc_record_selects_b(rec):
-            known['b'].add(sha(raw))
+        # Slot B is only ever an image build_misc_image makes: a kept copy that already selects B is not.
     return known
 
 
@@ -2534,8 +2553,9 @@ def advise(f, known):
     scan of processes finds no ubiupdatevol; no PENDING from this boot in either staging folder; no claim
     other than one from an earlier boot; no UBI volume marked mid-update or corrupted; misc read whole and
     its SHA-256 one this installer can account for; no boot command in misc. Then exactly two states may
-    say more: misc selects slot A (power-cycling starts Fire OS), or misc selects slot B and is the exact
-    image the installer writes for slot B (the next start is TECHO5). Returns (verified, text)."""
+    say more: misc selects slot A (power-cycling starts Fire OS), or misc is exactly the slot-B image the
+    installer builds from a kept misc copy, with MISC_RECORD_B (the next start tries slot B; what slot B holds
+    is not checked here). Returns (verified, text)."""
     found = []
     ok = True
     if f.get('boot') is None:
@@ -2551,8 +2571,8 @@ def advise(f, known):
     else:
         for p in pend:
             rec_boot = p[2] if len(p) >= 3 else None
-            # Only a marker recorded under another boot ID is known to have no writer.
-            if rec_boot is None or f.get('boot') is None or rec_boot == f.get('boot'):
+            # Only a marker recorded under another, well-formed boot ID is known to have no writer.
+            if not other_boot(rec_boot, f.get('boot')):
                 ok = False
                 found.append('PENDING in %s from this boot (or of unknown boot)' % p[0])
     claim = f.get('claim')
@@ -2561,7 +2581,7 @@ def advise(f, known):
         found.append('claim not checked')
     else:
         for c in claim:
-            if len(c) < 2 or c[1] == f.get('boot'):
+            if len(c) < 2 or not other_boot(c[1], f.get('boot')):
                 ok = False
                 found.append('an install holds the claim on the unit')
     for key, what in (('marked', 'marked mid-update'), ('corrupted', 'marked corrupted')):
@@ -2589,10 +2609,12 @@ def advise(f, known):
     if ok and misc_record_selects_a(rec) and msha in known['a']:
         return True, ('Nothing is writing or holding the unit, no volume is marked, and misc reads back whole as a '
                       'known slot-A image (%s): power-cycling the Pop starts slot A (Fire OS).' % rec)
-    if ok and misc_record_selects_b(rec) and msha in known['b']:
+    if ok and rec == MISC_RECORD_B.hex() and msha in known['b']:
+        # misc is checked; what slot B holds is not, so this says where the next start goes, not that it works.
         return True, ('Nothing is writing or holding the unit, no volume is marked, and misc reads back whole as '
-                      'the slot-B image this installer writes (%s): the next start of the Pop is slot B (TECHO5).'
-                      % rec)
+                      'the slot-B image this installer writes (%s): the next start of the Pop tries slot B. This '
+                      'check does not verify what slot B holds; if TECHO5 does not come up, the USB route (path c) '
+                      'reaches the Pop at power-on and --select-a selects slot A again.' % rec)
     if ok:
         found.append('misc record %s with that image is not one of the two states that can be advised' % rec)
     return False, ('Leave the Pop powered and do not restart it. Check it with the same command and --check-pop '
@@ -2775,7 +2797,7 @@ class FireOsSide:
 
     def boot_id(self):
         bid = self.run('cat "${T5_PROC:-/proc}/sys/kernel/random/boot_id"', 'reading the boot ID', 20).strip()
-        if not re.fullmatch(r'[0-9a-f-]{8,64}', bid):
+        if not BOOT_ID_RE.match(bid):
             fail('could not read the unit\'s boot ID; nothing was written')
         return bid
 
@@ -2804,7 +2826,7 @@ class FireOsSide:
             'claiming the unit', 20).strip().splitlines()[-1:]
         if out != ['CLAIMED']:
             held = out[0].split()[1:] if out else []
-            when = (' (taken before the Pop last restarted)' if len(held) == 2 and held[1] != bid else '')
+            when = (' (taken before the Pop last restarted)' if len(held) == 2 and other_boot(held[1], bid) else '')
             fail('another install holds the claim on this Pop (%s%s); this run wrote nothing. %s'
                  % (lock, when, self._held_hint()))
         self.claimed = True
@@ -2852,7 +2874,7 @@ class FireOsSide:
             what = ', '.join(kv['LEFT'])
             rec = (kv.get('REC') or [''])[0].split()
             pid = (kv.get('PID') or [''])[0]
-            if len(rec) >= 2 and rec[1] != self.boot_id():
+            if len(rec) >= 2 and other_boot(rec[1], self.boot_id()):
                 note('an earlier write in %s left %s before the Pop last restarted (another boot ID): it cannot '
                      'be running; starting afresh' % (self.stage, what))
             else:

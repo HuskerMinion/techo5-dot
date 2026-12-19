@@ -2016,7 +2016,7 @@ class RoundEightVerifiedStates(unittest.TestCase):
         self.assertIn('power-cycling the Pop starts slot A', text)
         ok, text = self._check(b_img, a_img)
         self.assertTrue(ok)
-        self.assertIn('next start of the Pop is slot B', text)
+        self.assertIn('next start of the Pop tries slot B', text)
         ok, text = self._check(a_img, None)
         self.assertFalse(ok)
         self.assertIn(DEFAULT_WORDS, text)
@@ -2024,6 +2024,65 @@ class RoundEightVerifiedStates(unittest.TestCase):
         odd[0x500] ^= 1
         ok, _ = self._check(bytes(odd), a_img)
         self.assertFalse(ok)
+
+    def test_round9_unreadable_process_blocks_the_verified_state(self):
+        a_img = ic.build_misc_image('a')
+        os.makedirs(os.path.join(self.proc, '4242'))
+        pathlib.Path(self.proc, '4242', 'comm').write_text('ubiupdatevol\n')
+        ok, _ = self._check(a_img, a_img)
+        self.assertFalse(ok)
+        shim = os.path.join(self.bin, 'cat')
+        pathlib.Path(shim).write_text('#!/bin/sh\ncase "$1" in */4242/comm) exit 1 ;; esac\nexec /bin/cat "$@"\n')
+        os.chmod(shim, 0o755)
+        ok, text = self._check(a_img, a_img)
+        self.assertFalse(ok, text)
+        self.assertIn('processes not checked', text)
+        # A process that is gone (its folder removed) does not block.
+        shutil.rmtree(os.path.join(self.proc, '4242'))
+        ok, _ = self._check(a_img, a_img)
+        self.assertTrue(ok)
+
+    def test_round9_a_truncated_boot_id_counts_as_this_boot(self):
+        a_img = ic.build_misc_image('a')
+        os.makedirs(os.path.join(self.d, 'stage-su'))
+        pathlib.Path(self.d, 'stage-su', 'PENDING').write_text('boot_b %s t\n' % self.boot_id[:10])
+        ok, text = self._check(a_img, a_img)
+        self.assertFalse(ok, text)
+        self.assertFalse(ic.other_boot(self.boot_id[:10], self.boot_id))
+        self.assertFalse(ic.other_boot('00000000-0000-0000-0000-000000000000', 'garbage'))
+        self.assertTrue(ic.other_boot('00000000-0000-0000-0000-000000000000', self.boot_id))
+
+    def test_round9_only_generated_slot_b_images_are_known(self):
+        a_img = ic.build_misc_image('a')
+        b = bytearray(ic.build_misc_image('b', a_img))
+        b[0x365] = 0x0d
+        ok, text = self._check(bytes(b), bytes(b))
+        self.assertFalse(ok, text)
+        self.assertNotIn('tries slot B', text)
+
+    def test_round9_each_slot_b_guard_holds_on_its_own(self):
+        """known_misc_images never takes a kept copy that already selects B; and advise() needs the exact
+        slot-B record even for an image it is told is known."""
+        a_img = ic.build_misc_image('a')
+        b = bytearray(ic.build_misc_image('b', a_img))
+        b[0x365] = 0x0d
+        bdir = tempfile.mkdtemp(dir=self.d)
+        pathlib.Path(bdir, 'misc.img').write_bytes(bytes(b))
+        known = ic.known_misc_images(bdir)
+        self.assertNotIn(ic.sha(bytes(b)), known['b'])
+        f = {'boot': self.boot_id, 'running': False, 'pending': [], 'claim': [], 'marked': [], 'corrupted': [],
+             'misc_head': bytes(b[:1024]), 'misc_sha': ic.sha(bytes(b))}
+        ok, _ = ic.advise(f, {'a': set(), 'b': {ic.sha(bytes(b))}})
+        self.assertFalse(ok)
+
+    def test_round9_state_two_does_not_promise_techo5(self):
+        a_img = ic.build_misc_image('a')
+        ok, text = self._check(ic.build_misc_image('b', a_img), a_img)
+        self.assertTrue(ok)
+        self.assertIn('the next start of the Pop tries slot B', text)
+        self.assertIn('does not verify what slot B holds', text)
+        self.assertIn('--select-a', text)
+        self.assertNotIn('is slot B (TECHO5)', text)
 
     def test_old_boot_pending_is_set_aside_but_this_boot_is_not(self):
         a_img = ic.build_misc_image('a')
@@ -2074,9 +2133,9 @@ class RoundEightAdviseTable(unittest.TestCase):
                     'pending': None if on['pending_unknown'] else (
                         ([['/s', 'boot_b', boot, 't']] if on['pending_this_boot'] else [])
                         + ([['/s']] if on['pending_no_boot'] else [])
-                        + [['/old', 'boot_b', 'other-boot', 't']]),
+                        + [['/old', 'boot_b', '99999999-9999-9999-9999-999999999999', 't']]),
                     'claim': None if on['claim_unknown'] else ([['tok', boot]] if on['claim_live'] else
-                                                                 [['tok', 'other-boot']]),
+                                                                 [['tok', '99999999-9999-9999-9999-999999999999']]),
                     'marked': None if on['ubi_unknown'] else (['boot_b'] if on['marked'] else []),
                     'corrupted': None if on['ubi_unknown'] else (['uboot_a'] if on['corrupted'] else []),
                     'misc_head': None if on['misc_unread'] else bytes(img[:1024]),
@@ -2201,6 +2260,13 @@ class RoundSevenLostRoot(unittest.TestCase):
         unknown = 'BOOT \nSEEN /data/local/tmp/techo5-churro/PENDING boot_b 0000 t\nCHECKED'
         err, events, _, _ = self._run(unknown)
         self.assertIsNotNone(err)
+
+    def test_round9_a_truncated_boot_id_still_blocks_the_usb_route(self):
+        bid = '11111111-2222-3333-4444-555555555555'
+        out = 'BOOT %s\nSEEN /data/local/tmp/techo5-churro/PENDING boot_b %s t\nCHECKED' % (bid, bid[:10])
+        err, events, _, _ = self._run(out)
+        self.assertIsNotNone(err)
+        self.assertEqual(events, [])
 
     def test_lost_root_rerun_stops_before_the_usb_route(self):
         for answer in ('SEEN /dev/techo5-churro.claim\nCHECKED',

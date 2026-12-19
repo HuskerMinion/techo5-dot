@@ -695,8 +695,11 @@ class MainPaths(unittest.TestCase):
             def stop_updaters(self):
                 events.append(('stop_updaters',))
 
+            def claim(self):
+                events.append(('claim',))
+
             def release(self):
-                pass
+                events.append(('release',))
 
             def write_volume(self, vol, src):
                 assert ('backup',) in events, 'write before backup'
@@ -739,11 +742,12 @@ class MainPaths(unittest.TestCase):
         self.assertEqual(written, ['boot_b', 'tee2', 'uboot_b', 'misc'])
         A, B = ic.MISC_RECORD_A_DEFAULT.hex(), ic.MISC_RECORD_B.hex()
         self.assertEqual(events, [
-            ('side', 'su', SERIAL), ('ready', True), ('backup',), ('stop_updaters',),
+            ('side', 'su', SERIAL), ('ready', True), ('claim',), ('backup',), ('stop_updaters',),
             ('write', 'boot_b'), ('write', 'tee2'), ('write', 'uboot_b'), ('stop_updaters',),
             ('verify', A, ('boot_b', 'misc', 'tee2', 'uboot_b')),
             ('write', 'misc'),
             ('verify', B, ('boot_b', 'misc', 'tee2', 'uboot_b')),
+            ('release',),
             ('finish',),
         ])
         self.assertEqual((flashed, verified), ([], []))
@@ -860,6 +864,7 @@ class FireOsShellOnFixtures(unittest.TestCase):
                 shutil.copyfile(local, remote)
         self.LocalRoot = LocalRoot
         self.side = self._side('adbd')
+        self.side.claim()
 
     def _side(self, mode, stage='stage'):
         s = ic.FireOsSide(self.LocalRoot(mode), SERIAL)
@@ -944,7 +949,9 @@ class FireOsShellOnFixtures(unittest.TestCase):
         """R9: with su, root and adb's shell user differ. The folder adb push writes into is made by the
         shell user (0700), the staged image is made 0600 before anything reads it, and the folder is
         removed afterwards."""
+        self.side.release()
         side = self._side('su')
+        side.claim()
         self.side = side
         seen = {}
         orig_push = side.root.push
@@ -1507,11 +1514,11 @@ class RoundThreeWrites(unittest.TestCase):
             with self.assertRaises(techo5lib.Fail) as ctx2:
                 self.side.write_volume('tee2', b'T5C')
             self.assertIn('may still be running', str(ctx2.exception))
-            # Nor does a new run (a fresh side) while PENDING is there.
+            # Nor does a new run (a fresh side): the claim is still held.
             fresh = self._side('adbd')
             with self.assertRaises(techo5lib.Fail) as ctx3:
-                fresh.write_volume('tee2', b'T5C')
-            self.assertIn('PENDING', str(ctx3.exception))
+                fresh.claim()
+            self.assertIn('holds the claim', str(ctx3.exception))
         self.assertEqual(pathlib.Path(log).read_text().split(), ['start'])
         # The status the message points to does appear, and the writer clears PENDING itself.
         for _ in range(60):
@@ -1524,20 +1531,25 @@ class RoundThreeWrites(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertFalse(os.path.exists(os.path.join(self.side.stage, 'PENDING')))
-        # Once finished, a new run still meets the claim; it may set it aside only when asked to and the
-        # unit shows no writer, then it writes.
+        # Once finished, a new run still meets the claim and stops; after a power-cycle (which clears the
+        # claim kept in memory under /dev) it may write again.
         with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, tee2=self.ebs['tee2'])):
             self._slow_writer(0)
             fresh = self._side('adbd')
-            with self.assertRaises(techo5lib.Fail):
-                fresh.write_volume('tee2', b'T5C')
-            fresh.allow_takeover = True
+            fresh_claim_fails = False
+            try:
+                fresh.claim()
+            except techo5lib.Fail as e:
+                fresh_claim_fails = 'power-cycle' in str(e)
+            self.assertTrue(fresh_claim_fails)
+            shutil.rmtree(self.side.claim_dir)
+            fresh.claim()
             fresh.write_volume('tee2', b'T5C')
 
 
 class RoundFourClaim(unittest.TestCase):
-    """Round 4: one write claim on the unit shared by both root modes, the published-status rule for
-    PENDING, and the boot-ID rule for stale claims and markers."""
+    """One claim on the unit shared by both root modes, taken before the backup and never set aside by
+    another run; every stage change, start and cleanup reads it back."""
 
     VOLS = FireOsShellOnFixtures.VOLS
     setUp = FireOsShellOnFixtures.setUp
@@ -1561,64 +1573,75 @@ class RoundFourClaim(unittest.TestCase):
             time.sleep(0.1)
 
     def test_a_second_run_in_either_mode_is_refused_while_a_write_is_pending(self):
-        """Interleavings: a slow boot_b pending, then tee2 from another adbd run sharing the
-        stage, and from an su run with a stage of its own: both refused at the claim, before any staging
-        folder is touched; one writer only; the pending image is untouched."""
+        """A slow boot_b pending, then tee2 from another adbd run sharing the stage, and from an su run with
+        a stage of its own: both stop at the claim, before any staging folder is touched; one writer only;
+        the pending image is untouched."""
         log = self._slow_writer(6)
-        first = self._side('adbd')
+        first = self.side
         with self._short(), self._vols():
             with self.assertRaises(ic.StillWriting):
                 first.write_volume('boot_b', b'BOOTB-IMG')
             staged = os.path.join(first.stage, 'boot_b.img')
-            self.assertTrue(os.path.exists(staged))
             for other in (self._side('adbd'), self._side('su', stage='stage-su')):
                 with self.assertRaises(techo5lib.Fail) as ctx:
+                    other.claim()
+                self.assertIn('holds the claim', str(ctx.exception))
+                self.assertIn('power-cycle', str(ctx.exception))
+                with self.assertRaises(techo5lib.Fail):
                     other.write_volume('tee2', b'T5C')
-                self.assertIn('holds the write claim', str(ctx.exception))
                 self.assertTrue(os.path.exists(staged), other.root.mode)
                 self.assertFalse(os.path.exists(os.path.join(self.d, 'stage-su')))
-                # Even when asked to take over: refused while the writer runs.
-                other.allow_takeover = True
-                with self.assertRaises(techo5lib.Fail) as ctx:
-                    other.write_volume('tee2', b'T5C')
-                self.assertIn('may still be running', str(ctx.exception))
-                self.assertTrue(os.path.exists(staged))
         self.assertEqual(pathlib.Path(log).read_text().split(), ['start'])
         self._wait_gone(os.path.join(first.stage, 'PENDING'), seconds=10)
-        self.assertTrue(os.path.exists(os.path.join(first.stage, 'boot_b.rc')))
 
-    def test_simultaneous_claims_and_owner_only_release(self):
-        one, two = self._side('adbd'), self._side('su', stage='stage-su')
-        one.claim()
+    def test_a_run_between_volumes_cannot_claim_even_when_nothing_is_writing(self):
+        """The interleaving reported against the takeover: A writes boot_b, and between A's volumes B (su)
+        tries to claim while nothing is writing. B is refused; A goes on to tee2; one start per volume."""
+        log = self._slow_writer(0)
+        with self._vols():
+            self.side.write_volume('boot_b', b'BOOTB-IMG')
+            b = self._side('su', stage='stage-su')
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                b.claim()
+            self.assertIn('holds the claim', str(ctx.exception))
+            self.assertFalse(b.claimed)
+            self.side.write_volume('tee2', b'T5C')
+        self.assertEqual(pathlib.Path(log).read_text().split(), ['start', 'start'])
+        self.assertEqual(pathlib.Path(self.side.claim_dir, 'owner').read_text().split()[0], self.side.token)
+
+    def test_a_claim_is_never_set_aside_by_another_run_and_only_its_owner_releases_it(self):
+        two = self._side('su', stage='stage-su')
         with self.assertRaises(techo5lib.Fail):
             two.claim()
         two.release()
-        self.assertTrue(os.path.isdir(one.claim_dir))
-        one.release()
-        self.assertFalse(os.path.exists(one.claim_dir))
-        two.claim()
-        self.assertTrue(two.claimed)
-
-    def test_takeover_needs_the_flag_and_proof_that_nothing_writes(self):
-        one = self._side('adbd')
-        one.claim()
-        other = self._side('adbd')
-        other.allow_takeover = True
-        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_0', 'upd_marker').write_text('1\n')
+        self.assertTrue(os.path.isdir(self.side.claim_dir))
+        # Not even one recorded from another boot: under /dev a restart clears it, so if it is there,
+        # its run may be alive.
+        pathlib.Path(self.side.claim_dir, 'owner').write_text('deadbeefdeadbeef 00000000-0000-0000-0000-000000000000\n')
         with self.assertRaises(techo5lib.Fail) as ctx:
-            other.claim()
-        self.assertIn('upd_marker', str(ctx.exception))
-        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_0', 'upd_marker').write_text('0\n')
-        other.claim()
-        self.assertTrue(other.claimed)
+            two.claim()
+        self.assertIn('before the Pop last restarted', str(ctx.exception))
+        self.assertIn('power-cycle', str(ctx.exception))
 
-    def test_a_claim_from_before_a_restart_is_set_aside_without_the_flag(self):
-        os.makedirs(os.path.join(self.d, 'claim'))
-        pathlib.Path(self.d, 'claim', 'owner').write_text('deadbeefdeadbeef 00000000-0000-0000-0000-000000000000\n')
+    def test_every_stage_change_start_and_cleanup_reads_the_claim_back(self):
+        """If the claim no longer holds this run's token, the run stops before touching the stage."""
+        self._slow_writer(0)
+        pathlib.Path(self.side.claim_dir, 'owner').write_text('0123456789abcdef x\n')
+        before = sorted(os.listdir(self.d))
+        with self._vols():
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                self.side.write_volume('boot_b', b'BOOTB-IMG')
+        self.assertIn('no longer holds the claim', str(ctx.exception))
+        self.assertEqual(sorted(os.listdir(self.d)), before)
+        self.assertFalse(os.path.exists(os.path.join(self.d, 'starts')))
+        # Release never removes another run's claim.
+        self.side.release()
+        self.assertTrue(os.path.isdir(self.side.claim_dir))
+
+    def test_stale_pending_in_su_stage_after_a_restart_is_cleared(self):
+        self.side.release()
         side = self._side('su', stage='stage-su')
         side.claim()
-        self.assertTrue(side.claimed)
-        # And a PENDING left in su's persistent stage by a writer from before the restart.
         os.makedirs(side.stage, exist_ok=True)
         pathlib.Path(side.stage, 'PENDING').write_text('boot_b 00000000-0000-0000-0000-000000000000\n')
         side.root.owner[side.stage] = 'shell'
@@ -1627,8 +1650,7 @@ class RoundFourClaim(unittest.TestCase):
             side.write_volume('tee2', b'T5C')
 
     def test_pending_from_this_boot_with_a_live_writer_is_refused(self):
-        side = self._side('adbd')
-        side.claim()
+        side = self.side
         os.makedirs(side.stage)
         bid = pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()
         pathlib.Path(side.stage, 'PENDING').write_text('boot_b %s\n' % bid)
@@ -1637,20 +1659,19 @@ class RoundFourClaim(unittest.TestCase):
             with self.assertRaises(techo5lib.Fail) as ctx:
                 side.write_volume('tee2', b'T5C')
         self.assertIn('still there', str(ctx.exception))
-        # Writer gone, nothing writing: starts afresh.
         pathlib.Path(side.stage, 'PENDING.pid').write_text('999999999\n')
         with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, tee2=self.ebs['tee2'])):
             self._slow_writer(0)
             side.write_volume('tee2', b'T5C')
 
     def test_a_failed_status_publish_keeps_pending_and_blocks_reuse(self):
-        """mv failing leaves .rc.tmp and no .rc; PENDING must stay, the run waits (no rerun
-        advice), and neither this run nor a fresh one writes again until the claim is set aside on proof."""
+        """mv failing leaves .rc.tmp and no .rc; PENDING stays, the run waits (no rerun advice), this run
+        writes nothing more and a fresh run stops at the claim until the Pop is power-cycled."""
         self._slow_writer(0)
         mv = os.path.join(self.bin, 'mv')
         pathlib.Path(mv).write_text('#!/bin/sh\nexit 1\n')
         os.chmod(mv, 0o755)
-        side = self._side('adbd')
+        side = self.side
         with self._short(), self._vols():
             with self.assertRaises(ic.StillWriting):
                 side.write_volume('boot_b', b'BOOTB-IMG')
@@ -1660,11 +1681,15 @@ class RoundFourClaim(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(side.stage, 'boot_b.rc')))
             with self.assertRaises(techo5lib.Fail):
                 side.write_volume('tee2', b'T5C')
+            side.release()
+            self.assertTrue(os.path.isdir(side.claim_dir))
             fresh = self._side('adbd')
             with self.assertRaises(techo5lib.Fail):
-                fresh.write_volume('tee2', b'T5C')
+                fresh.claim()
+            # A power-cycle clears /dev (claim); the leftover PENDING has no writer and nothing writes.
             os.remove(mv)
-            fresh.allow_takeover = True
+            shutil.rmtree(side.claim_dir)
+            fresh.claim()
             fresh.write_volume('tee2', b'T5C')
 
     def test_misc_failure_points_to_the_misc_this_run_started_from(self):
@@ -1688,6 +1713,47 @@ class RoundFourClaim(unittest.TestCase):
                 ic.one_sha('', label)
             self.assertIn(want, str(ctx.exception))
         self.assertEqual(ic.one_sha('x\n' + 'a' * 64 + '\n', 'boot_b'), 'a' * 64)
+
+
+class RoundFiveInstallOrder(unittest.TestCase):
+    """Two path (b) installs against one Pop: the claim comes before the backup, so the second stops
+    before it reads anything that a first install may change."""
+
+    setUp = MainPaths.setUp
+    _install_args = MainPaths._install_args
+    _stand_ins = MainPaths._stand_ins
+    _main = MainPaths._main
+    _fireos = MainPaths._fireos
+    _fireos_main = MainPaths._fireos_main
+
+    def test_claim_comes_before_the_backup_and_a_second_install_stops_there(self):
+        det = ic.detection('rooted', serial=SERIAL, root='su')
+        with self._fireos_main(det) as (written, events, _, _):
+            ic.main(self._install_args())
+        self.assertLess(events.index(('claim',)), events.index(('backup',)))
+        self.assertGreater(events.index(('release',)), events.index(('write', 'misc')))
+
+        written, events, side, fb, fv, ff = self._fireos()
+
+        class Held(side):
+            def claim(self):
+                events.append(('claim',))
+                techo5lib.fail('another install holds the claim on this Pop; this run wrote nothing')
+        with self._main(det):
+            with mock.patch.object(ic, 'FireOsSide', Held), mock.patch.object(ic, 'back_up_unit', side_effect=fb), \
+                    mock.patch.object(ic, 'verify_written_fireos', side_effect=fv), \
+                    mock.patch.object(ic, 'finish_install', side_effect=ff):
+                with self.assertRaises(techo5lib.Fail):
+                    ic.main(self._install_args())
+        self.assertNotIn(('backup',), events)
+        self.assertEqual(written, [])
+        # --backup-only also reads under the claim, and gives it back.
+        with self._fireos_main(det) as (written, events, _, _):
+            h = self.h
+            ic.main(h._base_args() + ['--wifi', 'TestNet', '--wifi-passphrase-file', h.pw_file,
+                                      '--ssh-key', h.ssh_pub, '--backup-only'])
+        self.assertEqual([e[0] for e in events if e[0] in ('claim', 'backup', 'release')],
+                         ['claim', 'backup', 'release'])
 
 
 class RoundFourBackupAndMisc(unittest.TestCase):

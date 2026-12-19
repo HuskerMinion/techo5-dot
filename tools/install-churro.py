@@ -2279,7 +2279,7 @@ done
 # own OTA client on the Pop has not been read from a unit's init files yet; it is added here once it is.
 FIREOS_UPDATE_SERVICES = ('update_engine', 'update_verifier')
 INIT_SVC_STATES = frozenset({'', 'running', 'stopped', 'stopping', 'restarting'})
-FIREOS_READ_TOOLS = ('cat', 'cut', 'dd', 'head', 'od', 'sha256sum', 'tail', 'tr', 'wc')
+FIREOS_READ_TOOLS = ('cat', 'cut', 'dd', 'head', 'mkdir', 'od', 'sha256sum', 'tail', 'tr', 'wc')
 FIREOS_WRITE_TOOLS = ('ubiupdatevol', 'nohup', 'setsid', 'chmod', 'mkdir', 'mv', 'rm', 'getprop', 'setprop')
 
 
@@ -2357,7 +2357,6 @@ class FireOsSide:
         self.claim_dir = CLAIM_DIR
         self.token = secrets.token_hex(8)
         self.claimed = False
-        self.allow_takeover = False
         self.misc_source = 'backups/<serial>/misc.img'
 
     def verify_serial(self):
@@ -2502,45 +2501,45 @@ class FireOsSide:
     def _writer_idle(self):
         return self.run(WRITER_PROOF_SH, 'checking for a running write', 30).strip()
 
+    def _held_hint(self):
+        return ('If no other install is running against this Pop, power-cycle it: slot A (Fire OS) starts, because '
+                'misc is written last and only after everything else is checked, and the claim, kept in memory '
+                'under /dev, is gone after the restart. Then run the installer again')
+
     def claim(self):
-        """The one write claim on the unit, shared by both root modes: an atomic mkdir of CLAIM_DIR (root's,
-        in memory) holding this run's token and the unit's boot ID. Taken before any staging folder is
-        touched and held through every write, its status and the final check; only this run releases it
-        (release), never while a write may still be running. Another run's claim stops the run. It is
-        set aside only when that run cannot be writing: the unit has restarted since it was taken (the
-        boot ID differs), or, with --take-over-claim, no ubiupdatevol runs and no UBI volume is marked
-        mid-update. Its age is never a reason."""
+        """The one claim on the unit, shared by both root modes: an atomic mkdir of CLAIM_DIR (root's, in
+        memory under /dev, so a restart clears it) holding this run's token and the unit's boot ID. Taken
+        before the backup and held through the backup, every write, its status and the final check; only
+        this run releases it (release), never while a write may still be running. Another run's claim
+        always stops this run: no run sets one aside. Every stage change, start, cleanup and release first
+        reads the claim back (check_claim)."""
         if self.claimed:
+            self.check_claim('claiming the unit')
             return
         lock, bid = self.claim_dir, self.boot_id()
         mine = '%s %s' % (self.token, bid)
         out = self.run(
             'if mkdir %s 2>/dev/null; then echo %s > %s/owner && echo CLAIMED; '
             'else echo "HELD $(cat %s/owner 2>/dev/null)"; fi' % (lock, shlex.quote(mine), lock, lock),
-            'claiming the unit for writing', 20).strip().splitlines()[-1:]
-        if out == ['CLAIMED']:
-            self.claimed = True
-            return
-        held = out[0].split()[1:] if out else []
-        if len(held) == 2 and held[1] != bid:
-            note('the write claim %s was taken before the Pop last restarted (another boot ID); no write of '
-                 'that run can be running now: setting it aside' % lock)
-        else:
-            proof = self._writer_idle()
-            if not self.allow_takeover:
-                fail('another install holds the write claim on this Pop (%s; %s). Nothing was written. If that '
-                     'install has ended and nothing is writing, run again with --take-over-claim: it is set aside '
-                     'only after the unit shows no ubiupdatevol running and no volume marked mid-update. %s'
-                     % (lock, 'no write running' if proof == 'IDLE' else proof, self._pending_hint()))
-            if proof != 'IDLE':
-                fail('the write claim %s cannot be taken over: a write may still be running (%s); nothing was '
-                     'written. %s' % (lock, proof, self._pending_hint()))
-            note('taking over the write claim %s: no ubiupdatevol runs and no volume is marked mid-update' % lock)
-        out = self.run('rm -rf %s && mkdir %s && echo %s > %s/owner && echo CLAIMED'
-                       % (lock, lock, shlex.quote(mine), lock), 'taking over the write claim', 20).strip().splitlines()[-1:]
+            'claiming the unit', 20).strip().splitlines()[-1:]
         if out != ['CLAIMED']:
-            fail('could not take the write claim %s; nothing was written' % lock)
+            held = out[0].split()[1:] if out else []
+            when = (' (taken before the Pop last restarted)' if len(held) == 2 and held[1] != bid else '')
+            fail('another install holds the claim on this Pop (%s%s); this run wrote nothing. %s'
+                 % (lock, when, self._held_hint()))
         self.claimed = True
+        self.check_claim('claiming the unit')
+
+    def check_claim(self, what):
+        """Read the claim back: it must still hold this run's token, or the run stops before what it was
+        about to do."""
+        if not self.claimed:
+            fail('%s without the claim on the unit; stopping' % what)
+        got = self.run('cut -d" " -f1 %s/owner 2>/dev/null || true' % self.claim_dir,
+                       'reading the claim back', 20).strip()
+        if got != self.token:
+            fail('this run no longer holds the claim on the unit (%s) before %s; it stops here. %s'
+                 % (self.claim_dir, what, self._pending_hint()))
 
     def release(self):
         """Give the claim back, only if it is still this run's and no write of this run may be running."""
@@ -2548,17 +2547,17 @@ class FireOsSide:
             return
         try:
             self.run('if [ "$(cut -d" " -f1 %s/owner 2>/dev/null)" = %s ]; then rm -rf %s; fi'
-                     % (self.claim_dir, self.token, self.claim_dir), 'releasing the write claim', 20)
+                     % (self.claim_dir, self.token, self.claim_dir), 'releasing the claim', 20)
             self.claimed = False
         except techo5lib.Fail as e:
-            note('warning: the write claim %s was not released (%s); the next run needs --take-over-claim'
+            note('warning: the claim %s was not released (%s); a power-cycle of the Pop clears it'
                  % (self.claim_dir, e))
 
     def _stage_dir(self):
         """A fresh staging folder, made only under this run's claim, and refused while a write started
         earlier may not have published its status (PENDING present even if empty, or a status left as a
         temporary file)."""
-        self.claim()
+        self.check_claim('preparing the staging folder')
         if self.pending:
             fail('the write of %s may still be running; nothing more is written. %s'
                  % (self.pending, self._pending_hint()))
@@ -2595,6 +2594,7 @@ class FireOsSide:
 
     def _remove_stage(self):
         try:
+            self.check_claim('removing the staging folder')
             if self.root.mode == 'su':
                 self.root.run('rm -rf %s' % self.stage, 'removing the staging folder', 30)
             else:
@@ -2613,6 +2613,7 @@ class FireOsSide:
         inner = ('ubiupdatevol %s %s > %s.out 2>&1; echo $? > %s.tmp && mv %s.tmp %s && rm -f %s %s.pid'
                  % (node, remote, rc_file, rc_file, rc_file, rc_file, marker, marker))
         bid = self.boot_id()
+        self.check_claim('starting ubiupdatevol ' + vol)
         self.pending = vol
         try:
             self.run('rm -f %s\necho %s %s > %s\nnohup setsid sh -c %s </dev/null >/dev/null 2>&1 &\n'
@@ -3174,9 +3175,6 @@ def parse_args(argv=None):
                     help='skip interactive confirmation in non-interactive runs')
 
     ap.add_argument('--adb', default='adb', help='adb to look for a rooted Fire OS with (path b)')
-    ap.add_argument('--take-over-claim', action='store_true',
-                    help='path (b): set aside the write claim an earlier install left on the Pop, only after the '
-                         'unit shows no ubiupdatevol running and no volume marked mid-update')
     ap.add_argument('--adb-root', action='store_true',
                     help="let the installer try su, then `adb root`, when the Pop's adb shell is not root "
                          '(changes adb on the unit, writes no flash; never during --dry-run)')
@@ -3570,70 +3568,74 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
     if not serial or not SERIAL_RE.fullmatch(serial) or det['root'] not in ('adbd', 'su'):
         fail('no rooted Pop on adb to work with; nothing was written')
     side = FireOsSide(AdbRoot(serial, a.adb, det['root']), serial)
-    side.allow_takeover = a.take_over_claim
     priv_dir = unit_private_dir(a.work, serial)
 
     step('2. mandatory flash backup from the rooted Fire OS (reads only)')
     side.verify_serial()
     side.check_ready(writing=not a.backup_only)
-    current_misc = []
-    bdir, backup_sums, live_misc_rec = back_up_unit(side, serial, a.backups, allow_misc_drift=True,
-                                                    current_misc_out=current_misc)
-    if a.backup_only:
-        step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
-        return
-    refuse_unsupported_chain(bdir)
-
-    misc_path = current_misc[-1] if current_misc else os.path.join(bdir, 'misc.img')
-    side.misc_source = mask_serial(misc_path, serial)
-    unit_misc = pathlib.Path(misc_path).read_bytes()
-    note_kept_boot_command(unit_misc)
-    if not misc_record_selects_a(live_misc_rec):
-        fail('misc does not select slot A (%s) although Fire OS runs from slot A; nothing was written'
-             % live_misc_rec)
-    src_vol, src_build, techo5b = slot_b_loader_for_unlocked(fit_mod, img_mod, sig_mod, bdir, el3_stub,
-                                                             live_misc_rec, side.running_slot())
-    note('slot B loader built from the backed-up %s (build %s): techo5b %s' % (src_vol, src_build, sha(techo5b)[:16]))
-
-    hk_path = os.path.join(priv_dir, 'dropbear_ed25519_host_key')
-    if os.path.isfile(hk_path) and not os.path.islink(hk_path):
-        host_priv = pathlib.Path(hk_path).read_bytes()
-        host_pub = dropbear_pubkey_line(host_priv)
-    else:
-        host_priv, host_pub = make_dropbear_ed25519_host_key()
-        write_private_exclusive(priv_dir, 'dropbear_ed25519_host_key', host_priv)
-    misc_b = build_misc_image('b', unit_misc)
-    misc_rec = misc_b[0x360:0x368].hex()
-    t5conf_path = write_private_exclusive(priv_dir, 'tee2-t5conf.img',
-                                          build_t5conf(wpa_block, pubkey + '\n', host_priv, DEFAULT_HOSTNAME))
-    flash_plan = [('boot_b', a.boot_fit), ('tee2', t5conf_path), ('uboot_b', techo5b)]
+    # The claim is taken before the backup and held through the writes, their status and the final
+    # check, so two installs never back up and write the same Pop at once.
+    side.claim()
     try:
-        if side.running_slot() != '_a':
-            fail('Fire OS no longer reports slot _a; nothing was written')
-        side.stop_updaters()
-        step('3. writing %s from Fire OS, each read back before the next' % ', '.join(v for v, _ in flash_plan))
-        written_meta = {}
-        for vol, src in flash_plan:
-            written_meta[vol] = side.write_volume(vol, src)
+        current_misc = []
+        bdir, backup_sums, live_misc_rec = back_up_unit(side, serial, a.backups, allow_misc_drift=True,
+                                                        current_misc_out=current_misc)
+        if a.backup_only:
+            step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
+            return
+        refuse_unsupported_chain(bdir)
 
-        step('3b. the unit against the backup again, then misc last')
-        if side.running_slot() != '_a':
-            fail('Fire OS no longer reports slot _a; misc was not written, so the Pop still starts slot A')
-        side.stop_updaters()
-        before = dict(written_meta)
-        # The whole of misc as it should be now: the backup with the boot record read at the backup.
-        expected_misc = bytearray(unit_misc)
-        expected_misc[0x360:0x368] = bytes.fromhex(live_misc_rec)
-        before['misc'] = (VOLMAX['misc'], sha(bytes(expected_misc)))
-        verify_written_fireos(side, backup_sums, live_misc_rec, before, what='check before writing misc')
-        written_meta['misc'] = side.write_volume('misc', misc_b)
+        misc_path = current_misc[-1] if current_misc else os.path.join(bdir, 'misc.img')
+        side.misc_source = mask_serial(misc_path, serial)
+        unit_misc = pathlib.Path(misc_path).read_bytes()
+        note_kept_boot_command(unit_misc)
+        if not misc_record_selects_a(live_misc_rec):
+            fail('misc does not select slot A (%s) although Fire OS runs from slot A; nothing was written'
+                 % live_misc_rec)
+        src_vol, src_build, techo5b = slot_b_loader_for_unlocked(fit_mod, img_mod, sig_mod, bdir, el3_stub,
+                                                                 live_misc_rec, side.running_slot())
+        note('slot B loader built from the backed-up %s (build %s): techo5b %s' % (src_vol, src_build, sha(techo5b)[:16]))
 
-        step('4. mandatory flash verification against the backup (before the first slot B boot)')
-        verify_written_fireos(side, backup_sums, misc_rec, written_meta)
+        hk_path = os.path.join(priv_dir, 'dropbear_ed25519_host_key')
+        if os.path.isfile(hk_path) and not os.path.islink(hk_path):
+            host_priv = pathlib.Path(hk_path).read_bytes()
+            host_pub = dropbear_pubkey_line(host_priv)
+        else:
+            host_priv, host_pub = make_dropbear_ed25519_host_key()
+            write_private_exclusive(priv_dir, 'dropbear_ed25519_host_key', host_priv)
+        misc_b = build_misc_image('b', unit_misc)
+        misc_rec = misc_b[0x360:0x368].hex()
+        t5conf_path = write_private_exclusive(priv_dir, 'tee2-t5conf.img',
+                                              build_t5conf(wpa_block, pubkey + '\n', host_priv, DEFAULT_HOSTNAME))
+        flash_plan = [('boot_b', a.boot_fit), ('tee2', t5conf_path), ('uboot_b', techo5b)]
+        try:
+            if side.running_slot() != '_a':
+                fail('Fire OS no longer reports slot _a; nothing was written')
+            side.stop_updaters()
+            step('3. writing %s from Fire OS, each read back before the next' % ', '.join(v for v, _ in flash_plan))
+            written_meta = {}
+            for vol, src in flash_plan:
+                written_meta[vol] = side.write_volume(vol, src)
+
+            step('3b. the unit against the backup again, then misc last')
+            if side.running_slot() != '_a':
+                fail('Fire OS no longer reports slot _a; misc was not written, so the Pop still starts slot A')
+            side.stop_updaters()
+            before = dict(written_meta)
+            # The whole of misc as it should be now: the backup with the boot record read at the backup.
+            expected_misc = bytearray(unit_misc)
+            expected_misc[0x360:0x368] = bytes.fromhex(live_misc_rec)
+            before['misc'] = (VOLMAX['misc'], sha(bytes(expected_misc)))
+            verify_written_fireos(side, backup_sums, live_misc_rec, before, what='check before writing misc')
+            written_meta['misc'] = side.write_volume('misc', misc_b)
+
+            step('4. mandatory flash verification against the backup (before the first slot B boot)')
+            verify_written_fireos(side, backup_sums, misc_rec, written_meta)
+        finally:
+            if os.path.exists(t5conf_path):
+                os.remove(t5conf_path)
     finally:
         side.release()
-        if os.path.exists(t5conf_path):
-            os.remove(t5conf_path)
 
     step('5. flash rescue, A/B UBIFS volumes, and dual-slot root filesystem install')
     if interactive():

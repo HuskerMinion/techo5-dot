@@ -1557,6 +1557,8 @@ def refuse_if_fireos_install_left(adb_exe, serial):
              'su): it only reads and reports what the unit shows; %s' % (', '.join(seen), DOCS_HINT))
 
 
+# --check-pop's exit status: a verified state, the default advice, or the Pop could not be read at all.
+CHECK_EXIT_VERIFIED, CHECK_EXIT_DEFAULT, CHECK_EXIT_NOT_READ = 0, 3, 4
 NO_CHECK_ADVICE = ('Leave the Pop powered and do not restart it; ask for help in the TECHO5 issues with this output')
 
 
@@ -2416,14 +2418,17 @@ WRITER_PROOF_SH = r'''
 P="${T5_PROC:-/proc}"
 SYS="${T5_SYS:-/sys}"
 busy=""
+seen=0
 for d in "$P"/[0-9]*; do
 	[ -d "$d" ] || continue
+	seen=$((seen + 1))
 	if n=$(cat "$d/comm" 2>/dev/null); then
 		[ "$n" = ubiupdatevol ] && busy="ubiupdatevol running"
 	elif [ -d "$d" ]; then
 		busy="$busy process scan incomplete (${d##*/})"
 	fi
 done
+[ "$seen" -gt 0 ] || busy="$busy process scan saw no processes"
 for v in "$SYS"/class/ubi/ubi0/ubi0_*; do
 	[ -d "$v" ] || continue
 	m=$(cat "$v/upd_marker") || { echo "unreadable $v/upd_marker"; exit 0; }
@@ -2440,10 +2445,13 @@ if [ -n "$busy" ]; then echo "$busy"; else echo IDLE; fi
 POP_STATE_SH = VOL_FUNCS_SH + r'''
 P="${T5_PROC:-/proc}"
 echo "BOOT $(cat "$P/sys/kernel/random/boot_id")"
+echo "UPTIME $(cut -d' ' -f1 "$P/uptime")"
 ls "$P" >/dev/null && {
 	scan_ok=1
+	seen=0
 	for d in "$P"/[0-9]*; do
 		[ -d "$d" ] || continue
+		seen=$((seen + 1))
 		if n=$(cat "$d/comm" 2>/dev/null); then
 			[ "$n" = ubiupdatevol ] && echo RUNNING
 		elif [ -d "$d" ]; then
@@ -2451,7 +2459,8 @@ ls "$P" >/dev/null && {
 			scan_ok=0
 		fi
 	done
-	[ "$scan_ok" = 1 ] && echo PROCSCAN_OK
+	# A scan that saw no process at all (not even this shell) proves nothing.
+	[ "$scan_ok" = 1 ] && [ "$seen" -gt 0 ] && echo PROCSCAN_OK
 }
 ubi_ok=1
 for v in "$SYS"/class/ubi/ubi0/ubi0_*; do
@@ -2489,7 +2498,7 @@ def other_boot(recorded, current):
 
 def parse_pop_state(text):
     """POP_STATE_SH's answer as facts. A scan that did not report OK leaves its facts None (unknown)."""
-    f = {'boot': None, 'running': None, 'marked': None, 'corrupted': None, 'claim': None,
+    f = {'boot': None, 'uptime': None, 'running': None, 'marked': None, 'corrupted': None, 'claim': None,
          'pending': None, 'misc_sha': None, 'misc_head': None}
     lines = (text or '').splitlines()
     kv = {}
@@ -2498,6 +2507,11 @@ def parse_pop_state(text):
         kv.setdefault(k, []).append(v.strip())
     if kv.get('BOOT') and BOOT_ID_RE.match(kv['BOOT'][0]):
         f['boot'] = kv['BOOT'][0]
+    if kv.get('UPTIME'):
+        try:
+            f['uptime'] = float(kv['UPTIME'][0])
+        except ValueError:
+            pass
     if 'PROCSCAN_OK' in kv:
         f['running'] = 'RUNNING' in kv
     if 'UBISCAN_OK' in kv:
@@ -2524,7 +2538,10 @@ def known_misc_images(bdir):
     unit's backup folder (each checked against the unit when it was pulled): the copy itself, and the
     slot-A and slot-B images build_misc_image makes from it. {'a': set, 'b': set}."""
     known = {'a': set(), 'b': set()}
+    missing = ('no backup found for serial %s under %s, so misc cannot be verified'
+               % (os.path.basename(bdir or '') or '?', os.path.dirname(bdir or '') or '?'))
     if not bdir or not os.path.isdir(bdir):
+        known['missing'] = missing
         return known
     for name in sorted(os.listdir(bdir)):
         if not (name == 'misc.img' or (name.startswith('misc-') and name.endswith('.img'))):
@@ -2544,6 +2561,8 @@ def known_misc_images(bdir):
         if misc_record_selects_a(raw[0x360:0x368].hex()):
             known['a'].add(sha(raw))
         # Slot B is only ever an image build_misc_image makes: a kept copy that already selects B is not.
+    if not known['a'] and not known['b']:
+        known['missing'] = missing
     return known
 
 
@@ -2576,14 +2595,33 @@ def advise(f, known):
                 ok = False
                 found.append('PENDING in %s from this boot (or of unknown boot)' % p[0])
     claim = f.get('claim')
+    stopped_holder = False
     if claim is None:
         ok = False
         found.append('claim not checked')
     else:
         for c in claim:
-            if len(c) < 2 or not other_boot(c[1], f.get('boot')):
+            if len(c) >= 2 and other_boot(c[1], f.get('boot')):
+                continue
+            beat = None
+            if len(c) >= 3:
+                try:
+                    beat = float(c[2])
+                except ValueError:
+                    beat = None
+            up = f.get('uptime')
+            if beat is not None and up is not None and up - beat > STALE_HEARTBEAT_S:
+                # Advice only: the holder has not refreshed it for over 15 minutes of Pop uptime.
+                stopped_holder = True
+                found.append('an install holds the claim, but its heartbeat is %d s old' % int(up - beat))
+            else:
                 ok = False
-                found.append('an install holds the claim on the unit')
+                found.append('an install holds the claim on the unit (%s)'
+                             % ('heartbeat %d s old' % int(up - beat) if beat is not None and up is not None
+                                else 'heartbeat not readable'))
+    if known.get('missing'):
+        ok = False
+        found.append(known['missing'])
     for key, what in (('marked', 'marked mid-update'), ('corrupted', 'marked corrupted')):
         vols = f.get(key)
         if vols is None:
@@ -2607,8 +2645,15 @@ def advise(f, known):
             ok = False
             found.append('misc (record %s) is not an image this installer can account for' % rec)
     if ok and misc_record_selects_a(rec) and msha in known['a']:
+        if stopped_holder:
+            return True, ('An install still holds the claim but has not refreshed it for over %d minutes, nothing is '
+                          'writing, no volume is marked, and misc reads back whole as a known slot-A image (%s). Make '
+                          'sure the installer is not running on any computer (close it). Then power-cycling the Pop '
+                          'is safe: it starts slot A (Fire OS) and clears the claim.' % (STALE_HEARTBEAT_S // 60, rec))
         return True, ('Nothing is writing or holding the unit, no volume is marked, and misc reads back whole as a '
                       'known slot-A image (%s): power-cycling the Pop starts slot A (Fire OS).' % rec)
+    if stopped_holder:
+        ok = False
     if ok and rec == MISC_RECORD_B.hex() and msha in known['b']:
         # misc is checked; what slot B holds is not, so this says where the next start goes, not that it works.
         return True, ('Nothing is writing or holding the unit, no volume is marked, and misc reads back whole as '
@@ -2620,6 +2665,13 @@ def advise(f, known):
     return False, ('Leave the Pop powered and do not restart it. Check it with the same command and --check-pop '
                    '(add --adb-root if root on the Pop comes from su); it only reads. Ask for help in the TECHO5 '
                    'issues with that output. Found: %s.' % ('; '.join(found) or 'nothing unusual'))
+
+
+# A live claim holder refreshes its heartbeat at least this often (seconds of host time).
+HEARTBEAT_S = 30
+# A claim whose heartbeat is older than this (seconds of Pop uptime) counts as its holder having stopped,
+# for the advice only: nothing ever takes, deletes or overrides a claim because of it.
+STALE_HEARTBEAT_S = 900
 
 
 class StillWriting(techo5lib.Fail):
@@ -2647,6 +2699,8 @@ class FireOsSide:
         self.token = secrets.token_hex(8)
         self.claimed = False
         self.claim_tried = False
+        self._last_beat = 0.0
+        self._bid = ''
         # Set only once this run has checked a misc image against the unit; the only image a message names.
         self.misc_source = None
         self.backup_dir = None
@@ -2726,7 +2780,25 @@ class FireOsSide:
                 fail('Fire OS service %s is still %s; nothing more was written' % (name, state))
 
     def run(self, script, what, timeout):
+        if self.claimed and time.monotonic() - self._last_beat >= HEARTBEAT_S:
+            self.beat()
         return self.root.run(script, what, timeout)
+
+    def beat(self):
+        """Refresh the claim's heartbeat (its token, boot ID and the Pop's uptime), only while it is still
+        this run's. Called before any command once HEARTBEAT_S have passed, so a live holder, also one waiting
+        on a writer (polled every few seconds), never goes HEARTBEAT_S without one. The heartbeat is read
+        only by the advice; nothing takes or deletes a claim by it."""
+        self._last_beat = time.monotonic()
+        lock = self.claim_dir
+        try:
+            self.root.run('if [ "$(cut -d" " -f1 %s/owner 2>/dev/null)" = %s ]; then '
+                          'echo "%s %s $(cut -d" " -f1 "${T5_PROC:-/proc}/uptime")" > %s/owner.new && '
+                          'mv %s/owner.new %s/owner; fi'
+                          % (lock, self.token, self.token, self._bid, lock, lock, lock),
+                          'refreshing the claim', 20)
+        except techo5lib.Fail as e:
+            note('warning: the claim heartbeat was not refreshed (%s)' % e)
 
     def precheck(self, what):
         try:
@@ -2818,18 +2890,20 @@ class FireOsSide:
             self.check_claim('claiming the unit')
             return
         lock, bid = self.claim_dir, self.boot_id()
+        self._bid = bid
         mine = '%s %s' % (self.token, bid)
         self.claim_tried = True
         out = self.run(
-            'if mkdir %s 2>/dev/null; then echo %s > %s/owner && echo CLAIMED; '
-            'else echo "HELD $(cat %s/owner 2>/dev/null)"; fi' % (lock, shlex.quote(mine), lock, lock),
+            'if mkdir %s 2>/dev/null; then echo "%s $(cut -d" " -f1 "${T5_PROC:-/proc}/uptime")" > %s/owner '
+            '&& echo CLAIMED; else echo "HELD $(cat %s/owner 2>/dev/null)"; fi' % (lock, mine, lock, lock),
             'claiming the unit', 20).strip().splitlines()[-1:]
         if out != ['CLAIMED']:
             held = out[0].split()[1:] if out else []
-            when = (' (taken before the Pop last restarted)' if len(held) == 2 and other_boot(held[1], bid) else '')
+            when = (' (taken before the Pop last restarted)' if len(held) >= 2 and other_boot(held[1], bid) else '')
             fail('another install holds the claim on this Pop (%s%s); this run wrote nothing. %s'
                  % (lock, when, self._held_hint()))
         self.claimed = True
+        self._last_beat = time.monotonic()
         self.check_claim('claiming the unit')
 
     def check_claim(self, what):
@@ -3512,8 +3586,12 @@ def main(argv=None):
     a.backups = os.path.abspath(a.backups)
     if a.check_pop:
         # Before anything else: no firebreak, no fastboot, no detection that could lead to the USB route.
-        run_check_pop(a)
-        return
+        try:
+            verified = run_check_pop(a)
+        except techo5lib.Fail as e:
+            print('error: %s' % e, file=sys.stderr, flush=True)
+            sys.exit(CHECK_EXIT_NOT_READ)
+        sys.exit(CHECK_EXIT_VERIFIED if verified else CHECK_EXIT_DEFAULT)
     for flag, val in (('--firebreak', a.firebreak), ('--laser-os-builder', a.laser_os_builder),
                       ('--echo64', a.echo64)):
         if not val:

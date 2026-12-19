@@ -825,6 +825,10 @@ class FireOsShellOnFixtures(unittest.TestCase):
         os.makedirs(os.path.join(self.proc, 'sys', 'kernel', 'random'))
         self.boot_id = '11111111-2222-3333-4444-555555555555'
         pathlib.Path(self.proc, 'sys', 'kernel', 'random', 'boot_id').write_text(self.boot_id + '\n')
+        pathlib.Path(self.proc, 'uptime').write_text('2000.00 4000.00\n')
+        # One ordinary process, as the real /proc always has at least the reading shell.
+        os.makedirs(os.path.join(self.proc, '1'))
+        pathlib.Path(self.proc, '1', 'comm').write_text('init\n')
         self.upd_rc = os.path.join(self.d, 'upd_rc')
         pathlib.Path(self.upd_rc).write_text('0')
         upd = os.path.join(self.bin, 'ubiupdatevol')
@@ -2075,6 +2079,80 @@ class RoundEightVerifiedStates(unittest.TestCase):
         ok, _ = ic.advise(f, {'a': set(), 'b': {ic.sha(bytes(b))}})
         self.assertFalse(ok)
 
+    def _claim_with_beat(self, beat):
+        os.makedirs(os.path.join(self.d, 'claim'), exist_ok=True)
+        pathlib.Path(self.d, 'claim', 'owner').write_text('deadbeefdeadbeef %s %s\n' % (self.boot_id, beat))
+
+    def test_heartbeat_stale_claim_gives_slot_a_only_with_closing_the_installer(self):
+        a_img = ic.build_misc_image('a')
+        self.side.release()
+        bdir = tempfile.mkdtemp(dir=self.d)
+        pathlib.Path(bdir, 'misc.img').write_bytes(a_img)
+        pathlib.Path(self.dev, 'ubi0_3').write_bytes(a_img)
+        side = self._side('su', stage='stage-su')
+        side.backup_dir = bdir
+        self._claim_with_beat('100.00')                     # uptime 2000: 1900 s without a heartbeat
+        ok, text = advise_of(side)
+        self.assertTrue(ok, text)
+        self.assertIn('not running on any computer', text)
+        self.assertIn('power-cycling the Pop is safe', text)
+        self.assertTrue(os.path.isdir(os.path.join(self.d, 'claim')))   # advice only: the claim stays
+        for beat in ('1500.00', '', 'garbage'):              # fresh, or not readable: the default
+            self._claim_with_beat(beat)
+            ok, text = advise_of(side)
+            self.assertFalse(ok, beat)
+            self.assertIn(DEFAULT_WORDS, text)
+        # A stale heartbeat never lets slot B be advised.
+        self._claim_with_beat('100.00')
+        pathlib.Path(self.dev, 'ubi0_3').write_bytes(ic.build_misc_image('b', a_img))
+        ok, _ = advise_of(side)
+        self.assertFalse(ok)
+        # A run is still refused by such a claim.
+        with self.assertRaises(techo5lib.Fail):
+            side.claim()
+
+    def test_a_live_holder_refreshes_its_heartbeat(self):
+        owner = pathlib.Path(self.side.claim_dir, 'owner')
+        self.assertEqual(owner.read_text().split()[2], '2000.00')
+        pathlib.Path(self.proc, 'uptime').write_text('2100.00 0\n')
+        self.side.run('true', 'nothing', 10)                 # within HEARTBEAT_S: no refresh yet
+        self.assertEqual(owner.read_text().split()[2], '2000.00')
+        self.side._last_beat -= ic.HEARTBEAT_S
+        self.side.run('true', 'nothing', 10)
+        self.assertEqual(owner.read_text().split(), [self.side.token, self.boot_id, '2100.00'])
+        # While waiting on a slow writer the polls keep it fresh.
+        RoundThreeWrites._slow_writer(self, 1)
+        beats = []
+        orig = self.side.beat
+
+        def counting():
+            beats.append(1)
+            orig()
+        self.side.beat = counting
+        with mock.patch.object(ic, 'HEARTBEAT_S', 0.2), \
+                mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, tee2=self.ebs['tee2'])):
+            self.side.write_volume('tee2', b'T5C')
+        self.assertGreaterEqual(len(beats), 3)
+        # A claim that is no longer this run's is never refreshed.
+        owner.write_text('0123456789abcdef %s 1.00\n' % self.boot_id)
+        orig()
+        self.assertEqual(owner.read_text().split()[0], '0123456789abcdef')
+
+    def test_no_backup_for_the_serial_is_said(self):
+        self.side.release()
+        side = self._side('su', stage='stage-su')
+        side.backup_dir = os.path.join(self.d, 'backups', SERIAL)
+        ok, text = advise_of(side)
+        self.assertFalse(ok)
+        self.assertIn('no backup found for serial %s under %s' % (SERIAL, os.path.join(self.d, 'backups')), text)
+
+    def test_a_process_scan_that_sees_no_process_proves_nothing(self):
+        a_img = ic.build_misc_image('a')
+        shutil.rmtree(os.path.join(self.proc, '1'))
+        ok, text = self._check(a_img, a_img)
+        self.assertFalse(ok)
+        self.assertIn('processes not checked', text)
+
     def test_round9_state_two_does_not_promise_techo5(self):
         a_img = ic.build_misc_image('a')
         ok, text = self._check(ic.build_misc_image('b', a_img), a_img)
@@ -2159,7 +2237,8 @@ class RoundEightAdviseTable(unittest.TestCase):
 
 
 class RoundEightCheckPop(unittest.TestCase):
-    """--check-pop never reaches fastboot, detection or the USB route, whatever adb shows."""
+    """--check-pop never reaches fastboot, detection or the USB route, whatever adb shows, and its exit
+    status says which of the three outcomes it is: 0 verified, 3 the default, 4 nothing could be read."""
 
     def _run(self, replies, extra=()):
         calls = []
@@ -2170,19 +2249,24 @@ class RoundEightCheckPop(unittest.TestCase):
 
         def boom(*a, **k):
             raise AssertionError('the USB route or fastboot was reached')
+        err = io.StringIO()
+        out = io.StringIO()
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(ic, '_adb_out', side_effect=fake), \
                 mock.patch.object(ic, 'RamLoader', side_effect=boom), \
                 mock.patch.object(ic, 'UnitFastboot', side_effect=boom), \
                 mock.patch.object(ic, 'probe_unit', side_effect=boom), \
-                mock.patch.object(ic, 'load_os_builder', side_effect=boom):
-            try:
+                mock.patch.object(ic, 'load_os_builder', side_effect=boom), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as ctx:
                 ic.main(['--check-pop', '--backups', d, '--work', os.path.join(d, 'w')] + list(extra))
-                return None, calls
-            except techo5lib.Fail as e:
-                return str(e), calls
+        return ctx.exception.code, err.getvalue() + out.getvalue(), calls
 
-    def test_no_pop_to_read_stops_with_the_default(self):
+    READY = {('devices',): 'List of devices attached\n%s\tdevice' % SERIAL,
+             ('-s', SERIAL, 'shell', 'getprop ro.product.device'): 'churro',
+             ('-s', SERIAL, 'shell', 'id -u'): '0'}
+
+    def test_no_pop_to_read_exits_4_with_the_default(self):
         dev = ('-s', SERIAL, 'shell', 'getprop ro.product.device')
         for label, replies, extra in (
             ('adb silent', {}, ()),
@@ -2193,26 +2277,28 @@ class RoundEightCheckPop(unittest.TestCase):
             ('no root', {('devices',): 'List of devices attached\n%s\tdevice' % SERIAL, dev: 'churro',
                          ('-s', SERIAL, 'shell', 'id -u'): '2000'}, ('--adb-root',)),
         ):
-            err, calls = self._run(replies, extra)
-            self.assertIsNotNone(err, label)
-            self.assertIn('Leave the Pop powered', err, label)
+            code, text, calls = self._run(replies, extra)
+            self.assertEqual(code, ic.CHECK_EXIT_NOT_READ, label)
+            self.assertIn('Leave the Pop powered', text, label)
             for c in calls:
                 self.assertNotIn('root', c[-1:], label)
                 self.assertNotIn('push', c, label)
 
-    def test_a_rooted_pop_is_read_and_advised(self):
-        replies = {('devices',): 'List of devices attached\n%s\tdevice' % SERIAL,
-                   ('-s', SERIAL, 'shell', 'getprop ro.product.device'): 'churro',
-                   ('-s', SERIAL, 'shell', 'id -u'): '0'}
-        with mock.patch.object(ic.FireOsSide, 'pop_state', return_value={
-                'boot': None, 'running': None, 'marked': None, 'corrupted': None, 'claim': None,
-                'pending': None, 'misc_sha': None, 'misc_head': None}):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                err, _ = self._run(replies)
-        self.assertIsNone(err)
-        self.assertIn(DEFAULT_WORDS, out.getvalue())
-
+    def test_exit_status_3_for_the_default_and_0_for_a_verified_state(self):
+        unknown = {'boot': None, 'uptime': None, 'running': None, 'marked': None, 'corrupted': None,
+                   'claim': None, 'pending': None, 'misc_sha': None, 'misc_head': None}
+        with mock.patch.object(ic.FireOsSide, 'pop_state', return_value=unknown):
+            code, text, _ = self._run(self.READY)
+        self.assertEqual(code, ic.CHECK_EXIT_DEFAULT)
+        self.assertIn(DEFAULT_WORDS, text)
+        a_img = ic.build_misc_image('a')
+        clean = dict(unknown, boot='11111111-2222-3333-4444-555555555555', uptime=10.0, running=False, marked=[],
+                     corrupted=[], claim=[], pending=[], misc_sha=ic.sha(a_img), misc_head=a_img[:1024])
+        with mock.patch.object(ic.FireOsSide, 'pop_state', return_value=clean), \
+                mock.patch.object(ic, 'known_misc_images', return_value={'a': {ic.sha(a_img)}, 'b': set()}):
+            code, text, _ = self._run(self.READY)
+        self.assertEqual(code, ic.CHECK_EXIT_VERIFIED)
+        self.assertIn('power-cycling the Pop starts slot A', text)
 
 
 class RoundSevenLostRoot(unittest.TestCase):

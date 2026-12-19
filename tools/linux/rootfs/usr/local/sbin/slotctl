@@ -138,6 +138,9 @@ cmd_install() {
 	a=$(active)
 	if [ -z "$a" ]; then t=a; else t=$(other $a); fi
 	[ "$t" != "$(booted)" ] || die "slot $t is the running root; refusing to overwrite it"
+	# The daemon's record of what the old tree took on the store (TECHO5 echod, delta updates) no longer
+	# applies once the tree is replaced.
+	rm -f "$STORE/slots/$t.flash"
 	empty_slot "$STORE/slots/$t"
 	rm -f "$STORE/slots/$t.state"
 	mkdir -p "$STORE/slots/$t"
@@ -433,6 +436,7 @@ cmd_inplace_apply() {
 	# The attempt is counted before the unpack, so a power cut during it uses one of the INPLACE_MAX too.
 	put "$INPLACE_TRIES" $((n + 1))
 	set_state $t installing
+	rm -f "$STORE/slots/$t.flash"
 	sync
 	echo "slotctl: replacing slot $t in place (try $((n + 1)) of $INPLACE_MAX)"
 	empty_slot "$STORE/slots/$t"

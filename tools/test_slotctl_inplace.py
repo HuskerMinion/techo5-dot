@@ -218,6 +218,21 @@ class InPlace(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('could not tell', r.stderr)
 
+    def test_a_replaced_tree_loses_its_record(self):
+        # The daemon's record of what a slot's tree took on the store goes with the tree, both when
+        # slotctl install fills the other slot and when the ramdisk replaces the slot in place.
+        self.put('slots/b.flash', '294912 655360 abc')
+        r = self.run_ctl('install', self.tar)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(self.get('slots/b.flash'))
+        self.put('active', 'a')
+        self.put('slots/a.flash', '294912 655360 abc')
+        rootfs(self.tar, 'new')
+        self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)
+        r = self.run_ctl('inplace-apply')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(self.get('slots/a.flash'))
+
     def test_staging_is_a_rename(self):
         before = os.stat(self.tar).st_ino
         self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)

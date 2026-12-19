@@ -36,8 +36,16 @@ there.
   `current-slot` follows `misc`, so it is not separate proof of what booted; what keeps slot A bootable is
   the stock factory `uboot_a`. A U-Boot that does not report `current-slot` stops path (a) after the
   backup. Otherwise they stop after the backup with nothing written.
-- **The newer boot chain is not written to.** On the newer boot chain that
-  [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141) met (U-Boot `2019.04-g0a0a16d`),
+- **Updated units (newer boot chain, U-Boot `2019.04-g0a0a16d`) use `--flash-boot`.** On the newer
+  boot chain that [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141) met,
+  `fastboot boot` of an unsigned FIT resets the SoC after 5.0 s, so `--flash-boot` stages the read-only
+  kernel in slot B (`boot_b`, no-fallback `uboot_b`, slot-B `misc`) and boots it from flash instead:
+  - **Trade-off:** the pre-write backup's `boot_b.img`, `uboot_b.img`, and `misc.img` hold those staged
+    bootstrap images rather than stock Fire OS slot B. Slot A Fire OS (`mtd0..mtd6`, `uboot_a`, `tee1`,
+    `boot_a`, `system_a`) is untouched, so `--select-a` still returns the unit to Fire OS.
+  - `--flash-boot` is valid with a full install and `--backup-only`; `--restore`, `--update-kernel`,
+    and `--select-a` keep the RAM-boot path.
+- Without `--flash-boot`, the newer boot chain is not written to: on
   BL2 does run TECHO5's RAM access loader (shown there by changing the loader's version string), but the
   loader's boot settings do not take, and starting a kernel from it resets the Pop inside U-Boot. The
   installer now builds that loader with its own version marker of the same length (`U-Boot 2019.04-t...`), so

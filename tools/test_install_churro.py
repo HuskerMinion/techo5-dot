@@ -1353,6 +1353,9 @@ class EndToEndMockedFlows(unittest.TestCase):
         verified_calls = []
         push_calls = []
         wiped_calls = []
+        reboot_log = []
+        self.rebooted = reboot_log
+        self.verified_flash = []
 
         class StandInLoader:
             def __init__(self, exe='fastboot', expected_serial=None):
@@ -1365,6 +1368,9 @@ class EndToEndMockedFlows(unittest.TestCase):
             def boot_ram_fit(self, fit_path):
                 pass
 
+            def reboot(self):
+                reboot_log.append('reboot')
+
             def flash(self, vol, src):
                 ic.check_flash_volume(vol, 4096)
                 raw = pathlib.Path(src).read_bytes() if isinstance(src, str) else bytes(src)
@@ -1373,6 +1379,9 @@ class EndToEndMockedFlows(unittest.TestCase):
 
         def fake_verify(host, identity, known_hosts, serial, backup_sums, misc_record_hex, expected_volumes):
             verified_calls.append((host, serial, misc_record_hex, dict(expected_volumes)))
+
+        def fake_verify_flash(host, identity, known_hosts, serial, backup_sums, misc_record_hex, expected_volumes):
+            self.verified_flash.append((host, serial, misc_record_hex, dict(expected_volumes)))
 
         def fake_provision(a, serial, priv_dir, host, known, ubiwipe_bin, wpa_block, pubkey, host_priv, name):
             push_calls.append(('slot_a_and_b', host, name))
@@ -1401,6 +1410,7 @@ class EndToEndMockedFlows(unittest.TestCase):
                     mock.patch.object(ic, 'start_ro_bench_ssh', return_value=(TEST_IP, os.path.join(self.d, 'kh'))), \
                     mock.patch.object(ic, 'back_up_unit_ro', return_value=(bdir, sums, rec_hex)), \
                     mock.patch.object(ic, 'verify_written_ro', side_effect=fake_verify), \
+                    mock.patch.object(ic, 'verify_written_flash', side_effect=fake_verify_flash), \
                     mock.patch.object(ic, 'wait_flash_rescue_ssh', return_value=(TEST_IP, os.path.join(self.d, 'kh2'))), \
                     mock.patch.object(ic, 'provision_rescue_and_slots', side_effect=fake_provision), \
                     mock.patch.object(ic, 'wipe_userdata_and_system_b_over_ssh', side_effect=fake_wipe), \
@@ -1508,6 +1518,50 @@ class EndToEndMockedFlows(unittest.TestCase):
             ])
         self.assertEqual(wiped_r2, [(TEST_IP, SERIAL)])
         self.assertEqual([v for v, _, _ in flashed_r2], ['misc', 'tee2', 'boot_b', 'uboot_b'])
+
+
+    def test_flash_boot_stages_slot_b_then_verifies_from_the_flash_rescue(self):
+        with self._patched_env() as (flashed, verified, pushed, _):
+            ic.main(self._base_args() + [
+                '--ro-fit', self.ro_fit, '--boot-fit', self.boot_fit, '--rootfs', self.rootfs,
+                '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+                '--ssh-key', self.ssh_pub, '--name', 'Office Pop', '--force', '--flash-boot',
+            ])
+        ro_bytes = pathlib.Path(self.ro_fit).read_bytes()
+        boot_bytes = pathlib.Path(self.boot_fit).read_bytes()
+        self.assertEqual([v for v, _, _ in flashed],
+                         ['boot_b', 'uboot_b', 'misc', 'boot_b', 'tee2', 'uboot_b', 'misc'])
+        self.assertEqual(flashed[0][2], ic.sha(ro_bytes))
+        self.assertEqual(flashed[3][2], ic.sha(boot_bytes))
+        self.assertEqual(verified, [])
+        self.assertEqual(len(self.verified_flash), 1)
+        self.assertEqual(self.verified_flash[0][0], TEST_IP)
+        self.assertEqual(self.verified_flash[0][2], ic.MISC_RECORD_B.hex())
+        self.assertEqual(sorted(self.verified_flash[0][3]), ['boot_b', 'misc', 'tee2', 'uboot_b'])
+        self.assertEqual(self.rebooted, ['reboot', 'reboot'])
+        self.assertEqual(pushed, [('slot_a_and_b', TEST_IP, 'Office Pop')])
+
+    def test_flash_boot_is_limited_to_install_and_backup_only(self):
+        for flag in ('--update-kernel', '--select-a', '--restore'):
+            with self._patched_env(live_misc_rec=ic.MISC_RECORD_B):
+                with self.assertRaises(techo5lib.Fail):
+                    ic.main(self._base_args() + [
+                        '--ro-fit', self.ro_fit, '--wifi', 'TestNet',
+                        '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
+                        flag, '--flash-boot', '--force',
+                    ])
+
+    def test_flash_precheck_and_persist_sizes(self):
+        self.assertNotIn('ro_mode', ic.FLASH_VERIFY_SH)
+        self.assertNotIn('refusing non-RO kernel', ic.FLASH_VERIFY_SH)
+        self.assertIn('vol_check', ic.FLASH_VERIFY_SH)
+        self.assertIn('ecc_failures', ic.FLASH_VERIFY_SH)
+        self.assertIn('error -(30|16)', ic.FLASH_VERIFY_SH)
+        self.assertIn('no usable config', ic.RO_STOP_T5FLASH_SH)
+        self.assertEqual(ic.VOL_ALLOWED_SIZES['persist'], (1032192, 5160960))
+        for name, script in (('RO_VERIFY_SH', ic.RO_VERIFY_SH), ('FLASH_VERIFY_SH', ic.FLASH_VERIFY_SH)):
+            r = subprocess.run(['sh', '-n'], input=script, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, '%s is not valid sh: %s' % (name, r.stderr))
 
 
 if __name__ == '__main__':

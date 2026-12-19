@@ -1472,13 +1472,45 @@ def detection(state, serial=None, facts=None, root=None, props=None):
             'root': root, 'props': dict(props or {})}
 
 
+# What the unit-state block may show (it is meant to be posted): only these getvars and properties, each
+# only when its value has the expected form, never a serial, address, name or anything else per unit.
+DISPLAY_FACTS = {
+    'product': r'[a-z0-9_-]{1,32}',
+    'version-bootloader': r'U-Boot 2019\.04-[gt][0-9a-f]{4,16}',
+    'secure': r'yes|no',
+    'unlock_status': r'true|false|yes|no|0|1',
+    'unlocked': r'true|false|yes|no|0|1',
+    'fastboot_locked': r'true|false|yes|no|0|1',
+    'bootimage_size': r'(0x)?[0-9a-fA-F]{1,10}',
+    'current-slot': r'_?[ab]',
+}
+DISPLAY_PROPS = {
+    'ro.product.device': r'[a-z0-9_-]{1,32}',
+    'ro.build.version.number': r'[0-9]{1,24}',
+    'ro.boot.slot_suffix': r'_[ab]',
+}
+
+
+def shown_value(value, pattern):
+    if value is None or value == '':
+        return 'not reported'
+    return value if re.fullmatch(pattern, value) else 'answered (not shown)'
+
+
 def show_detection(det):
+    """The unit-state block, meant to be posted: an allowlist of getvars and properties only, so the serial
+    (kept internally for the identity checks) and other per-unit values never appear."""
     step('unit state: %s' % STATE_TEXT[det['state']])
     for k in FACT_VARS:
-        if k in det['facts']:
-            note('getvar %-18s %s' % (k, det['facts'][k] if det['facts'][k] is not None else 'not reported'))
+        if k not in det['facts']:
+            continue
+        if k in DISPLAY_FACTS:
+            note('getvar %-18s %s' % (k, shown_value(det['facts'][k], DISPLAY_FACTS[k])))
+        else:
+            note('getvar %-18s %s' % (k, 'not reported' if det['facts'][k] is None else 'answered (not shown)'))
     for k in sorted(det['props']):
-        note('%-28s %s' % (k, det['props'][k] or 'not set'))
+        if k in DISPLAY_PROPS:
+            note('%-28s %s' % (k, shown_value(det['props'][k], DISPLAY_PROPS[k])))
     if det['root']:
         note('root on adb: %s' % ('adbd runs as root' if det['root'] == 'adbd' else 'su'))
     note('chosen: ' + PATH_TEXT[det['path']])

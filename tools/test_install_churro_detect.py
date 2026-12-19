@@ -2785,9 +2785,19 @@ class ShareableResultLine(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def _shared(self, text):
-        return [l for l in text.splitlines()
-                if l.startswith('== unit state') or l.lstrip().startswith('chosen:') or l.startswith('result:')
-                or (l.startswith('   getvar ') and True)]
+        """Every line a person is asked to post: each whole '== unit state' block through its 'chosen:'
+        line, and the 'result:' line."""
+        out, inside = [], False
+        for l in text.splitlines():
+            if l.startswith('== unit state'):
+                inside = True
+            if inside:
+                out.append(l)
+                if l.lstrip().startswith('chosen:'):
+                    inside = False
+            elif l.startswith('result:'):
+                out.append(l)
+        return out
 
     def _assert_clean(self, text):
         shared = self._shared(text)
@@ -2855,6 +2865,30 @@ class ShareableResultLine(unittest.TestCase):
             code, out, err = self._run_main(h._base_args() + ['--dry-run'])
         self.assertEqual(code, 0)
         self.assertEqual(self._assert_clean(out + err), 'result: ' + ic.RESULTS['dry-run-c'])
+
+    def test_the_unit_state_block_never_shows_a_serial(self):
+        mac = '00:11:22:33:44:55'
+        for det in (
+            ic.detection('rooted', serial=SERIAL, root='adbd',
+                         props={'ro.serialno': SERIAL, 'ro.product.device': 'churro',
+                                'ro.build.version.number': '0000000000', 'ro.boot.slot_suffix': '_a'}),
+            ic.detection('fireos', serial=SERIAL, props={'ro.serialno': SERIAL, 'ro.product.device': 'churro'}),
+            ic.detection('techo5-uboot', serial=SERIAL, facts=dict(facts_of('techo5-uboot'), t5='2cnf (%s)' % SERIAL,
+                                                                    product='churro %s' % mac)),
+            ic.detection('locked', serial=SERIAL, facts=facts_of('issue141-locked')),
+        ):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                ic.show_detection(det)
+            block = self._shared(out.getvalue())
+            self.assertTrue(block and block[-1].lstrip().startswith('chosen:'), block)
+            for line in block:
+                self.assertNotIn(SERIAL, line, det['state'])
+                self.assertNotIn(mac, line, det['state'])
+                self.assertNotIn('ro.serialno', line, det['state'])
+        # The internal identity check still has the serial.
+        det = ic.detection('rooted', serial=SERIAL, root='adbd', props={'ro.serialno': SERIAL})
+        self.assertEqual(det['props']['ro.serialno'], SERIAL)
 
     def test_every_result_line_is_fixed_text(self):
         for key, text in ic.RESULTS.items():

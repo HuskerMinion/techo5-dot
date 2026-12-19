@@ -145,6 +145,24 @@ class InPlace(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.store, 'inplace.tar.gz')))
         self.assertIsNone(self.get('inplace.pending'))
 
+    def test_an_other_slot_sharing_files_is_refused(self):
+        # A slot built by a delta update shares its unchanged files' inodes with the running one; the
+        # ramdisk would count them as freed. Staging is refused until the other slot is emptied.
+        b = os.path.join(self.store, 'slots', 'b', 'sbin')
+        os.makedirs(b)
+        os.link(os.path.join(self.store, 'slots', 'a', 'sbin', 'init'), os.path.join(b, 'init'))
+        r = self.run_ctl('inplace', self.tar)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('shares 1 files with the running slot a', r.stderr)
+        self.assertIsNone(self.get('inplace.pending'))
+        self.assertTrue(os.path.exists(self.tar))
+        # A spare slot with files of its own only is no reason to refuse.
+        os.remove(os.path.join(b, 'init'))
+        open(os.path.join(b, 'init'), 'w').write('x')
+        r = self.run_ctl('inplace', self.tar)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNotNone(self.get('inplace.pending'))
+
     def test_staging_is_a_rename(self):
         before = os.stat(self.tar).st_ino
         self.assertEqual(self.run_ctl('inplace', self.tar).returncode, 0)

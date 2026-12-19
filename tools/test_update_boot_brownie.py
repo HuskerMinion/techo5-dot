@@ -142,6 +142,7 @@ class FakeUnit:
         self.active_rootfs_slot = None
         self.running_bytes = 87 << 20
         self.spare_bytes = 0
+        self.shared_files = 0
         self.spare_state = 'none'
         self.spare_free_kb = None
         self.dropped_slots = []
@@ -214,6 +215,7 @@ class FakeUnit:
                 'prev_bytes=%d' % len(self.files.get(ubb.PREV, b'')),
                 'running_bytes=%d' % self.running_bytes,
                 'spare_bytes=%d' % self.spare_bytes,
+                'shared_files=%d' % self.shared_files,
             ])
         if 'echo "dropped $t"' in cmd:
             tm = re.search(r'; t=([ab]);', cmd)
@@ -243,6 +245,7 @@ class FakeUnit:
             freed_kb = self.spare_bytes // 1024 if self.spare_free_kb is None else self.spare_free_kb
             self.dropped_slots.append(target)
             self.store_kb += freed_kb
+            self.shared_files = 0
             self.spare_bytes = 0
             self.spare_state = 'none'
             return 0, 'dropped ' + target

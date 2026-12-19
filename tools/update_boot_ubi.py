@@ -69,11 +69,18 @@ STAGE_PROBE = (
     'echo free_kb=$(df -Pk $S | tail -n 1 | awk \'{print $4}\'); '
     'echo prev_bytes=$(stat -c %%s %(prev)s 2>/dev/null || echo 0); '
     'if [ -n "$b" ] && [ -d "$S/slots/$b" ]; then '
-    'echo running_bytes=$(find $S/slots/$b -xdev -type f -exec stat -c %%s {} + 2>/dev/null | '
-    'awk \'{s+=$1} END {printf "%%.0f\\n", s}\'); else echo running_bytes=0; fi; '
+    'echo running_bytes=$(find $S/slots/$b -xdev -type f -exec stat -c \'%%i %%s\' {} + 2>/dev/null | '
+    'awk \'!seen[$1]++ {s+=$2} END {printf "%%.0f\\n", s}\'); else echo running_bytes=0; fi; '
     'if [ -n "$t" ] && [ -d "$S/slots/$t" ]; then '
     'echo spare_bytes=$(find $S/slots/$t -xdev -type f -exec stat -c %%s {} + 2>/dev/null | '
-    'awk \'{s+=$1} END {printf "%%.0f\\n", s}\'); else echo spare_bytes=0; fi'
+    'awk \'{s+=$1} END {printf "%%.0f\\n", s}\'); else echo spare_bytes=0; fi; '
+    # Files the spare slot shares with the running one by inode (a slot built by a delta update): emptying
+    # the running slot frees none of them, so an in-place update needs the spare slot empty.
+    'if [ -n "$b" ] && [ -n "$t" ] && [ -d "$S/slots/$b" ] && [ -d "$S/slots/$t" ]; then '
+    'echo shared_files=$({ find $S/slots/$b -xdev -type f -exec stat -c \'r %%i\' {} +; '
+    'find $S/slots/$t -xdev -type f -exec stat -c \'s %%i\' {} +; } 2>/dev/null | '
+    'awk \'$1 == "r" { r[$2] = 1; next } ($2 in r) && !s[$2]++ { n++ } END { printf "%%d\\n", n + 0 }\'); '
+    'else echo shared_files=0; fi'
 ) % {'store': STORE, 'mark': INPLACE_MARK, 'prev': PREV}
 
 VOLUMES = ('for d in /sys/class/ubi/ubi0_*; do [ -e $d/name ] && '
@@ -666,7 +673,11 @@ def _probe_stage_unit(remote, tail='nothing was written'):
         spare = 'b' if booted == 'a' else 'a'
     spare_state = info.get('spare_state', '')
     spare_bytes = int(info['spare_bytes']) if info.get('spare_bytes', '').isdigit() else 0
+    shared_s = info.get('shared_files', '')
+    if not shared_s.isdigit():
+        fail('could not tell whether the spare slot shares files with the running one (%s); %s' % (out, tail))
     return {
+        'shared': int(shared_s),
         'booted': booted,
         'active': active,
         'spare': spare,
@@ -799,9 +810,25 @@ def check_stage_unit(remote, tar_info, reserve_prev=0, drop_spare_slot=False, dr
         eff_free = probe['free'] - extra_prev
         return extra_prev, eff_free, in_place_room(eff_free, probe['running'], tar_info['size'], tar_info['unpacked'])
 
-    extra_prev, eff_free, err = room_err(u)
     dropped_spare = None
-    if err:
+    if u['shared'] > 0:
+        # A spare slot built by a delta update shares inodes with the running slot: the room check below
+        # and the ramdisk would both count them as freed when the running slot is emptied, and they are
+        # not. slotctl inplace refuses it too. So it goes first, or nothing is staged.
+        spare = u['spare']
+        if not (u['active'] == u['booted'] and spare in ('a', 'b') and spare != u['booted']):
+            fail('spare slot %s shares %d files with the running slot (it was built by a delta update), and '
+                 'active slot is %r while booted is %r, so it cannot be dropped; nothing was written'
+                 % (spare, u['shared'], u['active'], u['booted']))
+        if not drop_spare_slot:
+            fail('spare slot %s shares %d files with the running slot %s (it was built by a delta update), so '
+                 'an in-place update needs it empty: re-run with --drop-spare-slot to remove only slot %s; '
+                 'nothing was written' % (spare, u['shared'], u['booted'], spare))
+        remove_spare_slot(remote, spare)
+        dropped_spare = spare
+        u = _probe_stage_unit(remote, tail='spare slot %s was removed; nothing else was written' % spare)
+    extra_prev, eff_free, err = room_err(u)
+    if err and dropped_spare is None:
         spare = u['spare']
         spare_droppable = (u['active'] == u['booted'] and spare in ('a', 'b')
                            and spare != u['booted'] and spare != u['active'] and u['spare_bytes'] > 0)
@@ -819,7 +846,7 @@ def check_stage_unit(remote, tar_info, reserve_prev=0, drop_spare_slot=False, dr
             fail('%s; slot %s holds %d bytes, but active slot is %r while booted is %r, so slot %s '
                  'cannot be dropped; nothing was written'
                  % (err, spare, u['spare_bytes'], u['active'], u['booted'], spare))
-    elif drop_spare_slot:
+    elif drop_spare_slot and dropped_spare is None:
         note('store already has room; spare slot was kept')
 
     if err:

@@ -104,6 +104,7 @@ class FakeUnit:
         self.active_rootfs_slot = None
         self.running_bytes = 87 << 20
         self.spare_bytes = 0
+        self.shared_files = 0
         self.spare_state = 'none'
         self.spare_free_kb = None
         self.dropped_slots = []
@@ -166,6 +167,7 @@ class FakeUnit:
                 'prev_bytes=%d' % len(self.files.get(ubc.PREV, b'')),
                 'running_bytes=%d' % self.running_bytes,
                 'spare_bytes=%d' % self.spare_bytes,
+                'shared_files=%d' % self.shared_files,
             ])
         if 'echo "dropped $t"' in cmd:
             tm = re.search(r'; t=([ab]);', cmd)
@@ -195,6 +197,7 @@ class FakeUnit:
             freed_kb = self.spare_bytes // 1024 if self.spare_free_kb is None else self.spare_free_kb
             self.dropped_slots.append(target)
             self.store_kb += freed_kb
+            self.shared_files = 0
             self.spare_bytes = 0
             self.spare_state = 'none'
             return 0, 'dropped ' + target
@@ -1364,6 +1367,51 @@ class Update(unittest.TestCase):
         self.assertIn('spare slot was kept', out)
         self.assertEqual(self.unit.dropped_slots, [])
         self.assertIn(ubc.INPLACE_MARK, self.unit.files)
+
+    def test_stage_refuses_a_spare_slot_sharing_files_even_with_room(self):
+        # A spare slot built by a delta update shares inodes with the running one: neither this check nor
+        # the ramdisk can count what emptying the running slot frees, so it must go first.
+        self.args.stage = self._stage_tar()
+        self.unit.booted_rootfs_slot = 'b'
+        self.unit.active_rootfs_slot = 'b'
+        self.unit.spare_bytes = 107 << 20
+        self.unit.spare_state = 'good'
+        self.unit.shared_files = 1043
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        msg = str(e.exception)
+        self.assertIn('spare slot a shares 1043 files with the running slot b', msg)
+        self.assertIn('--drop-spare-slot', msg)
+        self.assertIn('nothing was written', msg)
+        self.assertEqual(self.unit.dropped_slots, [])
+        self.assertEqual(self.unit.writes, [])
+        self.assertNotIn(ubc.INPLACE_MARK, self.unit.files)
+
+    def test_stage_drops_a_spare_slot_sharing_files_when_asked(self):
+        self.args.stage = self._stage_tar()
+        self.args.drop_spare_slot = True
+        self.unit.booted_rootfs_slot = 'b'
+        self.unit.active_rootfs_slot = 'b'
+        self.unit.spare_bytes = 107 << 20
+        self.unit.spare_state = 'bad'
+        self.unit.shared_files = 1043
+        out = self.go_stage()
+        self.assertEqual(self.unit.dropped_slots, ['a'])
+        self.assertNotIn('spare slot was kept', out)
+        self.assertIn(ubc.INPLACE_MARK, self.unit.files)
+
+    def test_stage_never_drops_a_sharing_spare_slot_that_is_active(self):
+        self.args.stage = self._stage_tar()
+        self.args.drop_spare_slot = True
+        self.unit.booted_rootfs_slot = 'b'
+        self.unit.active_rootfs_slot = 'a'
+        self.unit.spare_bytes = 107 << 20
+        self.unit.shared_files = 3
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.go_stage()
+        self.assertIn('cannot be dropped', str(e.exception))
+        self.assertEqual(self.unit.dropped_slots, [])
+        self.assertEqual(self.unit.writes, [])
 
     def test_stage_drop_spare_slot_refused_with_dry_run(self):
         self.args.stage = self._stage_tar()

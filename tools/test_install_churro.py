@@ -624,7 +624,8 @@ class VolumeAndFastbootGuards(unittest.TestCase):
 class LoaderSynthesisAndToolchain(unittest.TestCase):
     def test_synthetic_2023_and_8349_loader_synthesis_and_anti_rollback(self):
         stub = b'\x1f\x20\x03\xd5' * 64 + bytes.fromhex('e0039fd6')
-        for build_id, want_ver in (('2023', 'U-Boot 2019.04-g566fab8'), ('8349', 'U-Boot 2019.04-g71f44a240c')):
+        # The 8349 RAM loader answers TECHO5's same-length version marker (see install-churro.py).
+        for build_id, want_ver in (('2023', 'U-Boot 2019.04-g566fab8'), ('8349', 'U-Boot 2019.04-tffffffffff')):
             bl2, stock_ub, pay_bytes = make_test_bl2_and_uboot(build_id)
             patched_table = dict(ic.UBOOT_BUILDS[build_id],
                                  payload_sha256=ic.sha(pay_bytes),

@@ -645,8 +645,45 @@ def _replace_unique_nul_framed(buf, old_entry, new_entry, label):
     buf[off:off + len(old_entry)] = padded
 
 
+# The RAM access loader for these builds answers version-bootloader with a TECHO5 marker of the same
+# length as its stock version (U-Boot 2019.04-g<hex> becomes U-Boot 2019.04-t<f...>), so the installer
+# knows when it is the one running: the stock 8349 U-Boot answers the same version as an unmarked copy.
+MARKED_BUILDS = frozenset({'8349'})
+
+
+def loader_marker(version):
+    m = re.fullmatch(r'U-Boot 2019\.04-g([0-9a-f]+)', version)
+    if not m:
+        fail('unexpected U-Boot version string %r to mark' % (version,))
+    return 'U-Boot 2019.04-t' + 'f' * len(m.group(1))
+
+
+def mark_loader_version(acc, build_id):
+    """Replace every copy of the loader's version string with its same-length marker, in place, and check
+    that no other byte changed."""
+    before = bytes(acc)
+    version = loader_version_of(before)
+    old, new = version.encode('ascii'), loader_marker(version).encode('ascii')
+    if len(old) != len(new):
+        fail('U-Boot %s version marker length mismatch' % build_id)
+    spans = []
+    pos = before.find(old)
+    while pos >= 0:
+        spans.append((pos, pos + len(old)))
+        acc[pos:pos + len(old)] = new
+        pos = before.find(old, pos + len(old))
+    if not spans:
+        fail('U-Boot %s version string not found to mark' % build_id)
+    after = bytes(acc)
+    if len(after) != len(before) or any(
+            before[i] != after[i] and not any(a <= i < b for a, b in spans) for i in range(len(before))):
+        fail('U-Boot %s version marker changed bytes outside the version string' % build_id)
+    if loader_version_of(after) != new.decode('ascii'):
+        fail('U-Boot %s marked loader does not report its marker' % build_id)
+
+
 def loader_version_of(payload):
-    matches = re.findall(rb'\x00(U-Boot 2019\.04-g[0-9a-f]+)\x00', bytes(payload))
+    matches = re.findall(rb'\x00(U-Boot 2019\.04-[gt][0-9a-f]+)\x00', bytes(payload))
     uniq = sorted(set(m.decode('ascii') for m in matches))
     if len(uniq) != 1:
         fail('could not identify unique U-Boot version string in loader payload (found %r)' % (uniq,))
@@ -734,6 +771,8 @@ def build_loaders_from_bytes(fit_mod, img_mod, sig_mod, uboot_raw, bl2_raw, el3_
     acc[EL3_OFF:EL3_OFF + 4] = _b_insn(EL3_OFF, cave_off + FDT_STUB_OFF)
     _replace_unique_nul_framed(acc, ENV_MTK_BOOT_OLD, ENV_RAM_BOOT, 'access mtk_boot')
     _replace_unique_nul_framed(acc, ENV_REC_RD_OLD, ENV_RAM_S1, 'access recovery_rd_img')
+    if build_id in MARKED_BUILDS:
+        mark_loader_version(acc, build_id)
     access_img = seal(acc, 'access', spec['access_sha256'])
 
     # 2. techo5b (flash uboot_b 2c-nofallback: P1 unlock + boot boot_b or stop in fastboot; NO EL3 stub).
@@ -1192,14 +1231,14 @@ class RamLoader:
         self.window(access_bytes)
         if detect and not self._looks_like_access_loader():
             state = classify_fastboot(self.peek())
-            if state == 'unlocked' and self.last_facts.get('version-bootloader') == expected_version:
-                # TECHO5's own RAM loader carries the unlock patch and this very version: with no
-                # bootimage_size it is ours with its environment not run, not the Pop's own fastboot.
-                fail("the fastboot that answered after the upload reports unlocked on the same U-Boot version "
-                     "as TECHO5's RAM loader (%s) without its marker, so it cannot be told apart from that "
-                     "loader with its environment not run. Nothing was written. Power-cycle and try again; if "
-                     "this Pop's own fastboot is unlocked, bring it into that fastboot yourself and run the "
-                     "installer then; %s" % (expected_version, DOCS_HINT))
+            if self.last_facts.get('version-bootloader') == expected_version:
+                # TECHO5's own RAM loader is running (it answers with its marker), but its environment s1 did
+                # not set the boot variables: the newer boot chain. fastboot boot is never tried there.
+                fail("TECHO5's RAM loader is running on this Pop's U-Boot (it answers %s), but its boot settings "
+                     "did not take, as on the newer boot chain. Booting TECHO5 from it is not supported yet: on "
+                     "this U-Boot, starting a kernel from the loader resets the Pop inside U-Boot, so the "
+                     "installer stops before trying. Nothing was written and nothing was booted; after a power "
+                     "cycle the Pop starts Fire OS; %s" % (expected_version, DOCS_HINT))
             if state != 'access-loader':
                 return state
         self.verify_session(expected_version)
@@ -1307,6 +1346,15 @@ STATE_TEXT = {
     'ambiguous': 'a fastboot whose lock answers disagree with each other',
 }
 DOCS_HINT = 'see "Which units" in docs/install-churro.md'
+# The exact commands messages and the guide suggest (each is checked to parse in the tests). --check-pop
+# needs nothing else; add --adb-root when root on the Pop comes from su, and --backups when the backups
+# are not in the default folder.
+CHECK_POP_CMD = 'python3 tools/install-churro.py --check-pop'
+CHECK_POP_HOWTO = ('`%s` (add --adb-root if root on the Pop comes from su, and --backups <folder> if your '
+                   'backups are not in the default folder)' % CHECK_POP_CMD)
+DRY_RUN_CMD = ('python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder '
+               '--echo64 ../echo64 --dry-run')
+SHARE_HINT = ("when posting a dry run, post only its '== unit state' block and its 'chosen:' and 'error:' lines")
 
 
 def parse_getvar(text, name):
@@ -1557,8 +1605,8 @@ def refuse_if_fireos_install_left(adb_exe, serial):
     if out is None or 'CHECKED' not in out:
         fail('this Pop runs Fire OS, and the installer could not check it for an earlier install\'s claim or '
              'unfinished write before the USB route, which asks for its power to be pulled. Nothing was done. If '
-             'you installed it from Fire OS before, leave the Pop powered and check it with the same command and '
-             '--check-pop (add --adb-root if root comes from su); %s' % DOCS_HINT)
+             'you installed it from Fire OS before, leave the Pop powered and check it with %s; %s'
+             % (CHECK_POP_HOWTO, DOCS_HINT))
     boot = ''.join(l[5:].strip() for l in out.splitlines() if l.startswith('BOOT '))
     seen = []
     for line in out.splitlines():
@@ -1575,8 +1623,8 @@ def refuse_if_fireos_install_left(adb_exe, serial):
     if seen:
         fail('this Pop runs Fire OS and shows an earlier install from Fire OS (%s): a write may still be running, '
              'so the USB route, which asks for the power to be pulled, is not taken. Nothing was done. Leave the '
-             'Pop powered and check it with the same command and --check-pop (add --adb-root if root comes from '
-             'su): it only reads and reports what the unit shows; %s' % (', '.join(seen), DOCS_HINT))
+             'Pop powered and check it with %s: it only reads and reports what the unit shows; %s'
+             % (', '.join(seen), CHECK_POP_HOWTO, DOCS_HINT))
 
 
 # --check-pop's exit status: a verified state, the default advice, the Pop could not be read at all, or
@@ -1585,6 +1633,13 @@ CHECK_EXIT_VERIFIED, CHECK_EXIT_DEFAULT, CHECK_EXIT_NOT_READ, CHECK_EXIT_AFTER_S
 AFTER_STEPS = 'after-steps'
 NO_CHECK_ADVICE = ('Leave the Pop powered and do not restart it; ask for help in the TECHO5 issues with this '
                    '--check-pop output')
+
+
+def typed_confirm(word):
+    """A word typed by a person at the terminal; never answered by --force or a missing terminal."""
+    if not interactive():
+        return False
+    return input('   Type %s to go on: ' % word).strip() == word
 
 
 UNTESTED_ROUTE_TEXT = {
@@ -1606,13 +1661,14 @@ def untested_route_gate(a, path):
         fail('this Pop was detected for %s, which has not been tested on a real unit yet, so the installer does '
              'not write through it. Nothing was written. Instead: if this is a factory 2023 Pop, unplug it, run the '
              'same command with nothing on fastboot or adb and plug it in when asked (the USB route, path c); '
-             'otherwise report on the techo5-dot issue with the output of the same command with --check-pop '
-             '(a Pop on Fire OS) or --dry-run. To write through this route anyway, add --untested-route; %s'
-             % (what, DOCS_HINT))
+             'otherwise report on the techo5-dot issue with the output of %s (a Pop on Fire OS) or of `%s` (%s). '
+             'To write through this route anyway, add --untested-route; %s'
+             % (what, CHECK_POP_HOWTO, DRY_RUN_CMD, SHARE_HINT, DOCS_HINT))
     note('WARNING: --untested-route: writing through %s, which has not been tested on a real unit yet. Every '
          'check still runs, and the installer stops on the first one that fails.' % what)
-    confirm(a.force, ['--untested-route: this writes slot B through %s, not yet tested on a real unit.' % what],
-            word='UNTESTED')
+    # Typed even with --force: --force answers ERASE for a person who is not there, never this.
+    if not typed_confirm('UNTESTED'):
+        fail('--untested-route needs UNTESTED typed at the terminal, also with --force; nothing was written')
 
 
 def run_check_pop(a):
@@ -2215,7 +2271,7 @@ def mid_update_hint(name):
                        '/dev/ubi0_<N>` (N from /sys/class/ubi/ubi0/ubi0_*/name) empties it and clears the marker; '
                        'then run the installer again' % name)
     return base + ('%s is not a slot-B volume: do not write it by hand; keep the Pop on slot A and ask for help '
-                   'in the TECHO5 issues with the output of the same command with --check-pop' % name)
+                   'in the TECHO5 issues with the output of %s' % (name, CHECK_POP_HOWTO))
 
 
 def one_sha(out, label):
@@ -2742,13 +2798,12 @@ def advise(f, known):
                           'writing, no volume is marked, and misc reads back whole as a known slot-A image (%s). Do '
                           'not power-cycle on the strength of this result. In this order: 1. Stop the installer on '
                           'every computer that may be running it, including one that is asleep or paused (close it). '
-                          '2. Run the same command with --check-pop '
-                          'again. 3. Power-cycle the Pop only if that new check, made after step 1, gives this same '
+                          '2. Run %s again. 3. Power-cycle the Pop only if that new check, made after step 1, gives this same '
                           'result (exit status 5) or the plain slot-A result (exit status 0); it starts slot A (Fire '
                           'OS) and clears the claim. If any installer '
                           'ran or resumed during or after that check, discard it and start again from step 1 (a '
                           'resumed installer refreshes the claim, and the check then gives the default).'
-                          % (STALE_HEARTBEAT_S // 60, rec))
+                          % (STALE_HEARTBEAT_S // 60, rec, CHECK_POP_HOWTO))
         return True, ('Nothing is writing or holding the unit, no volume is marked, and misc reads back whole as a '
                       'known slot-A image (%s): power-cycling the Pop starts slot A (Fire OS).' % rec)
     if stopped_holder:
@@ -2761,9 +2816,9 @@ def advise(f, known):
                       'reaches the Pop at power-on and --select-a selects slot A again.' % rec)
     if ok:
         found.append('misc record %s with that image is not one of the two states that can be advised' % rec)
-    return False, ('Leave the Pop powered and do not restart it. Check it with the same command and --check-pop '
-                   '(add --adb-root if root on the Pop comes from su); it only reads. Ask for help in the TECHO5 '
-                   'issues with that output. Found: %s.' % ('; '.join(found) or 'nothing unusual'))
+    return False, ('Leave the Pop powered and do not restart it. Check it with %s; it only reads. Ask for help '
+                   'in the TECHO5 issues with that output. Found: %s.'
+                   % (CHECK_POP_HOWTO, '; '.join(found) or 'nothing unusual'))
 
 
 # A claim holder refreshes its heartbeat before a command once this long (seconds of host time) has passed
@@ -3157,9 +3212,8 @@ class FireOsSide:
                         if self.misc_source:
                             fail('%s. misc may be half written: do NOT restart or unplug the Pop. The misc this run '
                                  'checked on the unit before writing is %s; ask for help in the TECHO5 issues, with the '
-                                 'output of the same command with --check-pop (not this log), before writing it back '
-                                 'by hand (adb push it to %s, then ubiupdatevol %s with it)'
-                                 % (e, self.misc_source, self.stage, node))
+                                 'output of %s (not this log), before writing it back by hand (adb push it to %s, '
+                                 'then ubiupdatevol %s with it)' % (e, self.misc_source, CHECK_POP_HOWTO, self.stage, node))
                         fail('%s. misc may be half written: do NOT restart or unplug the Pop. %s'
                              % (e, self.state_advice()))
                     fail('%s. misc was not written, so the Pop still starts slot A (Fire OS); run the installer '
@@ -3854,7 +3908,7 @@ def main(argv=None):
     note('churro-ubiwipe %s' % sha_file(ubiwipe_bin)[:16])
 
     if a.dry_run:
-        step('dry run complete in %s; no unit touched (%s)' % (a.work, PATH_TEXT[path]))
+        step('dry run complete; no unit touched (%s)' % PATH_TEXT[path])
         return
 
     if path == 'b':

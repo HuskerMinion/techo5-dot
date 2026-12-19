@@ -9,6 +9,7 @@ read back and the unit checked again; and path (b)'s own shell run on a fixture 
 """
 import contextlib
 import importlib.util
+import re
 import io
 import os
 import pathlib
@@ -319,13 +320,14 @@ class UnitSessions(unittest.TestCase):
 
         self.assertEqual(loader([(SERIAL, RECORDED['access-loader'])]).load(b'x', VER_FACTORY, detect=True),
                          'access-loader')
-        self.assertEqual(loader([(SERIAL, RECORDED['issue141-locked'])]).load(b'x', VER_NEW, detect=True), 'locked')
-        # P2-1: our own loader with no bootimage_size answers unlocked on our loader's version: never path (a).
+        marker = 'U-Boot 2019.04-tfffffff'
+        self.assertEqual(loader([(SERIAL, RECORDED['issue141-locked'])]).load(b'x', marker, detect=True), 'locked')
+        # P2-1: our own loader (its marker) with no bootimage_size: the newer-chain stop, never path (a).
         ours = answers_of('access-loader', bootimage_size='getvar:bootimage_size ' + NI,
-                          **{'version-bootloader': 'version-bootloader: %s\nFinished.' % VER_NEW})
+                          **{'version-bootloader': 'version-bootloader: %s\nFinished.' % marker})
         with self.assertRaises(techo5lib.Fail) as ctx:
-            loader([(SERIAL, ours)]).load(b'x', VER_NEW, detect=True)
-        self.assertIn('cannot be told apart', str(ctx.exception))
+            loader([(SERIAL, ours)]).load(b'x', marker, detect=True)
+        self.assertIn("TECHO5's RAM loader is running", str(ctx.exception))
         self.assertEqual(loader([(SERIAL, RECORDED['unlocked-factory'])]).load(b'x', VER_NEW, detect=True),
                          'unlocked')
 
@@ -533,7 +535,8 @@ class MainPaths(unittest.TestCase):
             with mock.patch.object(ic, 'probe_unit', return_value=det), \
                     mock.patch.object(ic, 'RamLoader', ram), \
                     mock.patch.object(ic, 'UnitFastboot', unit), \
-                    mock.patch.object(ic, 'verify_written_ro', side_effect=verify):
+                    mock.patch.object(ic, 'verify_written_ro', side_effect=verify), \
+                    mock.patch.object(ic, 'typed_confirm', return_value=True):
                 yield flashed, verified, pushed, events
 
     def test_locked_newer_unit_d_writes_nothing_and_touches_no_loader(self):
@@ -605,6 +608,7 @@ class MainPaths(unittest.TestCase):
         with self.h._patched_env() as (flashed, verified, _, _):
             with mock.patch.object(ic, 'probe_unit', return_value=det), \
                     mock.patch.object(REAL_RAMLOADER, '_run_fb', run_fb), \
+                    mock.patch.object(ic, 'typed_confirm', return_value=True), \
                     mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[SERIAL_TWO]):
                 with self.assertRaises(techo5lib.Fail) as ctx:
                     ic.main(self._install_args())
@@ -1193,6 +1197,7 @@ class RoundTwo(unittest.TestCase):
         stack.enter_context(mock.patch.object(ic, 'probe_unit', return_value=det))
         stack.enter_context(mock.patch.object(ic, 'RamLoader', ram))
         stack.enter_context(mock.patch.object(ic, 'UnitFastboot', unit))
+        stack.enter_context(mock.patch.object(ic, 'typed_confirm', return_value=True))
         return stack, flashed, verified, wiped, events
 
     def _mode_args(self, *mode):
@@ -2173,7 +2178,7 @@ class RoundEightVerifiedStates(unittest.TestCase):
         self.assertEqual(ok, ic.AFTER_STEPS, text)
         self.assertIn('Do not power-cycle on the strength of this result', text)
         i1 = text.index('1. Stop the installer on every computer')
-        i2 = text.index('2. Run the same command with --check-pop again')
+        i2 = text.index('2. Run `python3 tools/install-churro.py --check-pop`')
         i3 = text.index('3. Power-cycle the Pop only if that new check')
         self.assertLess(i1, i2)
         self.assertLess(i2, i3)
@@ -2623,6 +2628,139 @@ class UntestedRouteGate(unittest.TestCase):
         self.assertIn('WARNING: --untested-route', text)
         self.assertLess(text.index('WARNING: --untested-route'), text.index('flashing'))
         self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'tee2', 'uboot_b', 'misc'])
+
+
+
+class VersionMarkerAndCommands(unittest.TestCase):
+    """The 8349 RAM loader answers a same-length TECHO5 marker (following a test on techo5-dot#141), the
+    installer stops before any kernel boot when that loader runs without its boot settings, the typed
+    UNTESTED is required even with --force, and every command a message or the guide suggests parses."""
+
+    def test_the_8349_loader_carries_the_marker_and_nothing_else_changes(self):
+        stub = b'\x1f\x20\x03\xd5' * 64 + bytes.fromhex('e0039fd6')
+        for build_id, stock_ver, want in (('8349', 'U-Boot 2019.04-g71f44a240c', 'U-Boot 2019.04-tffffffffff'),
+                                          ('2023', 'U-Boot 2019.04-g566fab8', 'U-Boot 2019.04-g566fab8')):
+            bl2, ub, pay = tc.make_test_bl2_and_uboot(build_id)
+            table = dict(ic.UBOOT_BUILDS[build_id], payload_sha256=ic.sha(pay), access_sha256=None,
+                         techo5b_sha256=None)
+            with mock.patch.dict(ic.UBOOT_BUILDS, {build_id: table}):
+                got_id, ver, access, techo5b = ic.build_loaders_from_bytes(
+                    tc.FakeFitMod, tc.FakeImgMod, tc.FakeSigMod, ub, bl2, stub)
+            self.assertEqual(ver, want, build_id)
+            payload = tc.FakeFit(access[:struct_total(access)]).prop(tc.FakeSigMod.IMAGE, 'data')
+            self.assertEqual(ic.loader_version_of(payload), want)
+            self.assertEqual(stock_ver.encode() in payload, build_id == '2023')
+        self.assertEqual(ic.loader_marker('U-Boot 2019.04-g0a0a16d'), 'U-Boot 2019.04-tfffffff')
+        # Marking refuses to touch anything but the version string.
+        buf = bytearray(b'\x00U-Boot 2019.04-g0a0a16d\x00' + b'x' * 32)
+        ic.mark_loader_version(buf, '8349')
+        self.assertEqual(bytes(buf), b'\x00U-Boot 2019.04-tfffffff\x00' + b'x' * 32)
+
+    def _loader(self, answers):
+        run_fb, sent = fake_fastboot([(SERIAL, answers)])
+        r = ic.RamLoader('fastboot')
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(REAL_RAMLOADER, '_run_fb', run_fb))
+        stack.enter_context(mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[SERIAL]))
+        stack.enter_context(mock.patch.object(r, 'window'))
+        self.addCleanup(stack.close)
+        return r, sent
+
+    def test_marker_without_boot_settings_is_the_newer_chain_stop(self):
+        marker = 'U-Boot 2019.04-tfffffff'
+        ours = answers_of('issue141-locked', **{'version-bootloader': 'version-bootloader: %s\nFinished.' % marker})
+        r, sent = self._loader(ours)
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            r.load(b'x', marker, detect=True)
+        msg = str(ctx.exception)
+        self.assertIn("TECHO5's RAM loader is running", msg)
+        self.assertIn('Nothing was written and nothing was booted', msg)
+        self.assertNotIn('XDA', msg)
+        self.assertNotIn("Amazon's own", msg)
+        self.assertFalse(any(a[0] == 'boot' for a in sent))
+        # Stock answers (no marker) are Amazon's own locked fastboot: the old stop, path (d).
+        r, sent = self._loader(RECORDED['issue141-locked'])
+        self.assertEqual(r.load(b'x', marker, detect=True), 'locked')
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            ic.refuse_state(ic.detection('locked', facts=facts_of('issue141-locked')))
+        self.assertIn("Amazon's own", str(ctx.exception))
+
+    def test_typed_untested_is_required_even_with_force(self):
+        h_case = MainPaths('test_path_c_unchanged')
+        h_case.setUp()
+        self.addCleanup(h_case.doCleanups)
+        args = h_case._install_args()          # carries --force and --untested-route
+        self.assertIn('--force', args)
+        cases = (
+            ('a', ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-factory')), None),
+            ('usb->a', ic.detection('none'), ('unlocked', facts_of('unlocked-factory'))),
+        )
+        for label, det, window in cases:
+            kw = {} if window is None else {'window_state': window[0], 'window_facts': window[1]}
+            with h_case._main(det, **kw) as (flashed, verified, _, _), \
+                    mock.patch.object(ic, 'typed_confirm', return_value=False):
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    ic.main(args)
+                self.assertFalse(ic.back_up_unit_ro.called, label)
+            self.assertIn('UNTESTED typed', str(ctx.exception), label)
+            self.assertEqual((flashed, verified), ([], []), label)
+        det_b = ic.detection('rooted', serial=SERIAL, root='su')
+        with h_case._fireos_main(det_b) as (written, events, _, _), \
+                mock.patch.object(ic, 'typed_confirm', return_value=False):
+            with self.assertRaises(techo5lib.Fail):
+                ic.main(args)
+        self.assertEqual((written, events), ([], []))
+        # The real typed_confirm: no terminal or a wrong word is a no.
+        with mock.patch.dict(os.environ, {'TECHO5_NO_PROMPT': '1'}):
+            self.assertFalse(ic.typed_confirm('UNTESTED'))
+        with mock.patch.object(ic, 'interactive', return_value=True), \
+                mock.patch('builtins.input', return_value='untested'):
+            self.assertFalse(ic.typed_confirm('UNTESTED'))
+        with mock.patch.object(ic, 'interactive', return_value=True), \
+                mock.patch('builtins.input', return_value='UNTESTED'):
+            self.assertTrue(ic.typed_confirm('UNTESTED'))
+
+    def test_every_suggested_command_parses(self):
+        import shlex
+        prefix = 'python3 tools/install-churro.py'
+        cmds = [ic.CHECK_POP_CMD, ic.CHECK_POP_CMD + ' --adb-root', ic.CHECK_POP_CMD + ' --backups /x',
+                ic.DRY_RUN_CMD]
+        guide = pathlib.Path(HERE, '..', 'docs', 'install-churro.md').read_text()
+        joined = guide.replace('\\\n', ' ')
+        for line in joined.splitlines():
+            line = line.strip().strip('`')
+            if line.startswith(prefix):
+                cmds.append(re.sub(r'\s+', ' ', line))
+        self.assertGreater(len(cmds), 8)
+        for cmd in cmds:
+            self.assertTrue(cmd.startswith(prefix), cmd)
+            argv = shlex.split(cmd[len(prefix):])
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    ic.parse_args(argv)
+            except SystemExit:
+                self.fail('does not parse: %s' % cmd)
+
+    def test_the_dry_run_lines_to_post_carry_no_path(self):
+        h_case = MainPaths('test_path_c_unchanged')
+        h_case.setUp()
+        self.addCleanup(h_case.doCleanups)
+        h = h_case.h
+        out = io.StringIO()
+        with h_case._main(ic.detection('none')), contextlib.redirect_stdout(out):
+            ic.main(h._base_args() + ['--dry-run'])
+        text = out.getvalue()
+        shared = [l for l in text.splitlines() if l.startswith('== unit state') or 'chosen:' in l
+                  or l.startswith('error:') or l.startswith('== dry run')]
+        self.assertTrue(shared)
+        for l in shared:
+            self.assertNotIn(h.d, l)
+            self.assertNotIn('/', l.replace('path (', ''), l) if 'docs/' not in l else None
+
+
+def struct_total(img):
+    import struct as _s
+    return _s.unpack('>I', img[4:8])[0]
 
 
 

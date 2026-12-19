@@ -208,12 +208,30 @@ class NetTrace(unittest.TestCase):
     def test_on_a_trial(self):
         err, got = self.run_net(True)
         self.assertEqual(err, 'techo5-net: address 198.51.100.7\n')
-        self.assertRegex(got, r'^\S+ techo5-net: address 198\.51\.100\.7\n\S+ techo5-net: lease client started\n$')
+        # stderr keeps the address; the log on userdata, which may be shared, does not.
+        self.assertRegex(got, r'^\S+ techo5-net: address <ipv4>\n\S+ techo5-net: lease client started\n$')
 
     def test_otherwise(self):
         err, got = self.run_net(False)
         self.assertEqual(err, 'techo5-net: address 198.51.100.7\n')
         self.assertIsNone(got)
+
+    def test_no_network_identifiers_on_userdata(self):
+        with open(NET, encoding='utf-8') as f:
+            src = f.read()
+        fns = between(src, 'trace() {', '\n}\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'first-boot.log')
+            env = dict(os.environ, T5_BOOT_LOG=path)
+            r = subprocess.run(self.shell + ['-c', fns + '\ntrace "mac 02:00:5e:10:00:01 v6 2001:db8::7 fe80::1 v4 192.0.2.9"'],
+                               env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(path) as f:
+                got = f.read()
+        self.assertRegex(got, r'^\S+ techo5-net: mac <mac> v6 <ipv6> <ipv6> v4 <ipv4>\n$')
+        # The network's name is never handed to the log at all.
+        self.assertNotRegex(between(src, 'lease() {', '\n}\n'), r'trace "address[^"]*ssid')
+        self.assertNotIn('say "address $IP on', src)
 
     def test_every_step_is_traced(self):
         with open(NET, encoding='utf-8') as f:

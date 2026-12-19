@@ -8,8 +8,15 @@ plus A/B root filesystem rollback across `userdata` and `system_b`.
 **The unit does not need rooting first**, and **nothing of Fire OS is adopted**: the mainline Linux 6.18
 kernel and root filesystem carry every driver (Wi-Fi `mt76` on `wlan0`, Bluetooth `btmtksdio` on `hci0`,
 microphones, speaker amplifier, LED bar, buttons, thermal sensors, and hardware watchdog) and the open
-`linux-firmware` MT7663 files. Both factory launch units (2023 Fire OS NS6559) and updated units on
-Fire OS 6562 through 8888 (NS6575/8349, NS65751/8888) are supported.
+`linux-firmware` MT7663 files.
+
+> **Which units (December 2026):** the installer works on **factory launch units** (2023 Fire OS NS6559,
+> U-Boot `2019.04-g566fab8`). It does **not** work yet on a unit that Fire OS has **updated** (6562 through
+> 8888, U-Boot `2019.04-g0a0a16d`): that unit's newer boot chain refuses the installer's loader, and the
+> unit ends up in Amazon's own locked fastboot (`getvar bootimage_size` "Variable not implemented",
+> [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141)). Nothing is written when that
+> happens, and the unit boots Fire OS again. `fastboot getvar version-bootloader` in that state tells you
+> which U-Boot your unit has.
 
 ## How the two boot slots are laid out
 
@@ -118,8 +125,8 @@ The installer stops immediately if any check fails and guides you through **thre
    `scp_a`, `scp_b`, `mcupm_a`, `mcupm_b`, `idme_nand`, `persist`) with `SHA256SUMS` into
    `backups/<serial>/` (mode `0700`). Existing backups are never overwritten, and any drift on protected
    slot-A/raw partitions stops the run before writes.
-2. **Slot-B flash + mandatory read-only readback:** From your unit's backed-up `uboot_a.img` (whether 2023
-   factory or 8349), the installer builds unit-matched `access` and `techo5b` loaders. Power-cycle when
+2. **Slot-B flash + mandatory read-only readback:** From your unit's backed-up `uboot_a.img` (2023 factory;
+   see "Which units" above for updated units), the installer builds unit-matched `access` and `techo5b` loaders. Power-cycle when
    prompted: it uploads the unit-matched RAM access loader, flashes `boot_b`, `tee2`, `uboot_b`, and
    (**last**) `misc`, then immediately RAM-boots `--ro-fit` from that same fastboot session before any
    flash boot can run. In the read-only kernel it verifies full-volume byte counts, SHA-256 digests, `0xFF`

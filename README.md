@@ -543,9 +543,12 @@ Dots `install-dot.py` installs, it needs more than the release: the build inputs
 
 The Echo Pop 1st gen (2023, `churro`) is close to the Echo Dot 5th gen inside. It runs TECHO5 on our own
 Linux 6.18 kernel from its flash, with every driver in it (Wi-Fi, Bluetooth, the microphones, the speaker
-amplifier, the LED bar and buttons) and nothing of Fire OS adopted. It doesn't need rooting first, and
-factory 2023 units and units updated through Fire OS 8888 are both supported. Slot A's Fire OS boot chain
-is never written, so `--select-a` or `--restore` takes the unit back to stock.
+amplifier, the LED bar and buttons) and nothing of Fire OS adopted. It doesn't need rooting first.
+The installer works on factory 2023 units; a unit Fire OS has updated (6562 through 8888) isn't supported
+yet: its newer boot chain refuses the installer's loader, and the installer stops with nothing written
+([techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141); which units:
+[docs/install-churro.md](docs/install-churro.md)). Slot A's Fire OS boot chain is never written, so
+`--select-a` or `--restore` takes the unit back to stock.
 
 The installer takes the unit over USB from stock: it backs up everything read-only first, writes slot B,
 reads it back, then installs TECHO5 into both root filesystem slots over Wi-Fi. It needs the release's

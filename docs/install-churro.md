@@ -239,15 +239,30 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
    (`/dev/techo5-churro.claim`, shared by adbd and `su` runs, kept in memory so a restart clears it).
    Another run, in either mode, stops while it is held, and no run ever sets one aside. When it stops, it
    writes nothing and says what to do from what the unit shows at that moment, not from the order the
-   writes were meant to run in:
-   - a write may still be running (`PENDING` in either staging folder, a `ubiupdatevol` process, or a UBI
-     volume with `upd_marker 1`): leave the Pop powered and do not restart it until the write is over;
+   writes were meant to run in. Restart the Pop only once the install that held the claim has stopped too
+   (a pause between its volumes is not enough), and only as the advice says:
+   - a write may still be running (a `ubiupdatevol` process, or `PENDING` in either staging folder from this
+     boot whose writer is still there): leave the Pop powered and do not restart it until the write is over.
+     A `PENDING` from an earlier boot, or whose writer is gone, is not a running write;
+   - a volume is marked mid-update (`upd_marker 1`) and nothing is writing: if it is a slot-B volume and
+     `misc` reads slot A, power-cycling is safe (slot A starts) and the message says how to clear the volume;
+     if it is `misc`, do not restart: the message gives the steps to write back the `misc` the install
+     started from; any other volume: leave the Pop powered and ask for help;
+   - a misc write did not finish cleanly (its exit status is not 0 or is missing, or `misc` does not read
+     back as the image that was staged), a UBI volume is marked corrupted, or `misc` carries a boot command
+     Fire OS left there (for example `boot-recovery`): leave the Pop powered and ask for help with the
+     installer output;
    - nothing is writing and `misc`, read back from the unit, selects slot A: power-cycling starts slot A
      (Fire OS) and clears the claim; then run again;
-   - nothing is writing and `misc` selects slot B: the next start is slot B (TECHO5); if it does not come
-     up, the USB route (path c) with `--select-a` brings back slot A;
-   - `misc` selects neither: do not restart; ask for help with the installer output.
-   Starting the installer is a safe way to get this check at any time. `--backup-only` takes the claim too. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
+   - nothing is writing and `misc` selects slot B with no unfinished misc write left: the next start is slot
+     B (TECHO5); if it does not come up, the USB route (path c) with `--select-a` brings back slot A;
+   - `misc` selects neither: leave the Pop powered and ask for help.
+   To check the unit, run the same command with `--backup-only` (and `--adb-root` if you used it): it writes
+   nothing to flash, and stops with this report while another install holds the claim (a normal run could
+   take a claim that was just given back). A run that does not find root again sees Fire OS without root; if
+   the Pop shows an earlier install's claim or marker (or cannot be checked), it stops instead of taking the
+   USB route, which would ask for the power to be pulled.
+   `--backup-only` takes the claim too. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
    the unit, and each volume is read back whole (`0xFF` tail included) before the next.
 5. **Checks the unit again before misc:** the running slot, the services, ECC and UBI flags, `mtd0..mtd6`,
    `uboot_a`, `tee1`, and `misc` against the backup, and the three volumes just written. Only then is `misc`

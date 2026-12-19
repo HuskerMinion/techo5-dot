@@ -5,17 +5,44 @@ SPI NAND with UBI) from stock Fire OS to **mainline Linux 6.18 (arm64)** TECHO5 
 read-only backup of `mtd0..mtd6` and the 13 bootloader/firmware/identity UBI volumes before the first write,
 plus A/B root filesystem rollback across `userdata` and `system_b`.
 
-**The unit does not need rooting first**, and **nothing of Fire OS is adopted**: the mainline Linux 6.18
+**The unit does not need rooting first** (a factory unit is reached over USB at power-on; a unit that is
+already unlocked or rooted is reached the way it already allows), and **nothing of Fire OS is adopted**: the mainline Linux 6.18
 kernel and root filesystem carry every driver (Wi-Fi `mt76` on `wlan0`, Bluetooth `btmtksdio` on `hci0`,
 microphones, speaker amplifier, LED bar, buttons, thermal sensors, and hardware watchdog) and the open
 `linux-firmware` MT7663 files.
 
-> **Which units (December 2026):** the installer works on **factory launch units** (2023 Fire OS NS6559,
-> U-Boot `2019.04-g566fab8`). Units Fire OS has **updated** (6562 through 8888, U-Boot `2019.04-g0a0a16d`)
-> are not supported yet. In [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141) such a
-> unit entered Amazon's own locked fastboot (`getvar bootimage_size` "Variable not implemented") and the
-> installer stopped before writing anything; the unit boots Fire OS again. `fastboot getvar version-bootloader` in that state tells you
-> which U-Boot your unit has.
+## Which units, and how the installer decides
+
+Before it uploads or writes anything, the installer reads what the Pop reports and prints the state it
+found and the path it chose. `--dry-run` does the same and stops there.
+
+| What the Pop reports | Path |
+|---|---|
+| Its own fastboot (`1949:0690`, `getvar product` = `churro`) answers `getvar unlock_status: true` | **(a)** back up, write, and verify slot B through that fastboot |
+| Fire OS on adb, with root (adbd as root, or `su`) | **(b)** back up, write, and verify slot B from Fire OS over adb |
+| Nothing on fastboot or adb, Fire OS on adb without root, or the factory 2023 U-Boot (`2019.04-g566fab8`) | **(c)** the USB route at power-on (BL2 window and TECHO5's RAM access loader), as for factory units |
+| Amazon's locked fastboot on any other U-Boot (for example `2019.04-g0a0a16d`) | **(d)** stop; nothing is written |
+
+- **Factory launch units** (2023 Fire OS NS6559, U-Boot `2019.04-g566fab8`) take path (c), the route this
+  guide was first written for.
+- **Units Fire OS has updated** (U-Boot `2019.04-g0a0a16d`) do not run TECHO5's RAM access loader: in
+  [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141) such a unit ended in Amazon's own
+  locked fastboot (`getvar bootimage_size` "Variable not implemented"). The installer now reads that fastboot
+  instead of stopping blind: if it reports unlocked, it goes on through it as path (a) (asking first); if
+  it is locked, that is path (d), and the installer stops with nothing written, so the Pop boots Fire OS as
+  before.
+- **Unlocking or rooting is not part of this installer.** For the state of unlocks on the Echo Pop, see the
+  XDA Echo threads and [firebreak](https://github.com/Gamer92000/firebreak); run this installer once the Pop
+  is unlocked or rooted.
+- **What paths (a) and (b) write to `uboot_b`** is the unit's own stock U-Boot re-sealed, as in path (c), and
+  BL2 has to accept it from flash. The installer builds it only where that is known: the factory BL2 with
+  the factory U-Boot, or a newer BL2 that already starts such a re-sealed U-Boot from `uboot_a` (with `misc`
+  selecting slot A). Otherwise it stops after the backup with nothing written.
+- **Path (b) runs from Fire OS in slot A only** (`ro.boot.slot_suffix` = `_a`) and needs `ubiupdatevol`,
+  `sha256sum`, `od`, `dd`, `head`, `tail`, `tr`, `wc`, and `cut` on the unit; it checks for them first. It
+  does a full install or `--backup-only`; the other operations run once TECHO5 is in slot B.
+- **A Pop stopped in TECHO5's own slot-B U-Boot** (`getvar t5` answers) is not written from there: power-cycle
+  it and run the installer again.
 
 ## How the two boot slots are laid out
 
@@ -92,7 +119,9 @@ microphones, speaker amplifier, LED bar, buttons, thermal sensors, and hardware 
 
 `--dry-run` checks all inputs, assembles the EL3 stub, compiles `churro-ubiwipe`, fetches (or reads `--ota`)
 Fire OS 8349's `uboot.img` and `brhgptlk_0.img`, builds and RSA-PSS-verifies the 8349 loaders, validates
-`--boot-fit`, `--ro-fit` (including initramfs contents), and `--rootfs`, and touches no hardware:
+`--boot-fit`, `--ro-fit` (including initramfs contents), and `--rootfs`, and prints the detected state and
+path from read-only `fastboot getvar` and adb queries of an attached Pop. It uploads nothing and writes
+nothing; a locked unit (path d) is reported and the run stops:
 
 ```bash
 python3 tools/install-churro.py \
@@ -106,6 +135,9 @@ python3 tools/install-churro.py \
 ```
 
 ## Full installation
+
+The steps below are path (c). Paths (a) and (b) differ only in how the unit is reached, as described
+after the steps; the backup, the write order (`misc` last), and the read-back are the same.
 
 ```bash
 python3 tools/install-churro.py \
@@ -146,6 +178,33 @@ The installer stops immediately if any check fails and guides you through **thre
 At completion it prints the Pop's IPv4 address and the path to its per-unit Home Assistant encryption key
 file under `churro-work/private/<unit-tag>/assistant.key` (gitignored, mode `0600`). Add it in Home
 Assistant under **Settings -> Devices & services -> Add integration -> ESPHome** (port `6053`).
+
+### Path (a): a Pop whose own fastboot is unlocked
+
+Bring the Pop into its own fastboot the way your unlock does (or let the USB route land there), and run the
+same command. The installer checks on every session that the fastboot is the same unit, the same
+`version-bootloader`, still unlocked, and not TECHO5's slot-B U-Boot, then:
+
+1. **Read-only backup:** `fastboot boot` of `--ro-fit` from the unit's own fastboot, the same read-only
+   checks and backup into `backups/<serial>/` as step 1 above.
+2. **Slot-B flash + read-only readback:** power-cycle back into the Pop's own fastboot when asked (when the
+   first session came from the USB upload, the installer catches the window again), flash `boot_b`, `tee2`,
+   `uboot_b`, and (**last**) `misc`, then `fastboot boot` the read-only kernel and verify everything as in
+   step 2 above, before the first flash boot.
+3. **First flash boot:** as step 3 above.
+
+### Path (b): a rooted Fire OS
+
+With the Pop on adb as root (adbd as root or `su`), run the same command; `--ro-fit` is not needed for this
+path. The installer:
+
+1. **Backs up** `mtd0..mtd6` and the same 13 UBI volumes from Fire OS (each copy checked by size and against
+   the unit's own SHA-256) into `backups/<serial>/`, with the same refusal on drift of protected partitions.
+2. **Writes** `boot_b`, `tee2`, `uboot_b`, and (**last**) `misc` with `ubiupdatevol`, each image first checked
+   by SHA-256 where it is staged on the unit and each volume read back whole (`0xFF` tail included) before the
+   next, then checks `mtd0..mtd6`, `uboot_a`, and `tee1` against the backup and the `misc` slot-B record.
+3. **First flash boot:** unplug the Pop's power and plug it back in (do not restart Fire OS from software),
+   then the same as step 3 above.
 
 ## Other operations
 

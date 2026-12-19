@@ -1356,8 +1356,9 @@ class EndToEndMockedFlows(unittest.TestCase):
             def __init__(self, exe='fastboot', expected_serial=None):
                 self.serial = expected_serial or SERIAL
 
-            def load(self, access_bytes, expected_version):
+            def load(self, access_bytes, expected_version, detect=False):
                 self.serial = SERIAL
+                return 'access-loader'
 
             def boot_ram_fit(self, fit_path):
                 pass
@@ -1394,6 +1395,7 @@ class EndToEndMockedFlows(unittest.TestCase):
                     mock.patch.object(ic, 'check_fastboot_version', return_value='fastboot version 34.0.5'), \
                     mock.patch.object(shutil, 'which', return_value='/usr/bin/true'), \
                     mock.patch.object(ic, 'RamLoader', StandInLoader), \
+                    mock.patch.object(ic, 'probe_unit', return_value=ic.detection('none')), \
                     mock.patch.object(ic, 'start_ro_bench_ssh', return_value=(TEST_IP, os.path.join(self.d, 'kh'))), \
                     mock.patch.object(ic, 'back_up_unit_ro', return_value=(bdir, sums, rec_hex)), \
                     mock.patch.object(ic, 'verify_written_ro', side_effect=fake_verify), \

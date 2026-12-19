@@ -55,7 +55,13 @@ there.
   and run the installer with `--update-kernel`, `--select-a`, or `--restore`.
 - **If `misc` changed outside its boot record since the first backup** (Fire OS writes there, for example
   before a recovery reboot), every mode builds `misc` from a fresh copy of the current one (checked against
-  the unit and kept beside the backup) with only the boot record changed, never from the older backup.
+  the unit and kept beside the backup) with only the boot record changed, never from the older backup. Those
+  kept bytes include any boot command Fire OS left there (for example `boot-recovery` with recovery
+  arguments); the installer prints it when there is one. After `--select-a` or `--restore`, Fire OS may then
+  start into recovery and act on that command.
+- **A slot-B volume left in the middle of an update** (`upd_marker 1` under `/sys/class/ubi/ubi0`) stops every
+  route with nothing written, and slot A still boots. The message names the volume; a slot-B-only volume can
+  be emptied from a root shell on Fire OS with `ubiupdatevol --truncate /dev/ubi0_<N>`, then run again.
 
 ## How the two boot slots are laid out
 
@@ -227,8 +233,13 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
 4. **Writes** `boot_b`, `tee2`, and `uboot_b` with `ubiupdatevol`, run apart from the adb session so a USB drop
    cannot cut a write in half. If a write takes too long, or the answer to starting it is lost, the
    installer waits on it rather than starting it again; if it still has not finished, it keeps the staging
-   folder (with `PENDING` and the write's exit status file) and says so: leave the Pop powered. A rerun
-   refuses to write while `PENDING` is there. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
+   folder (with `PENDING` and the write's exit status file) and says so: leave the Pop powered. `PENDING` is
+   removed only once the exit status is written.
+   Every write runs under one claim on the unit (`/dev/techo5-churro.claim`, shared by adbd and `su` runs),
+   taken before any staging folder is touched and held until the final check. A second run, in either mode,
+   stops while it is held. A claim (or a `PENDING`) from before the Pop last restarted is set aside on its
+   own; otherwise `--take-over-claim` sets one aside, and only when the unit shows no `ubiupdatevol` running
+   and no volume marked mid-update, never because of its age. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on
    the unit, and each volume is read back whole (`0xFF` tail included) before the next.
 5. **Checks the unit again before misc:** the running slot, the services, ECC and UBI flags, `mtd0..mtd6`,
    `uboot_a`, `tee1`, and `misc` against the backup, and the three volumes just written. Only then is `misc`

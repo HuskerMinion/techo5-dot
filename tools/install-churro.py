@@ -63,9 +63,31 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import techo5lib  # noqa: E402
-from techo5lib import (ask_name, ask_wifi, check_serial_access, confirm, fail,  # noqa: E402
-                       interactive, new_api_key, note, repo_root, run_main, step,
+from techo5lib import (ask_name, ask_wifi, check_serial_access, confirm,  # noqa: E402
+                       interactive, new_api_key, repo_root, run_main,
                        valid_api_key, wifi_conf, write_private)
+
+
+def mask_home(text):
+    """The user's home folder shown as ~ in everything this installer prints, so a log or a message that
+    is posted does not carry the local user name."""
+    home = os.path.expanduser('~')
+    text = '' if text is None else str(text)
+    if home and home not in ('/', '~') and len(home) > 1:
+        text = text.replace(home.rstrip('/'), '~')
+    return text
+
+
+def note(what):
+    techo5lib.note(mask_home(what))
+
+
+def step(what):
+    techo5lib.step(mask_home(what))
+
+
+def fail(message):
+    techo5lib.fail(mask_home(message))
 
 PRODUCT = 'churro'
 COMPATIBLE = 'amazon,churro'
@@ -1557,9 +1579,12 @@ def refuse_if_fireos_install_left(adb_exe, serial):
              'su): it only reads and reports what the unit shows; %s' % (', '.join(seen), DOCS_HINT))
 
 
-# --check-pop's exit status: a verified state, the default advice, or the Pop could not be read at all.
-CHECK_EXIT_VERIFIED, CHECK_EXIT_DEFAULT, CHECK_EXIT_NOT_READ = 0, 3, 4
-NO_CHECK_ADVICE = ('Leave the Pop powered and do not restart it; ask for help in the TECHO5 issues with this output')
+# --check-pop's exit status: a verified state, the default advice, the Pop could not be read at all, or
+# a slot-A state seen under a stale claim, which allows a power-cycle only after the numbered steps.
+CHECK_EXIT_VERIFIED, CHECK_EXIT_DEFAULT, CHECK_EXIT_NOT_READ, CHECK_EXIT_AFTER_STEPS = 0, 3, 4, 5
+AFTER_STEPS = 'after-steps'
+NO_CHECK_ADVICE = ('Leave the Pop powered and do not restart it; ask for help in the TECHO5 issues with this '
+                   '--check-pop output')
 
 
 def run_check_pop(a):
@@ -2564,16 +2589,27 @@ def known_misc_images(bdir):
     known = {'a': set(), 'b': set()}
     # Shareable wording: no serial and no local path (the output may be posted to the TECHO5 issues).
     missing = 'no backup found for <serial> under <backups dir> (--backups), so misc cannot be verified'
-    if not bdir or not os.path.isdir(bdir):
-        known['missing'] = missing
+    unreadable = 'the backup folder for <serial> under <backups dir> could not be read, so misc cannot be verified'
+    try:
+        if not bdir or not os.path.isdir(bdir):
+            known['missing'] = missing
+            return known
+        names = sorted(os.listdir(bdir))
+    except OSError:
+        known['missing'] = unreadable
         return known
-    for name in sorted(os.listdir(bdir)):
+    for name in names:
         if not (name == 'misc.img' or (name.startswith('misc-') and name.endswith('.img'))):
             continue
         path = os.path.join(bdir, name)
         if os.path.islink(path) or not os.path.isfile(path):
             continue
-        raw = pathlib.Path(path).read_bytes()
+        try:
+            raw = pathlib.Path(path).read_bytes()
+        except OSError:
+            # A copy that cannot be read accounts for nothing, and the check says the backup was unreadable.
+            known['missing'] = unreadable
+            continue
         if len(raw) != LEB_SIZE:
             continue
         for slot in ('a', 'b'):
@@ -2585,8 +2621,10 @@ def known_misc_images(bdir):
         if misc_record_selects_a(raw[0x360:0x368].hex()):
             known['a'].add(sha(raw))
         # Slot B is only ever an image build_misc_image makes: a kept copy that already selects B is not.
-    if not known['a'] and not known['b']:
+    if not known['a'] and not known['b'] and not known.get('missing'):
         known['missing'] = missing
+    if known.get('missing') == unreadable:
+        known['a'], known['b'] = set(), set()
     return known
 
 
@@ -2661,10 +2699,10 @@ def advise(f, known):
         found.append('misc not read whole')
     else:
         rec = head[0x360:0x368].hex()
-        cmd = misc_boot_command(head)
-        if cmd:
+        if misc_boot_command(head):
             ok = False
-            found.append('misc carries a boot command Fire OS left there (%s)' % cmd)
+            # Shareable: that a command is there, never the command or its arguments.
+            found.append('Fire OS left a boot command in misc')
         if msha not in known.get('a', set()) | known.get('b', set()):
             ok = False
             found.append('misc (record %s) is not an image this installer can account for' % rec)
@@ -2672,13 +2710,14 @@ def advise(f, known):
         if stopped_holder:
             # This result was read while the holder might still come back, so it never allows a power-cycle by
             # itself: only a fresh check, made after every installer was stopped, can.
-            return True, ('An install still holds the claim but has not refreshed it for over %d minutes; nothing is '
+            return AFTER_STEPS, ('An install still holds the claim but has not refreshed it for over %d minutes; nothing is '
                           'writing, no volume is marked, and misc reads back whole as a known slot-A image (%s). Do '
                           'not power-cycle on the strength of this result. In this order: 1. Stop the installer on '
                           'every computer that may be running it, including one that is asleep or paused (close it). '
                           '2. Run the same command with --check-pop '
                           'again. 3. Power-cycle the Pop only if that new check, made after step 1, gives this same '
-                          'result (exit status 0); it starts slot A (Fire OS) and clears the claim. If any installer '
+                          'result (exit status 5) or the plain slot-A result (exit status 0); it starts slot A (Fire '
+                          'OS) and clears the claim. If any installer '
                           'ran or resumed during or after that check, discard it and start again from step 1 (a '
                           'resumed installer refreshes the claim, and the check then gives the default).'
                           % (STALE_HEARTBEAT_S // 60, rec))
@@ -3089,8 +3128,9 @@ class FireOsSide:
                     if vol == 'misc':
                         if self.misc_source:
                             fail('%s. misc may be half written: do NOT restart or unplug the Pop. The misc this run '
-                                 'checked on the unit before writing is %s; ask for help in the TECHO5 issues before '
-                                 'writing it back by hand (adb push it to %s, then ubiupdatevol %s with it)'
+                                 'checked on the unit before writing is %s; ask for help in the TECHO5 issues, with the '
+                                 'output of the same command with --check-pop (not this log), before writing it back '
+                                 'by hand (adb push it to %s, then ubiupdatevol %s with it)'
                                  % (e, self.misc_source, self.stage, node))
                         fail('%s. misc may be half written: do NOT restart or unplug the Pop. %s'
                              % (e, self.state_advice()))
@@ -3625,6 +3665,15 @@ def main(argv=None):
         except techo5lib.Fail as e:
             print('error: %s' % e, file=sys.stderr, flush=True)
             sys.exit(CHECK_EXIT_NOT_READ)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except Exception as e:
+            # Its text may hold a path or serial: shareable output names only the kind of error.
+            print('error: --check-pop stopped on an unexpected %s; nothing was written. %s'
+                  % (type(e).__name__, NO_CHECK_ADVICE), file=sys.stderr, flush=True)
+            sys.exit(CHECK_EXIT_NOT_READ)
+        if verified == AFTER_STEPS:
+            sys.exit(CHECK_EXIT_AFTER_STEPS)
         sys.exit(CHECK_EXIT_VERIFIED if verified else CHECK_EXIT_DEFAULT)
     for flag, val in (('--firebreak', a.firebreak), ('--laser-os-builder', a.laser_os_builder),
                       ('--echo64', a.echo64)):
@@ -3990,8 +4039,8 @@ def finish_install(a, serial, priv_dir, host_priv, host_pub, fallback_ip, ubiwip
     )
     wait_healthy_production(serial, final_ip, expected_release, keep_key)
     step('done: healthy at %s (both slots a and b verified)' % final_ip)
-    print('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'
-          '   with the encryption key in %s. It is "%s" there.' % (final_ip, keep_key, name))
+    print(mask_home('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'
+          '   with the encryption key in %s. It is "%s" there.' % (final_ip, keep_key, name)))
 
 
 def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, pubkey, name, ubiwipe_bin,

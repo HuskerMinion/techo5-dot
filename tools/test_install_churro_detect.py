@@ -2093,7 +2093,7 @@ class RoundEightVerifiedStates(unittest.TestCase):
         side.backup_dir = bdir
         self._claim_with_beat('100.00')                     # uptime 2000: 1900 s without a heartbeat
         ok, text = advise_of(side)
-        self.assertTrue(ok, text)
+        self.assertEqual(ok, ic.AFTER_STEPS, text)
         self.assertIn('1. Stop the installer on every computer', text)
         self.assertIn('Do not power-cycle on the strength of this result', text)
         self.assertNotIn('power-cycling the Pop is safe', text)
@@ -2169,7 +2169,7 @@ class RoundEightVerifiedStates(unittest.TestCase):
         checker.backup_dir = bdir
         pathlib.Path(self.proc, 'uptime').write_text('2901.00 0\n')
         ok, text = advise_of(checker)
-        self.assertTrue(ok, text)
+        self.assertEqual(ok, ic.AFTER_STEPS, text)
         self.assertIn('Do not power-cycle on the strength of this result', text)
         i1 = text.index('1. Stop the installer on every computer')
         i2 = text.index('2. Run the same command with --check-pop again')
@@ -2381,6 +2381,95 @@ class RoundEightCheckPop(unittest.TestCase):
         self.assertIsNone(_re.search(r'(^|[\s(])' + _re.escape(tempfile.gettempdir()) + '/', text))
         self.assertIn('<serial>', text)
         self.assertIn('<backups dir>', text)
+
+    def _run_in(self, replies, d, extra=()):
+        err, out = io.StringIO(), io.StringIO()
+        with mock.patch.object(ic, '_adb_out', side_effect=lambda exe, args, timeout=20: replies.get(tuple(args))), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as ctx:
+                ic.main(['--check-pop', '--backups', d, '--work', os.path.join(d, 'w')] + list(extra))
+        return ctx.exception.code, err.getvalue() + out.getvalue()
+
+    def _clean_facts(self, head):
+        return {'boot': '11111111-2222-3333-4444-555555555555', 'uptime': 10.0, 'running': False, 'marked': [],
+                'corrupted': [], 'claim': [], 'pending': [], 'misc_sha': ic.sha(head), 'misc_head': head[:1024]}
+
+    def test_round11_a_boot_command_is_reported_but_never_shown(self):
+        head = bytearray(ic.build_misc_image('a'))
+        head[:14] = b'boot-recovery\x00'
+        args = b'recovery\n--update_package=/cache/%s/update.zip\n\x00' % SERIAL.encode()
+        head[64:64 + len(args)] = args
+        with mock.patch.object(ic.FireOsSide, 'pop_state', return_value=self._clean_facts(bytes(head))):
+            code, text, _ = self._run(self.READY)
+        self.assertEqual(code, ic.CHECK_EXIT_DEFAULT)
+        self.assertIn('Fire OS left a boot command in misc', text)
+        for secret in (SERIAL, '--update_package', 'boot-recovery', '/cache/'):
+            self.assertNotIn(secret, text, secret)
+
+    def test_round11_an_unreadable_backup_is_unverified_and_redacted(self):
+        a_img = ic.build_misc_image('a')
+        with tempfile.TemporaryDirectory() as d:
+            bdir = os.path.join(d, SERIAL)
+            os.makedirs(bdir)
+            copy = os.path.join(bdir, 'misc.img')
+            pathlib.Path(copy).write_bytes(a_img)
+            os.chmod(copy, 0)
+            try:
+                if os.access(copy, os.R_OK):
+                    self.skipTest('running with permissions that read a mode-000 file')
+                with mock.patch.object(ic.FireOsSide, 'pop_state', return_value=self._clean_facts(a_img)):
+                    code, text = self._run_in(self.READY, d)
+            finally:
+                os.chmod(copy, 0o600)
+            self.assertEqual(code, ic.CHECK_EXIT_DEFAULT)
+            self.assertIn('could not be read', text)
+            for secret in (SERIAL, d, 'Permission', 'Errno'):
+                self.assertNotIn(secret, text, secret)
+            # A folder that cannot be listed: the same.
+            os.chmod(bdir, 0)
+            try:
+                with mock.patch.object(ic.FireOsSide, 'pop_state', return_value=self._clean_facts(a_img)):
+                    code, text = self._run_in(self.READY, d)
+            finally:
+                os.chmod(bdir, 0o700)
+            self.assertEqual(code, ic.CHECK_EXIT_DEFAULT)
+            self.assertNotIn(SERIAL, text)
+
+    def test_round11_a_stale_claim_slot_a_result_exits_5_not_0(self):
+        a_img = ic.build_misc_image('a')
+        facts = self._clean_facts(a_img)
+        facts['uptime'] = 2000.0
+        facts['claim'] = [['abcdef0123456789', facts['boot'], '100.00']]
+        with mock.patch.object(ic.FireOsSide, 'pop_state', return_value=facts), \
+                mock.patch.object(ic, 'known_misc_images', return_value={'a': {ic.sha(a_img)}, 'b': set()}):
+            code, text, _ = self._run(self.READY)
+        self.assertEqual(code, ic.CHECK_EXIT_AFTER_STEPS)
+        self.assertNotEqual(code, 0)
+        self.assertIn('1. Stop the installer on every computer', text)
+
+    def test_round11_installer_output_shows_the_home_folder_as_a_tilde(self):
+        with tempfile.TemporaryDirectory() as home:
+            with mock.patch.dict(os.environ, {'HOME': home}):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    ic.note('backup complete in %s/techo5-dot/backups/<serial>' % home)
+                    ic.step('done; key in %s/x/assistant.key' % home)
+                self.assertNotIn(home, out.getvalue())
+                self.assertIn('~/techo5-dot/backups/<serial>', out.getvalue())
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    ic.fail('backup folder %s/backups/G0/ is incomplete' % home)
+                self.assertNotIn(home, str(ctx.exception))
+                self.assertIn('~/backups/G0/', str(ctx.exception))
+
+    def test_round11_an_unexpected_error_is_redacted_and_exits_4(self):
+        def boom(self_):
+            raise RuntimeError('/home/someone/backups/%s/misc.img' % SERIAL)
+        with mock.patch.object(ic.FireOsSide, 'pop_state', boom):
+            code, text, _ = self._run(self.READY)
+        self.assertEqual(code, ic.CHECK_EXIT_NOT_READ)
+        self.assertIn('unexpected RuntimeError', text)
+        self.assertNotIn(SERIAL, text)
+        self.assertNotIn('/home/someone', text)
 
     def test_exit_status_3_for_the_default_and_0_for_a_verified_state(self):
         unknown = {'boot': None, 'uptime': None, 'running': None, 'marked': None, 'corrupted': None,

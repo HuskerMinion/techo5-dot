@@ -535,8 +535,14 @@ def rescue_setup(a, serial, console, pub, name):
         time.sleep(5)
         ip = address(console.run('techo5-net', 90))
     if not ip:
-        ip = address(console.run('killall udhcpc 2>/dev/null; sleep 1; [ -x /run/techo5/udhcpc.sh ] && '
-                                 'udhcpc -i wlan0 -s /run/techo5/udhcpc.sh -n -q -t 8 -T 3 >/dev/null 2>&1; ' + ADDRESS, 45))
+        # The one udhcpc start outside techo5-net sends the Dot's name too (DHCP option 12): the
+        # name written above as a DNS label, "techo5" if it is gone.
+        hn = ("h=$(tr 'A-Z' 'a-z' 2>/dev/null < %s/name | sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-//; s/-$//' | cut -c1-63); "
+              '[ -n "$h" ] || h=techo5; ' % STATE)
+        cmd = (hn + 'killall udhcpc 2>/dev/null; sleep 1; [ -x /run/techo5/udhcpc.sh ] && '
+               'udhcpc -i wlan0 -s /run/techo5/udhcpc.sh -n -q -t 8 -T 3 -x hostname:"$h" -F "$h" >/dev/null 2>&1; '
+               + ADDRESS)
+        ip = address(console.run(cmd, 45))
     if not ip:
         fail('the Dot did not get an address on Wi-Fi (%s); give --wifi with the network\'s name'
              % hide(first.strip(), wifi_key)[-200:])

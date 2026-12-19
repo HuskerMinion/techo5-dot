@@ -63,6 +63,17 @@ there.
   route with nothing written, and slot A still boots. The message names the volume; a slot-B-only volume can
   be emptied from a root shell on Fire OS with `ubiupdatevol --truncate /dev/ubi0_<N>`, then run again.
 
+## Untested routes
+
+Paths (a) and (b) write slot B by routes that have not been tested on a real unit yet, so the installer
+writes through them only with `--untested-route`. Without it, a Pop detected for path (a) or (b) gets a
+message saying so and nothing is written: if it is a factory 2023 Pop, unplug it and run the same command
+with nothing on fastboot or adb (the USB route, path c); otherwise report on the techo5-dot issue with the
+output of the same command with `--check-pop` (a Pop on Fire OS) or `--dry-run`. With `--untested-route`,
+the installer warns and asks before any write, and every check described below still runs. `--dry-run`
+reports which route would be taken and that it needs the flag; `--backup-only` writes nothing to flash and
+runs without it.
+
 ## How the two boot slots are laid out
 
 - **Slot A's boot chain stays stock and untouched.** Raw partitions `mtd0..mtd6` (`brhgptlk_0..3`,
@@ -201,7 +212,7 @@ Assistant under **Settings -> Devices & services -> Add integration -> ESPHome**
 
 ### Path (a): a Pop whose own fastboot is unlocked
 
-Not yet run on a unit (see "Which units"). Bring the Pop into its own fastboot the way your unlock does (or
+Not yet run on a unit; needs `--untested-route` (see "Untested routes"). Bring the Pop into its own fastboot the way your unlock does (or
 let the USB route land there), and run the same command. Every session must be the unit and the
 `version-bootloader` found at the start, still unlocked with consistent answers, and not TECHO5's slot-B
 U-Boot. Then:
@@ -217,7 +228,7 @@ U-Boot. Then:
 
 ### Path (b): a rooted Fire OS
 
-Not yet run on a unit (see "Which units"). With the Pop on adb with a root shell, run the same command;
+Not yet run on a unit; needs `--untested-route` (see "Untested routes"). With the Pop on adb with a root shell, run the same command;
 `--ro-fit` is not needed for this path. If root on the Pop comes from `su`, or adbd has to restart as root,
 add `--adb-root` to let the installer try them (it changes adb on the unit, writes no flash). The installer:
 

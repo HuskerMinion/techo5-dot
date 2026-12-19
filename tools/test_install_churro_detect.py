@@ -1561,7 +1561,7 @@ class RoundFourClaim(unittest.TestCase):
             time.sleep(0.1)
 
     def test_a_second_run_in_either_mode_is_refused_while_a_write_is_pending(self):
-        """[review]'s interleavings: a slow boot_b pending, then tee2 from another adbd run sharing the
+        """Interleavings: a slow boot_b pending, then tee2 from another adbd run sharing the
         stage, and from an su run with a stage of its own: both refused at the claim, before any staging
         folder is touched; one writer only; the pending image is untouched."""
         log = self._slow_writer(6)
@@ -1644,7 +1644,7 @@ class RoundFourClaim(unittest.TestCase):
             side.write_volume('tee2', b'T5C')
 
     def test_a_failed_status_publish_keeps_pending_and_blocks_reuse(self):
-        """[review] P2: mv failing leaves .rc.tmp and no .rc; PENDING must stay, the run waits (no rerun
+        """mv failing leaves .rc.tmp and no .rc; PENDING must stay, the run waits (no rerun
         advice), and neither this run nor a fresh one writes again until the claim is set aside on proof."""
         self._slow_writer(0)
         mv = os.path.join(self.bin, 'mv')
@@ -1692,7 +1692,7 @@ class RoundFourClaim(unittest.TestCase):
 
 class RoundFourBackupAndMisc(unittest.TestCase):
     def test_existing_backup_with_an_unreadable_volume_stops_plainly(self):
-        """Independent P3-4: an empty hash answer during the drift check is a plain stop naming the volume,
+        """An empty hash answer during the drift check is a plain stop naming the volume,
         not an IndexError."""
         with tempfile.TemporaryDirectory() as d:
             dev = {}

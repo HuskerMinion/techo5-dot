@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -103,6 +104,8 @@ def fake_fastboot(units):
             if args[1] == 'max-download-size':
                 return 0, 'max-download-size: 0x1e00000\nFinished.'
             ans = units[0][1][args[1]]
+            if callable(ans):
+                ans = ans()
             return (1 if 'FAILED' in ans else 0), ans
         return 0, 'OKAY\nFinished.'
     return run_fb, sent
@@ -699,7 +702,8 @@ class MainPaths(unittest.TestCase):
                 events.append(('write', vol))
                 return len(raw), ic.sha(raw)
 
-        def fake_backup(side, serial, backups_root, require_existing_stock=False):
+        def fake_backup(side, serial, backups_root, require_existing_stock=False, allow_misc_drift=False,
+                        current_misc_out=None):
             events.append(('backup',))
             if bl2_newer:
                 for name in ('brhgptlk_0', 'brhgptlk_1'):
@@ -1350,6 +1354,166 @@ class RoundTwoStillWriting(unittest.TestCase):
         msg = str(ctx.exception)
         self.assertIn('may still be writing', msg)
         self.assertNotIn('run the installer again (its backup', msg)
+
+
+class RoundThree(unittest.TestCase):
+    """Round-3 findings, each reproduced and shown fixed."""
+
+    setUp = MainPaths.setUp
+    _install_args = MainPaths._install_args
+    _stand_ins = MainPaths._stand_ins
+    _main = MainPaths._main
+    _patched = RoundTwo._patched
+    _mode_args = RoundTwo._mode_args
+
+    def test_p1_1_the_slot_is_enforced_on_the_facts_read_inside_flash(self):
+        """A then B between the session check before flash and the one inside it: never flashed. And the
+        read-back boot after misc selects B is not refused."""
+        reads = {'n': 0}
+
+        def slot():
+            reads['n'] += 1
+            return 'current-slot: %s\nFinished.' % ('a' if reads['n'] == 1 else 'b')
+        units = [(SERIAL, answers_of('unlocked-factory', **{'current-slot': slot}))]
+        run_fb, sent = fake_fastboot(units)
+        u = ic.UnitFastboot('fastboot', expected_serial=SERIAL)
+        with mock.patch.object(REAL_RAMLOADER, '_run_fb', run_fb), \
+                mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[SERIAL]):
+            u.verify_session(VER_FACTORY)
+            self.assertEqual(u.last_facts['current-slot'], 'a')
+            u.require_slot_a = True
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                u.flash('boot_b', b'\x01' * 4096)
+            self.assertIn("current-slot 'b'", str(ctx.exception))
+            self.assertFalse(any(a[0] == 'flash' for a in sent))
+            with tempfile.NamedTemporaryFile(suffix='.fit') as f:
+                f.write(b'\xd0\x0d\xfe\xed' + b'\x00' * 60)
+                f.flush()
+                u.boot_ram_fit(f.name)
+            self.assertTrue(any(a[0] == 'boot' for a in sent))
+
+    def test_p2_path_a_checks_the_whole_misc_before_writing_it(self):
+        det = ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-factory'))
+        with self._main(det) as (flashed, verified, _, _):
+            ic.main(self._install_args())
+        backup_misc = pathlib.Path(self.h.backups, SERIAL, 'misc.img').read_bytes()
+        want = bytearray(backup_misc)
+        want[0x360:0x368] = ic.MISC_RECORD_A_DEFAULT
+        self.assertEqual(verified[0][2], ic.MISC_RECORD_A_DEFAULT.hex())
+        self.assertEqual(verified[0][3]['misc'], (ic.VOLMAX['misc'], ic.sha(bytes(want))))
+
+    def test_p3_3_install_rebuilds_misc_from_the_current_copy(self):
+        for det in (ic.detection('none'), ic.detection('unlocked', serial=SERIAL, facts=facts_of('unlocked-factory'))):
+            stack, flashed, _, _, _ = self._patched(det)
+            drifted = bytearray(ic.build_misc_image('a'))
+            drifted[0x10] = 0x5A
+            with stack:
+                ret = ic.back_up_unit_ro.return_value
+                cur = os.path.join(self.h.backups, SERIAL, 'misc-20261219-000000-beef.img')
+                pathlib.Path(cur).write_bytes(bytes(drifted))
+
+                def backup(*args, **kw):
+                    self.assertTrue(kw.get('allow_misc_drift'))
+                    kw['current_misc_out'].append(cur)
+                    return ret
+                ic.back_up_unit_ro.side_effect = backup
+                ic.main(self._install_args())
+            misc = [f for f in flashed if f[0] == 'misc']
+            self.assertEqual(misc[0][2], ic.sha(ic.build_misc_image('b', bytes(drifted))), det['state'])
+
+    def test_p3_4_an_odd_reply_in_amazons_fastboot_points_to_the_usb_route(self):
+        odd = answers_of('issue141-locked', unlock_status="getvar:unlock_status FAILED (remote: 'Value not set')")
+        run_fb, _ = fake_fastboot([(SERIAL, odd)])
+        with mock.patch.object(shutil, 'which', return_value='/usr/bin/fastboot'), \
+                mock.patch.object(ic, '_adb_out', return_value='%s\tfastboot' % SERIAL), \
+                mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=[SERIAL]), \
+                mock.patch.object(REAL_RAMLOADER, '_run_fb', run_fb):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.probe_unit()
+        self.assertIn('path c', str(ctx.exception))
+        self.assertIn('unplug its power', str(ctx.exception))
+
+
+class RoundThreeWrites(unittest.TestCase):
+    """P1-2 and P3-1: a start whose answer is lost is waited on, never started again; an unfinished write
+    keeps its status folder; nothing else is written while it may be running, in this run or the next."""
+
+    VOLS = FireOsShellOnFixtures.VOLS
+    setUp = FireOsShellOnFixtures.setUp
+    _side = FireOsShellOnFixtures._side
+
+    def _slow_writer(self, seconds):
+        log = os.path.join(self.d, 'starts')
+        upd = os.path.join(self.bin, 'ubiupdatevol')
+        pathlib.Path(upd).write_text(
+            '#!/bin/sh\necho start >> %s\nsleep %s\n'
+            'dst="$T5_DEV/${1##*/}"\nn=$(cat "$T5_SYS/class/ubi/ubi0/${1##*/}/reserved_ebs")\n'
+            'cat "$2" > "$dst"\nsz=$(wc -c < "$2")\n'
+            'head -c $(( n * 4 - sz )) /dev/zero | tr "\\000" "\\377" >> "$dst"\n' % (log, seconds))
+        return log
+
+    def _lose_start_answer(self, side):
+        orig = side.run
+
+        def run(script, what, timeout):
+            out = orig(script, what, timeout)
+            if what.startswith('starting ubiupdatevol'):
+                techo5lib.fail('adb: device offline')
+            return out
+        side.run = run
+
+    def test_lost_start_answer_is_waited_on_not_restarted(self):
+        log = self._slow_writer(0.3)
+        self._lose_start_answer(self.side)
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, boot_b=self.ebs['boot_b'])):
+            self.side.write_volume('boot_b', b'BOOTB-IMG')
+        self.assertEqual(pathlib.Path(log).read_text().split(), ['start'])
+        self.assertIsNone(self.side.pending)
+        self.assertFalse(os.path.exists(self.side.stage))
+
+    def test_unfinished_write_keeps_its_status_and_blocks_further_writes(self):
+        log = self._slow_writer(2)
+        self._lose_start_answer(self.side)
+        orig = ic.FireOsSide._ubiupdatevol
+
+        def short(self_, vol, node, remote, timeout=300):
+            return orig(self_, vol, node, remote, timeout=0.4)
+        with mock.patch.object(ic.FireOsSide, '_ubiupdatevol', short), \
+                mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, boot_b=self.ebs['boot_b'], tee2=self.ebs['tee2'])):
+            with self.assertRaises(ic.StillWriting) as ctx:
+                self.side.write_volume('boot_b', b'BOOTB-IMG')
+            msg = str(ctx.exception)
+            self.assertIn('may still be writing', msg)
+            self.assertIn('PENDING', msg)
+            self.assertNotIn('backed-up misc back', msg)
+            self.assertNotIn('run the installer again (its backup', msg)
+            self.assertTrue(os.path.exists(os.path.join(self.side.stage, 'PENDING')))
+            # This run writes nothing more while it may be running.
+            with self.assertRaises(techo5lib.Fail) as ctx2:
+                self.side.write_volume('tee2', b'T5C')
+            self.assertIn('may still be running', str(ctx2.exception))
+            # Nor does a new run (a fresh side) while PENDING is there.
+            fresh = self._side('adbd')
+            with self.assertRaises(techo5lib.Fail) as ctx3:
+                fresh.write_volume('tee2', b'T5C')
+            self.assertIn('PENDING', str(ctx3.exception))
+        self.assertEqual(pathlib.Path(log).read_text().split(), ['start'])
+        # The status the message points to does appear, and the writer clears PENDING itself.
+        for _ in range(60):
+            if os.path.exists(os.path.join(self.side.stage, 'boot_b.rc')):
+                break
+            time.sleep(0.1)
+        self.assertEqual(pathlib.Path(self.side.stage, 'boot_b.rc').read_text().strip(), '0')
+        for _ in range(20):
+            if not os.path.exists(os.path.join(self.side.stage, 'PENDING')):
+                break
+            time.sleep(0.1)
+        self.assertFalse(os.path.exists(os.path.join(self.side.stage, 'PENDING')))
+        # Once finished, a new run may write again.
+        with mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, tee2=self.ebs['tee2'])):
+            self._slow_writer(0)
+            fresh = self._side('adbd')
+            fresh.write_volume('tee2', b'T5C')
 
 
 if __name__ == '__main__':

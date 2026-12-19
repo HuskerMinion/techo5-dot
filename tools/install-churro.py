@@ -1191,6 +1191,7 @@ class RamLoader:
         with private_snapshot(image_source, vol) as (snap, size, digest):
             check_flash_volume(vol, size)
             self.verify_session(self.expected_version)
+            self._check_write(vol)
             _, hs = self.getvar_raw('has-slot:' + vol)
             hs_lines = [l.strip() for l in hs.splitlines()]
             if ('has-slot:%s: no' % vol) not in hs_lines and "FAILED (remote: 'Variable not implemented')" not in hs:
@@ -1214,6 +1215,10 @@ class RamLoader:
                 fail('fastboot flash %s failed (exit %d: %s); do NOT retry in this session — %s'
                      % (vol, rc, clean[-300:], self.retry_hint))
             return size, digest
+
+    def _check_write(self, vol):
+        """Called on the facts of the session check made inside flash, just before the write. The RAM
+        access loader has nothing more to check here."""
 
     def boot_ram_fit(self, fit_path):
         with private_snapshot(fit_path, 'RAM kernel FIT') as (snap, size, digest):
@@ -1514,7 +1519,12 @@ def probe_unit(fastboot_exe='fastboot', adb_exe='adb', allow_root_change=False):
         listing = _adb_out(fastboot_exe, ['devices'], timeout=20)
         if listing:
             rl = RamLoader(fastboot_exe)
-            facts = rl.peek()
+            try:
+                facts = rl.peek()
+            except techo5lib.Fail as e:
+                fail('%s. If this Pop is sitting in its own (Amazon) fastboot, unplug its power, run the '
+                     'installer again with nothing on fastboot, and plug it in when asked: that is the USB '
+                     'route (path c); %s' % (e, DOCS_HINT))
             return detection(classify_fastboot(facts), serial=rl.serial, facts=facts)
     if shutil.which(adb_exe):
         state, ser, mode, props = probe_adb(adb_exe, allow_root_change)
@@ -1536,14 +1546,15 @@ class UnitFastboot(RamLoader):
     # factory uboot_a that slot_b_loader_for_unlocked requires.
     require_slot_a = False
 
-    def flash(self, vol, image_source):
+    def _check_write(self, vol):
+        """On the facts of the session check flash itself just made (not an earlier one): with
+        require_slot_a, current-slot must be a. boot_ram_fit does not call this, so the read-back after
+        misc selects B is not refused."""
         if self.require_slot_a:
-            self.verify_session(self.expected_version)
             slot = self.last_facts.get('current-slot')
             if slot not in ('a', '_a'):
                 fail('fastboot reports current-slot %r, not a, before writing %s; nothing more was written'
                      % (slot, vol))
-        return RamLoader.flash(self, vol, image_source)
 
     def verify_session(self, expected_version):
         """Every session and every flash/boot: the one Pop, the serial pinned since detection, still
@@ -2027,14 +2038,16 @@ class _SshSide:
 def misc_drift_outside_record(backed_up_path, current_path, bdir, serial, allow=False):
     """misc is rebuilt from the backed-up misc.img with only its +0x360 boot record changed. If the
     unit's misc now differs from that backup anywhere else, rewriting it would put old bytes back over
-    the current ones, so an install stops. With allow (--select-a, --restore: getting back to slot A),
-    the run goes on and misc is rebuilt from the current copy instead. Returns whether it drifted."""
+    the current ones. Without allow the run stops; with allow (what main and path (b) pass, in every
+    mode) it goes on and misc is rebuilt from the fresh current copy instead, so the bytes outside the
+    record are the unit's own as they are now. Returns whether it drifted."""
     old = pathlib.Path(backed_up_path).read_bytes()
     cur = pathlib.Path(current_path).read_bytes()
     if len(old) != len(cur) or old[:0x360] != cur[:0x360] or old[0x368:] != cur[0x368:]:
         if allow:
-            note('misc changed outside its boot record since the backup; slot A is selected from the '
-                 'current copy (%s), not the old one' % os.path.basename(current_path))
+            note('misc changed outside its boot record since the backup (Fire OS writes there, for example '
+                 'before a recovery reboot); misc is rebuilt from the current copy (%s), checked against the '
+                 'unit, with only the boot record changed' % os.path.basename(current_path))
             return True
         fail('misc on the unit changed outside its boot record since %s/misc.img was taken (the current '
              'copy is kept beside it as %s); stopping before any write rather than writing old bytes back'
@@ -2227,7 +2240,7 @@ done
 FIREOS_UPDATE_SERVICES = ('update_engine', 'update_verifier')
 INIT_SVC_STATES = frozenset({'', 'running', 'stopped', 'stopping', 'restarting'})
 FIREOS_READ_TOOLS = ('cat', 'cut', 'dd', 'head', 'od', 'sha256sum', 'tail', 'tr', 'wc')
-FIREOS_WRITE_TOOLS = ('ubiupdatevol', 'nohup', 'setsid', 'chmod', 'mkdir', 'rm', 'getprop', 'setprop')
+FIREOS_WRITE_TOOLS = ('ubiupdatevol', 'nohup', 'setsid', 'chmod', 'mkdir', 'mv', 'rm', 'getprop', 'setprop')
 
 
 def verify_written_ro(host, identity, known_hosts, serial, backup_sums, misc_record_hex, expected_volumes):
@@ -2281,6 +2294,7 @@ class FireOsSide:
         # adbd as root pushes as root, into memory; with su, adb push runs as adb's own shell user, so the
         # folder is that user's (made without su) and root reads from it.
         self.stage = '/dev/techo5-churro' if root.mode == 'adbd' else '/data/local/tmp/techo5-churro'
+        self.pending = None
 
     def verify_serial(self):
         got = self.root.run('getprop ro.serialno', 'reading the unit serial', 20).strip()
@@ -2406,7 +2420,22 @@ class FireOsSide:
             fail('no UBI volume %s on the Pop' % vol)
         return '/dev/' + node
 
+    def _pending_hint(self):
+        return ('Leave the Pop powered and wait; the write is over when %s/PENDING is gone and %s/<volume>.rc '
+                'holds its exit status, and no UBI volume shows upd_marker 1 under /sys/class/ubi/ubi0. '
+                'Then run the installer again' % (self.stage, self.stage))
+
     def _stage_dir(self):
+        """A fresh staging folder, refused while a write started earlier (this run or an earlier one)
+        may still be running: its status is kept in the folder until it is known."""
+        if self.pending:
+            fail('the write of %s may still be running; nothing more is written. %s'
+                 % (self.pending, self._pending_hint()))
+        left = self.run('if [ -e %s/PENDING ]; then cat %s/PENDING; fi' % (self.stage, self.stage),
+                        'checking for an unfinished write', 20).strip()
+        if left:
+            fail('an earlier ubiupdatevol of %s may still be running (%s/PENDING is there); nothing was '
+                 'written. %s' % (left, self.stage, self._pending_hint()))
         script = 'rm -rf %s && mkdir -p %s && chmod 700 %s' % (self.stage, self.stage, self.stage)
         if self.root.mode == 'su':
             self.root.run_plain(script, 'preparing a staging folder', 20)
@@ -2424,11 +2453,20 @@ class FireOsSide:
 
     def _ubiupdatevol(self, vol, node, remote, timeout=300):
         """ubiupdatevol run apart from the adb session (nohup setsid, in the background) so a USB drop or
-        an adb restart cannot cut the write in half; its exit status is polled from a file."""
+        an adb restart cannot cut the write in half. A PENDING marker is written before the start and
+        removed by the writer itself after it leaves its exit status in <vol>.rc. If the answer to the
+        start is lost, the write is taken as possibly started: it is polled, never started again."""
         rc_file = '%s/%s.rc' % (self.stage, vol)
-        inner = 'ubiupdatevol %s %s > %s.out 2>&1; echo $? > %s' % (node, remote, rc_file, rc_file)
-        self.run('rm -f %s\nnohup setsid sh -c %s </dev/null >/dev/null 2>&1 &\n' % (rc_file, shlex.quote(inner)),
-                 'starting ubiupdatevol ' + vol, 30)
+        marker = '%s/PENDING' % self.stage
+        inner = ('ubiupdatevol %s %s > %s.out 2>&1; echo $? > %s.tmp && mv %s.tmp %s; rm -f %s'
+                 % (node, remote, rc_file, rc_file, rc_file, rc_file, marker))
+        self.pending = vol
+        try:
+            self.run('rm -f %s\necho %s > %s\nnohup setsid sh -c %s </dev/null >/dev/null 2>&1 &\n'
+                     % (rc_file, vol, marker, shlex.quote(inner)), 'starting ubiupdatevol ' + vol, 30)
+        except techo5lib.Fail as e:
+            note('the answer to starting ubiupdatevol %s was lost (%s); waiting on it as though it started'
+                 % (vol, e))
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             time.sleep(self.poll_s)
@@ -2437,14 +2475,13 @@ class FireOsSide:
             except techo5lib.Fail:
                 continue
             if got:
+                self.pending = None
                 if got != '0':
                     fail('ubiupdatevol %s exited %s' % (vol, got))
                 return
         raise StillWriting(
             'ubiupdatevol %s did not finish in %d seconds and may still be writing. Do NOT restart or unplug '
-            'the Pop and do not run the installer again yet: wait, then check on the unit that %s exists '
-            '(the exit status) and that no UBI volume shows upd_marker 1 under /sys/class/ubi/ubi0'
-            % (vol, timeout, rc_file))
+            'the Pop, and do not run the installer again yet. %s' % (vol, int(timeout), self._pending_hint()))
 
     def write_volume(self, vol, image_source):
         """Stage the image (mode 0600 in a 0700 folder), check its hash on the unit, write it with
@@ -2486,7 +2523,10 @@ class FireOsSide:
                          'again (its backup is kept)' % e)
                 note('verified ' + out.strip().splitlines()[-1][3:])
             finally:
-                self._remove_stage()
+                if self.pending:
+                    note('the staging folder %s is kept: it holds the status of the unfinished write' % self.stage)
+                else:
+                    self._remove_stage()
             return size, digest
 
 
@@ -3185,7 +3225,7 @@ def main(argv=None):
     current_misc = []
     bdir, backup_sums, live_misc_rec = back_up_unit_ro(
         ro_ip, a.identity, ro_known, serial, a.backups, require_existing_stock=a.restore,
-        allow_misc_drift=a.select_a or a.restore, current_misc_out=current_misc,
+        allow_misc_drift=True, current_misc_out=current_misc,
     )
 
     if a.backup_only:
@@ -3303,8 +3343,15 @@ def main(argv=None):
         step('4. mandatory read-only flash readback verification (before first flash boot)')
         flash_loader.boot_ram_fit(a.ro_fit)
         ro_ip2, ro_known2 = start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, ro_host_priv, ro_host_pub)
+        first_check = dict(written_meta)
+        if misc_after:
+            # misc as it must still be before it is written: the unit's misc with the record read at the
+            # backup, checked whole, as path (b) does.
+            expected_misc = bytearray(unit_misc)
+            expected_misc[0x360:0x368] = bytes.fromhex(live_misc_rec)
+            first_check['misc'] = (VOLMAX['misc'], sha(bytes(expected_misc)))
         verify_written_ro(ro_ip2, a.identity, ro_known2, serial, backup_sums,
-                          live_misc_rec if misc_after else misc_rec, written_meta)
+                          live_misc_rec if misc_after else misc_rec, first_check)
         if misc_after:
             step("4b. writing misc last through the Pop's own unlocked fastboot, then the same read-back")
             misc_loader = UnitFastboot('fastboot', expected_serial=serial)
@@ -3368,13 +3415,15 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
     step('2. mandatory flash backup from the rooted Fire OS (reads only)')
     side.verify_serial()
     side.check_ready(writing=not a.backup_only)
-    bdir, backup_sums, live_misc_rec = back_up_unit(side, serial, a.backups)
+    current_misc = []
+    bdir, backup_sums, live_misc_rec = back_up_unit(side, serial, a.backups, allow_misc_drift=True,
+                                                    current_misc_out=current_misc)
     if a.backup_only:
         step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
         return
     refuse_unsupported_chain(bdir)
 
-    unit_misc = pathlib.Path(os.path.join(bdir, 'misc.img')).read_bytes()
+    unit_misc = pathlib.Path(current_misc[-1] if current_misc else os.path.join(bdir, 'misc.img')).read_bytes()
     if not misc_record_selects_a(live_misc_rec):
         fail('misc does not select slot A (%s) although Fire OS runs from slot A; nothing was written'
              % live_misc_rec)

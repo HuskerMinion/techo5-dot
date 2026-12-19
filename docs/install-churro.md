@@ -51,8 +51,12 @@ microphones, speaker amplifier, LED bar, buttons, thermal sensors, and hardware 
   directly into a port on your computer rather than through a hub, because MediaTek BL2's `0e8d:2000`
   download window is open for under a second at power-on.
   - Soldering D+, D-, and GND to a short pigtailed micro-USB or USB-A lead routed out under the foot edge
-    lets you keep USB reachable after reassembly; 3D-printable pogo-pin and Dupont pad guides for the
-    C2H4R9 pad array also exist (keep probes completely still during writes).
+    lets you keep USB reachable after reassembly.
+  - **Without soldering:** a 3D-printable
+    [pogo-pin guide](https://makerworld.com/en/models/3844095-echo-pop-pogo-pin-guide) on MakerWorld holds
+    spring pins against the same pads (we haven't printed it ourselves). Leave the 5 V wire off with it too,
+    and keep the pins completely still while the installer runs: a pad that loses contact mid-write is a
+    write that stops partway.
 - **Linux (x86_64 or arm64)** with:
   - Python 3, `uv`, `ssh`, and an SSH key pair (`ssh-keygen -t ed25519`),
   - Android `fastboot` **34.0.x** (`android-sdk-platform-tools` / platform-tools 34.0.4 or 34.0.5; the

@@ -45,6 +45,11 @@ everything on your computer from Amazon's public 8349 OTA, which it fetches from
     anything else, then solder black to TM92 (top right, ground), white to TM49 (middle right, D−) and
     green to TM48 (bottom right, D+). It only has to be done once.
     [Their photo of the result](https://github.com/user-attachments/assets/42183f12-cee0-4b51-b292-89a27f09810d).
+  - **Without soldering:** a 3D-printable
+    [solderless pogo-pin USB adapter](https://makerworld.com/en/models/3855696-echo-dot-4th-gen-solderless-pogo-pin-usb-adapter)
+    on MakerWorld holds spring pins against the same pads (we haven't printed it ourselves). Cover TM91
+    and leave the 5 V wire off with it too, and keep the pins still while the installer runs: a pad that
+    loses contact mid-write is a write that stops partway.
 - Optional but useful: a **1.8 V** USB-serial adapter on **J6** (base side, left edge, near U19): the end
   pad nearest the LED ring is TX, 921600 8N1; the far end is GND; the middle is not the console.
 - **Linux** with Python 3, `fastboot`, `mksquashfs` (squashfs-tools), `cpio`, `uv` and an SSH key.

@@ -253,12 +253,18 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
    A `PENDING` recorded before the Pop last restarted has no writer; `--check-pop` names it as safe to
    delete, and it does not stop the USB route.
    If an install stopped without giving its claim back (a cable bump, a host that slept, an installer that
-   was killed), its claim stays until the Pop restarts. The install refreshes a heartbeat in its claim at
-   least every 30 seconds; when that heartbeat is more than 15 minutes of Pop uptime old and every other
-   check holds with `misc` reading slot A, `--check-pop` says to make sure the installer is not running on
-   any computer and then that power-cycling is safe (it starts slot A and clears the claim). The heartbeat is
-   used for this advice only; nothing takes or deletes a claim because of it. Without a backup folder for
-   the Pop's serial under `--backups`, `misc` cannot be verified and the check says so.
+   was killed), its claim stays until the Pop restarts. A running install refreshes a heartbeat in its claim
+   when it sends commands to the Pop (no more often than every 30 seconds); a stopped one does not. When that
+   heartbeat is more than 15 minutes of Pop uptime old and every other check holds with `misc` reading slot
+   A, `--check-pop` does not say to power-cycle; it gives these steps, in this order:
+   1. Stop the installer on every computer that may be running it, including one that is asleep or paused
+      (close it): a computer that wakes up resumes its install.
+   2. Run the same command with `--check-pop` again.
+   3. Power-cycle only if that new check, made after step 1, gives the same result (exit status 0). If any
+      installer ran or resumed during or after it, discard it and start again from step 1.
+   The heartbeat is used for this advice only; nothing takes or deletes a claim because of it. Without a
+   backup folder for the Pop's serial under `--backups`, `misc` cannot be verified and the check says so.
+   `--check-pop`'s output is meant to be shared: it shows no serial, local path, boot ID or claim token.
    `--check-pop` exits with status 0 for one of the checked states, 3 for the default advice, and 4 when the
    Pop could not be read at all (no Pop or no root shell on adb).
    `--backup-only` takes the claim too. Each image is staged in a `0700` folder as a `0600` file, checked by SHA-256 on

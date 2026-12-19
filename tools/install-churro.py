@@ -1528,18 +1528,80 @@ def refuse_if_fireos_install_left(adb_exe, serial):
     USB route would ask for the power to be pulled. That happens when root is not found again, for example
     without --adb-root. If the check cannot be made, the run stops too."""
     out = _adb_out(adb_exe, ['-s', serial, 'shell',
-                             'for f in %s %s; do [ -e "$f" ] && echo "SEEN $f"; done; echo CHECKED'
+                             'echo "BOOT $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; '
+                             'for f in %s %s; do [ -e "$f" ] && echo "SEEN $f $(cat "$f" 2>/dev/null | head -n 1)"; '
+                             'done; echo CHECKED'
                              % (CLAIM_DIR, ' '.join(d + '/PENDING' for d in FIREOS_STAGES))])
     if out is None or 'CHECKED' not in out:
         fail('this Pop runs Fire OS, and the installer could not check it for an earlier install\'s claim or '
              'unfinished write before the USB route, which asks for its power to be pulled. Nothing was done. If '
-             'you installed it from Fire OS before, run the same command again with --adb-root; %s' % DOCS_HINT)
-    seen = [l.split(' ', 1)[1] for l in out.splitlines() if l.startswith('SEEN ')]
+             'you installed it from Fire OS before, leave the Pop powered and check it with the same command and '
+             '--check-pop (add --adb-root if root comes from su); %s' % DOCS_HINT)
+    boot = ''.join(l[5:].strip() for l in out.splitlines() if l.startswith('BOOT '))
+    seen = []
+    for line in out.splitlines():
+        if not line.startswith('SEEN '):
+            continue
+        parts = line.split()
+        path, rec = parts[1], parts[2:]
+        # A PENDING recorded under another boot ID has no writer (su mode's folder survives restarts).
+        if path.endswith('/PENDING') and len(rec) >= 2 and re.fullmatch(r'[0-9a-f-]{8,64}', boot or '') \
+                and rec[1] != boot:
+            note('%s was left by an install before the Pop last restarted; no write of it can be running, '
+                 'and the file is safe to delete' % path)
+            continue
+        seen.append(path)
     if seen:
         fail('this Pop runs Fire OS and shows an earlier install from Fire OS (%s): a write may still be running, '
              'so the USB route, which asks for the power to be pulled, is not taken. Nothing was done. Leave the '
-             'Pop powered and run the same command again with --adb-root (or --backup-only --adb-root): it '
-             'reports what the unit shows; %s' % (', '.join(seen), DOCS_HINT))
+             'Pop powered and check it with the same command and --check-pop (add --adb-root if root comes from '
+             'su): it only reads and reports what the unit shows; %s' % (', '.join(seen), DOCS_HINT))
+
+
+NO_CHECK_ADVICE = ('Leave the Pop powered and do not restart it; ask for help in the TECHO5 issues with this output')
+
+
+def run_check_pop(a):
+    """--check-pop: what the Pop shows, over adb only and with read commands only (getprop, id, and the
+    POP_STATE_SH reads, through su only with --adb-root). It never uploads, writes, restarts adb or takes the
+    USB route: when there is no Pop to read on adb, or no root shell to read it with, it says so and stops."""
+    step('checking the Pop over adb (reads only)')
+    listing = _adb_out(a.adb, ['devices'])
+    if listing is None:
+        fail('adb did not answer, so nothing could be checked. ' + NO_CHECK_ADVICE)
+    units = [line.split() for line in listing.splitlines()[1:] if len(line.split()) >= 2]
+    ready = [u[0] for u in units if u[1] == 'device']
+    if not ready:
+        fail('no device is ready on adb (%s), so nothing could be checked. %s'
+             % (', '.join('%s' % u[1] for u in units) or 'none listed', NO_CHECK_ADVICE))
+    pops = [ser for ser in ready if _adb_out(a.adb, ['-s', ser, 'shell', 'getprop ro.product.device']) == PRODUCT]
+    if len(pops) != 1:
+        fail('%s Echo Pops are ready on adb, so nothing was checked; leave only the one to check plugged in. %s'
+             % (len(pops), NO_CHECK_ADVICE))
+    ser = pops[0]
+    if not SERIAL_RE.fullmatch(ser):
+        fail('adb reported a malformed serial. ' + NO_CHECK_ADVICE)
+    if _adb_out(a.adb, ['-s', ser, 'shell', 'id -u']) == '0':
+        mode = 'adbd'
+    elif a.adb_root and _adb_out(a.adb, ['-s', ser, 'shell', "su -c 'id -u'"]) == '0':
+        mode = 'su'
+    else:
+        fail('the Pop on adb gives no root shell, which the check needs to read misc and the UBI state (if root '
+             'comes from su, add --adb-root). Nothing could be checked. ' + NO_CHECK_ADVICE)
+    side = FireOsSide(AdbRoot(ser, a.adb, mode), ser)
+    side.backup_dir = os.path.join(a.backups, ser)
+    facts = side.pop_state()
+    for k in ('boot', 'running', 'marked', 'corrupted', 'claim', 'pending', 'misc_sha'):
+        note('%-10s %s' % (k, 'unknown' if facts[k] is None else facts[k]))
+    if facts['misc_head'] is not None and len(facts['misc_head']) >= 0x368:
+        note('%-10s %s' % ('misc slot', facts['misc_head'][0x360:0x368].hex()))
+    for p in facts.get('pending') or []:
+        if len(p) >= 3 and facts.get('boot') and p[2] != facts['boot']:
+            note('%s/PENDING was left before the Pop last restarted: no write of it can be running, and the file '
+                 'is safe to delete' % p[0])
+    verified, text = advise(facts, known_misc_images(side.backup_dir))
+    step(text)
+    return verified
 
 
 def probe_unit(fastboot_exe='fastboot', adb_exe='adb', allow_root_change=False):
@@ -2367,48 +2429,175 @@ if [ -n "$busy" ]; then echo "$busy"; else echo IDLE; fi
 '''
 
 
-# What state_advice reads first: a ubiupdatevol process, volumes marked mid-update (by name), and each
-# staging folder's PENDING with its recorded boot ID and whether its writer process is still there.
-LIVE_STATE_SH = r'''
+# Everything the advice is built from, read in one go and read only: the boot ID, a ubiupdatevol process,
+# UBI volumes marked mid-update or corrupted, the claim and its boot ID, PENDING in either root mode's
+# staging folder, and misc (its whole SHA-256 and its first 1 KiB). Each scan ends with an OK line, so a
+# scan that did not run is told apart from one that found nothing.
+POP_STATE_SH = VOL_FUNCS_SH + r'''
 P="${T5_PROC:-/proc}"
-SYS="${T5_SYS:-/sys}"
-for c in "$P"/[0-9]*/comm; do
-	[ "$(cat "$c" 2>/dev/null)" = ubiupdatevol ] && echo RUNNING
-done
+echo "BOOT $(cat "$P/sys/kernel/random/boot_id")"
+ls "$P" >/dev/null && {
+	for c in "$P"/[0-9]*/comm; do
+		[ "$(cat "$c" 2>/dev/null)" = ubiupdatevol ] && echo RUNNING
+	done
+	echo PROCSCAN_OK
+}
+ubi_ok=1
 for v in "$SYS"/class/ubi/ubi0/ubi0_*; do
 	[ -d "$v" ] || continue
-	[ "$(cat "$v/upd_marker" 2>/dev/null)" = 0 ] || echo "MARKED $(cat "$v/name" 2>/dev/null)"
+	n=$(cat "$v/name") || ubi_ok=0
+	m=$(cat "$v/upd_marker") || ubi_ok=0
+	c=$(cat "$v/corrupted") || ubi_ok=0
+	[ "$m" = 0 ] || echo "MARKED $n"
+	[ "$c" = 0 ] || echo "CORRUPTED $n"
 done
-for d in %s; do
-	[ -e "$d/PENDING" ] || continue
-	pid=$(cat "$d/PENDING.pid" 2>/dev/null || true)
-	alive=GONE
-	[ -n "$pid" ] && [ -d "$P/$pid" ] && alive=ALIVE
-	echo "PENDING $d $(cat "$d/PENDING" 2>/dev/null) $alive"
+[ "$ubi_ok" = 1 ] && echo UBISCAN_OK
+if [ -e %(claim)s ]; then echo "CLAIM $(cat %(claim)s/owner 2>/dev/null)"; else echo NOCLAIM; fi
+for d in %(stages)s; do
+	[ -e "$d/PENDING" ] && echo "PENDING $d $(cat "$d/PENDING" 2>/dev/null)"
 done
+echo STAGESCAN_OK
+mn=$(volnode misc) && {
+	h=$(sha256sum "$DEV/$mn" | cut -d' ' -f1)
+	[ -n "$h" ] && echo "MISCSHA $h"
+	echo "HEAD $(dd if="$DEV/$mn" bs=1024 count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \n')"
+}
 true
 '''
-# What state_advice reads once nothing is writing: UBI volumes marked corrupted; for each staging folder
-# holding a misc image, its exit status and a whole read-back of misc against that image; an unpublished
-# status; and the first 1 KiB of misc (the bootloader message and the +0x360 slot record).
-MISC_STATE_SH = VOL_FUNCS_SH + r'''
-for v in "$SYS"/class/ubi/ubi0/ubi0_*; do
-	[ -d "$v" ] || continue
-	[ "$(cat "$v/corrupted" 2>/dev/null)" = 0 ] || echo "CORRUPTED $(cat "$v/name" 2>/dev/null)"
-done
-for d in %s; do
-	[ -e "$d/misc.rc.tmp" ] && echo "TMP $d"
-	if [ -e "$d/misc.img" ]; then
-		rc=$(cat "$d/misc.rc" 2>/dev/null || true)
-		sz=$(wc -c < "$d/misc.img" | tr -d ' ')
-		h=$(sha256sum "$d/misc.img" | cut -d' ' -f1)
-		if ( vol_check misc "$sz" "$h" ) >/dev/null 2>&1; then rb=OK; else rb=BAD; fi
-		echo "STAGED $d ${rc:-} $rb"
-	fi
-done
-mn=$(volnode misc)
-echo "HEAD $(dd if="$DEV/$mn" bs=1024 count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \n')"
-'''
+
+
+def parse_pop_state(text):
+    """POP_STATE_SH's answer as facts. A scan that did not report OK leaves its facts None (unknown)."""
+    f = {'boot': None, 'running': None, 'marked': None, 'corrupted': None, 'claim': None,
+         'pending': None, 'misc_sha': None, 'misc_head': None}
+    lines = (text or '').splitlines()
+    kv = {}
+    for line in lines:
+        k, _, v = line.partition(' ')
+        kv.setdefault(k, []).append(v.strip())
+    if kv.get('BOOT') and re.fullmatch(r'[0-9a-f-]{8,64}', kv['BOOT'][0]):
+        f['boot'] = kv['BOOT'][0]
+    if 'PROCSCAN_OK' in kv:
+        f['running'] = 'RUNNING' in kv
+    if 'UBISCAN_OK' in kv:
+        f['marked'] = kv.get('MARKED', [])
+        f['corrupted'] = kv.get('CORRUPTED', [])
+    if 'NOCLAIM' in kv:
+        f['claim'] = []
+    elif 'CLAIM' in kv:
+        f['claim'] = [kv['CLAIM'][0].split()]
+    if 'STAGESCAN_OK' in kv:
+        f['pending'] = [v.split() for v in kv.get('PENDING', [])]
+    if kv.get('MISCSHA') and re.fullmatch(r'[0-9a-f]{64}', kv['MISCSHA'][0]):
+        f['misc_sha'] = kv['MISCSHA'][0]
+    if kv.get('HEAD'):
+        try:
+            f['misc_head'] = bytes.fromhex(kv['HEAD'][0])
+        except ValueError:
+            pass
+    return f
+
+
+def known_misc_images(bdir):
+    """SHA-256 of the whole-misc images this installer can account for, from misc copies kept in the
+    unit's backup folder (each checked against the unit when it was pulled): the copy itself, and the
+    slot-A and slot-B images build_misc_image makes from it. {'a': set, 'b': set}."""
+    known = {'a': set(), 'b': set()}
+    if not bdir or not os.path.isdir(bdir):
+        return known
+    for name in sorted(os.listdir(bdir)):
+        if not (name == 'misc.img' or (name.startswith('misc-') and name.endswith('.img'))):
+            continue
+        path = os.path.join(bdir, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        raw = pathlib.Path(path).read_bytes()
+        if len(raw) != LEB_SIZE:
+            continue
+        for slot in ('a', 'b'):
+            try:
+                img = build_misc_image(slot, raw)
+            except techo5lib.Fail:
+                continue
+            known[slot].add(sha(img))
+        rec = raw[0x360:0x368].hex()
+        if misc_record_selects_a(rec):
+            known['a'].add(sha(raw))
+        elif misc_record_selects_b(rec):
+            known['b'].add(sha(raw))
+    return known
+
+
+def advise(f, known):
+    """The one place recovery advice is decided. It fails closed: every state gets the default (leave the
+    Pop powered, do not restart, run --check-pop, ask for help) unless all of these are known to hold: a
+    scan of processes finds no ubiupdatevol; no PENDING from this boot in either staging folder; no claim
+    other than one from an earlier boot; no UBI volume marked mid-update or corrupted; misc read whole and
+    its SHA-256 one this installer can account for; no boot command in misc. Then exactly two states may
+    say more: misc selects slot A (power-cycling starts Fire OS), or misc selects slot B and is the exact
+    image the installer writes for slot B (the next start is TECHO5). Returns (verified, text)."""
+    found = []
+    ok = True
+    if f.get('boot') is None:
+        ok = False
+        found.append('boot ID not read')
+    if f.get('running') is not False:
+        ok = False
+        found.append('a ubiupdatevol process is running' if f.get('running') else 'processes not checked')
+    pend = f.get('pending')
+    if pend is None:
+        ok = False
+        found.append('staging folders not checked')
+    else:
+        for p in pend:
+            rec_boot = p[2] if len(p) >= 3 else None
+            # Only a marker recorded under another boot ID is known to have no writer.
+            if rec_boot is None or f.get('boot') is None or rec_boot == f.get('boot'):
+                ok = False
+                found.append('PENDING in %s from this boot (or of unknown boot)' % p[0])
+    claim = f.get('claim')
+    if claim is None:
+        ok = False
+        found.append('claim not checked')
+    else:
+        for c in claim:
+            if len(c) < 2 or c[1] == f.get('boot'):
+                ok = False
+                found.append('an install holds the claim on the unit')
+    for key, what in (('marked', 'marked mid-update'), ('corrupted', 'marked corrupted')):
+        vols = f.get(key)
+        if vols is None:
+            ok = False
+            found.append('UBI volumes not checked')
+        elif vols:
+            ok = False
+            found.append('%s %s' % (', '.join(vols), what))
+    head, msha = f.get('misc_head'), f.get('misc_sha')
+    rec = None
+    if head is None or len(head) < 0x368 or msha is None:
+        ok = False
+        found.append('misc not read whole')
+    else:
+        rec = head[0x360:0x368].hex()
+        cmd = misc_boot_command(head)
+        if cmd:
+            ok = False
+            found.append('misc carries a boot command Fire OS left there (%s)' % cmd)
+        if msha not in known.get('a', set()) | known.get('b', set()):
+            ok = False
+            found.append('misc (record %s) is not an image this installer can account for' % rec)
+    if ok and misc_record_selects_a(rec) and msha in known['a']:
+        return True, ('Nothing is writing or holding the unit, no volume is marked, and misc reads back whole as a '
+                      'known slot-A image (%s): power-cycling the Pop starts slot A (Fire OS).' % rec)
+    if ok and misc_record_selects_b(rec) and msha in known['b']:
+        return True, ('Nothing is writing or holding the unit, no volume is marked, and misc reads back whole as '
+                      'the slot-B image this installer writes (%s): the next start of the Pop is slot B (TECHO5).'
+                      % rec)
+    if ok:
+        found.append('misc record %s with that image is not one of the two states that can be advised' % rec)
+    return False, ('Leave the Pop powered and do not restart it. Check it with the same command and --check-pop '
+                   '(add --adb-root if root on the Pop comes from su); it only reads. Ask for help in the TECHO5 '
+                   'issues with that output. Found: %s.' % ('; '.join(found) or 'nothing unusual'))
 
 
 class StillWriting(techo5lib.Fail):
@@ -2436,7 +2625,9 @@ class FireOsSide:
         self.token = secrets.token_hex(8)
         self.claimed = False
         self.claim_tried = False
-        self.misc_source = 'backups/<serial>/misc.img'
+        # Set only once this run has checked a misc image against the unit; the only image a message names.
+        self.misc_source = None
+        self.backup_dir = None
 
     def verify_serial(self):
         got = self.root.run('getprop ro.serialno', 'reading the unit serial', 20).strip()
@@ -2566,120 +2757,21 @@ class FireOsSide:
             fail('no UBI volume %s on the Pop' % vol)
         return '/dev/' + node
 
-    def _pending_hint(self):
-        """For a write that may still be running. A rerun stays refused while the claim is held (until
-        the Pop restarts), and the Pop must not be restarted until the write is over."""
-        return ('Leave the Pop powered and do not restart it while the write may be running. It is over when '
-                'PENDING is gone from %s, the volume\'s .rc file there holds its exit status, no ubiupdatevol '
-                'process runs, and no UBI volume shows upd_marker 1 under /sys/class/ubi/ubi0. Wait until then. '
-                'To check the unit meanwhile, run the same command again with --backup-only (and --adb-root if '
-                'you used it): it writes nothing to flash, and while another install holds the claim it stops and '
-                'reports what the unit shows, including misc and its last write' % ' and '.join(self.all_stages))
+    def pop_state(self):
+        """parse_pop_state of POP_STATE_SH on this unit; any read failure leaves the facts unknown."""
+        try:
+            out = self.run(POP_STATE_SH % {'claim': self.claim_dir, 'stages': ' '.join(self.all_stages)},
+                           'reading the state of the unit', 60)
+        except techo5lib.Fail:
+            out = ''
+        return parse_pop_state(out)
 
     def state_advice(self):
-        """What to do, from what the unit shows now, never from the order the writes were meant to run in:
-        a write that may be running (PENDING in either root mode's staging folder, a ubiupdatevol process,
-        a UBI volume mid-update) means leave the Pop powered; otherwise the misc record read back from the
-        unit says which slot the next start takes."""
-        try:
-            raw = self.run(LIVE_STATE_SH % ' '.join(self.all_stages), 'looking for unfinished writes', 30)
-            bid = self.boot_id()
-        except techo5lib.Fail as e:
-            return ('The unit could not be checked for a running write (%s): leave the Pop powered and do not '
-                    'restart it; check again later with the same command (and --adb-root if you used it) or '
-                    '--backup-only' % e)
-        live, stale, marked, running = [], [], [], False
-        for line in raw.splitlines():
-            k, _, v = line.partition(' ')
-            if k == 'RUNNING':
-                running = True
-            elif k == 'MARKED':
-                marked.append(v.strip())
-            elif k == 'PENDING':
-                parts = v.split()
-                d, rec_bid, alive = (parts + ['', '', ''])[0], (parts[2] if len(parts) > 2 else ''), parts[-1]
-                # A marker from another boot, or whose writer process is gone, cannot be a running write.
-                if rec_bid != bid or alive != 'ALIVE':
-                    stale.append(d)
-                else:
-                    live.append(d)
-        if running or live:
-            why = ', '.join(['PENDING in %s' % d for d in live] + (['ubiupdatevol running'] if running else []))
-            return 'A write may still be running on the Pop (%s). %s' % (why, self._pending_hint())
-        if stale:
-            note('PENDING in %s was left by a write that is not running (another boot, or its process is gone)'
-                 % ', '.join(stale))
-        if marked:
-            return self._marked_advice(marked)
-        help_ = ('leave the Pop powered, do not restart it, and ask for help in the TECHO5 issues with this '
-                 'output')
-        try:
-            info = self.run(MISC_STATE_SH % ' '.join(self.all_stages), 'reading misc and its last write', 60)
-        except techo5lib.Fail as e:
-            return 'Nothing is writing, but misc could not be read back (%s): %s' % (e, help_)
-        kv = {}
-        for line in info.splitlines():
-            k, _, v = line.partition(' ')
-            kv.setdefault(k, []).append(v.strip())
-        if kv.get('CORRUPTED'):
-            return ('Nothing is writing, but UBI marks %s as corrupted: %s' % (', '.join(kv['CORRUPTED']), help_))
-        # A misc write this run (or an earlier one) staged and did not see through: its result decides, not
-        # the slot record, which a partial write can already show.
-        for entry in kv.get('STAGED', []):
-            d, rc, readback = (entry.split() + ['', '', ''])[:3]
-            if rc != '0' or readback != 'OK':
-                return ('Nothing is writing, but the misc write staged in %s did not finish cleanly (exit status %s, '
-                        'read-back %s): misc may be partly written and its next start is uncertain; %s'
-                        % (d, rc or 'missing', readback or 'not made', help_))
-        for d in kv.get('TMP', []):
-            return ('Nothing is writing, but the misc write staged in %s left its status unpublished: %s' % (d, help_))
-        head = (kv.get('HEAD') or [''])[0]
-        try:
-            misc = bytes.fromhex(head)
-        except ValueError:
-            misc = b''
-        if len(misc) < 0x368:
-            return 'Nothing is writing, but misc could not be read back whole: %s' % help_
-        cmd = misc_boot_command(misc)
-        if cmd:
-            return ('Nothing is writing, but misc carries a boot command Fire OS left there (%s). What a restart '
-                    'would do with it has not been tried: %s' % (cmd, help_))
-        rec = misc[0x360:0x368].hex()
-        if misc_record_selects_a(rec):
-            return ('Nothing is writing, and misc as read back from the unit selects slot A (%s). Once the install '
-                    'that holds the claim has stopped too (a pause between its volumes is not enough), '
-                    'power-cycling the Pop starts slot A (Fire OS) and clears the claim kept in memory under /dev; '
-                    'then run the installer again' % rec)
-        if misc_record_selects_b(rec):
-            return ('Nothing is writing, and misc as read back from the unit selects slot B (%s); no unfinished '
-                    'misc write is left on the unit. Once the install that holds the claim has stopped too, the '
-                    'next start of the Pop starts slot B (TECHO5), not Fire OS. If slot B does not come up, the USB '
-                    'route (path c) reaches the Pop at power-on and --select-a selects slot A again; %s'
-                    % (rec, DOCS_HINT))
-        return ('Nothing is writing, but misc does not read back as selecting either slot (%s): %s' % (rec, help_))
+        """advise() on what the unit shows now, with the misc images the backup folder accounts for."""
+        return advise(self.pop_state(), known_misc_images(self.backup_dir))[1]
 
-    def _marked_advice(self, marked):
-        """A volume left mid-update by a writer that is no longer running: no wait resolves it."""
-        names = ', '.join(marked)
-        if 'misc' in marked:
-            return ('misc was left in the middle of an update by a write that is no longer running (%s): do not '
-                    'restart the Pop, its next start is uncertain. From Fire OS as root, write back the misc this '
-                    'install started from (%s): adb push it to the Pop, then ubiupdatevol /dev/ubi0_<N> with it, N '
-                    'from /sys/class/ubi/ubi0/ubi0_*/name. Then run the installer again; ask for help in the TECHO5 '
-                    'issues if unsure' % (names, self.misc_source))
-        try:
-            rec = self.run(VOL_FUNCS_SH + 'mn=$(volnode misc) || exit 1\n'
-                           "dd if=\"$DEV/$mn\" bs=864 skip=1 count=1 2>/dev/null | head -c 8 | od -An -v -tx1 | "
-                           "tr -d ' \\n'\n", 'reading misc back', 30).strip()
-        except techo5lib.Fail:
-            rec = ''
-        if all(m in SLOT_B_VOLUMES for m in marked) and misc_record_selects_a(rec):
-            return ('%s was left in the middle of an update by a write that is no longer running, and misc reads '
-                    'back as slot A (%s): slot A does not use %s, so power-cycling the Pop is safe and starts '
-                    'Fire OS. Then: %s' % (names, rec, names, mid_update_hint(marked[0])))
-        return ('%s was left in the middle of an update by a write that is no longer running, and misc reads %s: '
-                'leave the Pop powered, do not restart it, and ask for help in the TECHO5 issues with this output'
-                % (names, rec or 'nothing'))
+    def _pending_hint(self):
+        return self.state_advice()
 
     def boot_id(self):
         bid = self.run('cat "${T5_PROC:-/proc}/sys/kernel/random/boot_id"', 'reading the boot ID', 20).strip()
@@ -2691,7 +2783,7 @@ class FireOsSide:
         return self.run(WRITER_PROOF_SH, 'checking for a running write', 30).strip()
 
     def _held_hint(self):
-        return ('If no other install is running against this Pop: ' + self.state_advice())
+        return self.state_advice()
 
     def claim(self):
         """The one claim on the unit, shared by both root modes: an atomic mkdir of CLAIM_DIR (root's, in
@@ -2865,9 +2957,13 @@ class FireOsSide:
                     raise
                 except techo5lib.Fail as e:
                     if vol == 'misc':
-                        fail('%s. misc may be half written: do NOT restart or unplug the Pop. Write back the misc '
-                             'this run started from, %s, from this Fire OS as root (adb push it to %s, then '
-                             'ubiupdatevol %s with it) and run the installer again' % (e, self.misc_source, self.stage, node))
+                        if self.misc_source:
+                            fail('%s. misc may be half written: do NOT restart or unplug the Pop. The misc this run '
+                                 'checked on the unit before writing is %s; ask for help in the TECHO5 issues before '
+                                 'writing it back by hand (adb push it to %s, then ubiupdatevol %s with it)'
+                                 % (e, self.misc_source, self.stage, node))
+                        fail('%s. misc may be half written: do NOT restart or unplug the Pop. %s'
+                             % (e, self.state_advice()))
                     fail('%s. misc was not written, so the Pop still starts slot A (Fire OS); run the installer '
                          'again (its backup is kept)' % e)
                 note('verified ' + out.strip().splitlines()[-1][3:])
@@ -3338,11 +3434,11 @@ def parse_args(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
     )
-    ap.add_argument('--firebreak', required=True,
+    ap.add_argument('--firebreak',
                     help="Gamer92000's firebreak checkout (uv synced)")
-    ap.add_argument('--laser-os-builder', required=True,
+    ap.add_argument('--laser-os-builder',
                     help="Gamer92000's laser-os-builder (or cannoli-os-builder) checkout")
-    ap.add_argument('--echo64', required=True,
+    ap.add_argument('--echo64',
                     help="b0bs0n's echo64 checkout (provides scripts/uboot-el3-handoff.S)")
     ap.add_argument('--ota', help='local path to %s (default: fetched into --work)' % OTA_NAME)
     ap.add_argument('--boot-fit', help='TECHO5 slot-B kernel FIT (boot-churro-techo5.fit)')
@@ -3372,6 +3468,9 @@ def parse_args(argv=None):
                          '(changes adb on the unit, writes no flash; never during --dry-run)')
 
     modes = ap.add_mutually_exclusive_group()
+    modes.add_argument('--check-pop', action='store_true',
+                       help='over adb only, read what the Pop shows (a running or unfinished write, the claim, '
+                            'misc) and what to do; reads only, never the USB route')
     modes.add_argument('--dry-run', action='store_true',
                        help='build and verify all offline artifacts, touch no unit')
     modes.add_argument('--backup-only', action='store_true',
@@ -3389,6 +3488,14 @@ def main(argv=None):
     a = parse_args(argv)
     a.work = os.path.abspath(a.work)
     a.backups = os.path.abspath(a.backups)
+    if a.check_pop:
+        # Before anything else: no firebreak, no fastboot, no detection that could lead to the USB route.
+        run_check_pop(a)
+        return
+    for flag, val in (('--firebreak', a.firebreak), ('--laser-os-builder', a.laser_os_builder),
+                      ('--echo64', a.echo64)):
+        if not val:
+            fail('%s is required (except with --check-pop)' % flag)
     fb_root = os.path.abspath(a.firebreak)
 
     if not os.environ.get('TECHO5_CHURRO_NO_REEXEC'):
@@ -3762,6 +3869,7 @@ def install_from_fireos(a, det, fit_mod, img_mod, sig_mod, el3_stub, wpa_block, 
     if not serial or not SERIAL_RE.fullmatch(serial) or det['root'] not in ('adbd', 'su'):
         fail('no rooted Pop on adb to work with; nothing was written')
     side = FireOsSide(AdbRoot(serial, a.adb, det['root']), serial)
+    side.backup_dir = os.path.join(a.backups, serial)
     priv_dir = unit_private_dir(a.work, serial)
 
     step('2. mandatory flash backup from the rooted Fire OS (reads only)')

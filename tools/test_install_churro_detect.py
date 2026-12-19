@@ -1564,7 +1564,7 @@ class RoundThreeWrites(unittest.TestCase):
             try:
                 fresh.claim()
             except techo5lib.Fail as e:
-                fresh_claim_fails = 'selects slot A' in str(e)
+                fresh_claim_fails = 'Leave the Pop powered' in str(e)
             self.assertTrue(fresh_claim_fails)
             shutil.rmtree(self.side.claim_dir)
             fresh.claim()
@@ -1649,7 +1649,7 @@ class RoundFourClaim(unittest.TestCase):
         with self.assertRaises(techo5lib.Fail) as ctx:
             two.claim()
         self.assertIn('before the Pop last restarted', str(ctx.exception))
-        self.assertIn('selects slot A', str(ctx.exception))
+        self.assertIn('Leave the Pop powered', str(ctx.exception))
 
     def test_every_stage_change_start_and_cleanup_reads_the_claim_back(self):
         """If the claim no longer holds this run's token, the run stops before touching the stage."""
@@ -1867,8 +1867,13 @@ class RoundFourBackupAndMisc(unittest.TestCase):
         self.assertIn('may boot into recovery', out.getvalue())
 
 
+DEFAULT_WORDS = 'Leave the Pop powered and do not restart it'
+
+
 class RoundSixAdvice(unittest.TestCase):
-    """What a refused run tells the owner comes from what the unit shows, never from the write order."""
+    """Advice is decided in one fail-closed place: a run refused at the claim (held by a live install, so
+    never a verified state) always gets the default; only a unit that passes every common check can get
+    more, and then only the two verified states."""
 
     VOLS = FireOsShellOnFixtures.VOLS
     setUp = FireOsShellOnFixtures.setUp
@@ -1877,48 +1882,19 @@ class RoundSixAdvice(unittest.TestCase):
     _slow_writer = RoundThreeWrites._slow_writer
     _short = RoundFourClaim._short
 
-    def _misc_b_pending(self, seconds):
-        self._slow_writer(seconds)
-        with self._short(), mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, misc=self.ebs['misc'])):
-            with self.assertRaises(ic.StillWriting) as ctx:
-                self.side.write_volume('misc', ic.build_misc_image('b')[:1200])
-        self.side.release()          # what the finally does: kept, a write may be running
-        self.assertTrue(os.path.isdir(self.side.claim_dir))
+    def _refused(self):
+        fresh = self._side('su', stage='stage-su')
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            fresh.claim()
         return str(ctx.exception)
 
-    def test_a_refused_run_while_misc_is_being_written_says_leave_it_powered(self):
-        """Case 1: misc's detached write still running; a fresh su run is refused and must not be told to
-        power-cycle or that slot A will start."""
-        msg = self._misc_b_pending(1.6)
-        self.assertIn('do not restart', msg)
-        self.assertNotIn('run the installer again', msg)
-        fresh = self._side('su', stage='stage-su')
-        with self.assertRaises(techo5lib.Fail) as ctx:
-            fresh.claim()
-        text = str(ctx.exception)
-        self.assertIn('A write may still be running', text)
-        self.assertIn('do not restart', text)
-        self.assertNotIn('power-cycling the Pop starts slot A', text)
-        self.assertNotIn('slot A (Fire OS) starts', text)
-
-    def test_after_misc_selected_b_the_advice_says_slot_b_not_a(self):
-        """Case 2: the writer finished (PENDING gone, misc.rc 0, misc now the slot-B image), nothing runs:
-        the advice says the next start is slot B, from the misc read back, and never promises slot A."""
-        self._misc_b_pending(0.8)
-        marker = os.path.join(self.side.stage, 'PENDING')
-        for _ in range(60):
-            if not os.path.exists(marker):
-                break
-            time.sleep(0.1)
-        self.assertFalse(os.path.exists(marker))
-        self.assertEqual(pathlib.Path(self.side.stage, 'misc.rc').read_text().strip(), '0')
-        fresh = self._side('su', stage='stage-su')
-        with self.assertRaises(techo5lib.Fail) as ctx:
-            fresh.claim()
-        text = str(ctx.exception)
-        self.assertIn('selects slot B', text)
-        self.assertIn(ic.MISC_RECORD_B.hex(), text)
-        self.assertNotIn('starts slot A', text)
+    def _assert_default(self, text):
+        self.assertIn(DEFAULT_WORDS, text)
+        self.assertIn('--check-pop', text)
+        self.assertNotIn('power-cycling the Pop starts', text)
+        self.assertNotIn('next start of the Pop is', text)
+        self.assertNotIn('misc.img', text)
+        self.assertNotIn('--backup-only', text)
 
     def _partial_writer(self, seconds, nbytes, rc):
         pids = os.path.join(self.d, 'writer-pids')
@@ -1928,107 +1904,60 @@ class RoundSixAdvice(unittest.TestCase):
             'trap \'rm -rf "$T5_PROC/$$"\' EXIT\nsleep %s\n'
             'head -c %d "$2" > "$T5_DEV/${1##*/}"\nexit %d\n' % (pids, seconds, nbytes, rc))
 
-    def _wait_marker_gone(self):
+    def test_refused_runs_get_the_default_whatever_the_misc(self):
+        self._slow_writer(1.6)
+        with self._short(), mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, misc=self.ebs['misc'])):
+            with self.assertRaises(ic.StillWriting) as ctx:
+                self.side.write_volume('misc', ic.build_misc_image('b')[:1200])
+        self._assert_default(str(ctx.exception))
+        self.side.release()
+        self._assert_default(self._refused())
         marker = os.path.join(self.side.stage, 'PENDING')
         for _ in range(60):
             if not os.path.exists(marker):
-                return
+                break
             time.sleep(0.1)
+        text = self._refused()
+        self._assert_default(text)
+        self.assertIn('holds the claim', text)
 
-    def test_a_partly_written_misc_is_never_read_as_slot_b(self):
-        """The writer copies the first 872 bytes of the slot-B misc (slot record included) and exits 1: the
-        record alone says B, but the staged write failed, so the advice fails closed. Same with its exit
-        status missing."""
+    def test_partial_misc_write_gets_the_default(self):
         self._partial_writer(0.9, 872, 1)
         with self._short(), mock.patch.object(ic, 'VOLMAX', dict(ic.VOLMAX, misc=self.ebs['misc'])):
             with self.assertRaises(ic.StillWriting):
                 self.side.write_volume('misc', ic.build_misc_image('b')[:1200])
         self.side.release()
-        self._wait_marker_gone()
-        self.assertEqual(pathlib.Path(self.side.stage, 'misc.rc').read_text().strip(), '1')
-        self.assertEqual(pathlib.Path(self.dev, 'ubi0_3').read_bytes()[0x360:0x368], ic.MISC_RECORD_B)
-        fresh = self._side('su', stage='stage-su')
-        for _ in range(2):
-            with self.assertRaises(techo5lib.Fail) as ctx:
-                fresh.claim()
-            text = str(ctx.exception)
-            self.assertIn('did not finish cleanly', text)
-            self.assertIn('leave the Pop powered', text)
-            self.assertNotIn('selects slot B', text)
-            self.assertNotIn('starts slot', text)
-            os.remove(os.path.join(self.side.stage, 'misc.rc')) if os.path.exists(
-                os.path.join(self.side.stage, 'misc.rc')) else None
+        self._assert_default(self._refused())
 
-    def test_a_boot_command_in_misc_means_leave_it_powered(self):
+    def test_review_case_boot_command_with_a_marked_slot_b_volume(self):
         misc = bytearray(pathlib.Path(self.dev, 'ubi0_3').read_bytes())
         misc[:14] = b'boot-recovery\x00'
         misc[64:86] = b'recovery\n--wipe_data\n\x00'
         pathlib.Path(self.dev, 'ubi0_3').write_bytes(bytes(misc))
+        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_0', 'upd_marker').write_text('1\n')
+        self._assert_default(self._refused())
+
+    def test_review_case_corrupted_slot_a_volume(self):
+        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_4', 'corrupted').write_text('1\n')
+        text = self._refused()
+        self._assert_default(text)
+        self.assertIn('uboot_a marked corrupted', text)
+
+    def test_review_case_marked_misc_names_no_image(self):
+        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_3', 'upd_marker').write_text('1\n')
+        text = self._refused()
+        self._assert_default(text)
+        self.assertIn('misc marked mid-update', text)
+        self.assertNotIn('backups/', text)
+
+    def test_review_case_pending_from_this_boot_without_a_pid(self):
         self.side.release()
-        holder = self._side('adbd')
-        holder.claim()
-        fresh = self._side('su', stage='stage-su')
-        with self.assertRaises(techo5lib.Fail) as ctx:
-            fresh.claim()
-        text = str(ctx.exception)
-        self.assertIn('boot command', text)
-        self.assertIn('--wipe_data', text)
-        self.assertIn('leave the Pop powered', text)
-        self.assertNotIn('starts slot A', text)
-        self.assertNotIn('--select-a', text)
-
-    def test_a_corrupted_volume_means_leave_it_powered(self):
-        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_3', 'corrupted').write_text('1\n')
-        fresh = self._side('su', stage='stage-su')
-        with self.assertRaises(techo5lib.Fail) as ctx:
-            fresh.claim()
-        self.assertIn('corrupted', str(ctx.exception))
-        self.assertNotIn('starts slot A', str(ctx.exception))
-
-    def test_markers_that_cannot_be_a_running_write_do_not_mean_wait(self):
-        """A PENDING from another boot (su staging survives a restart), or one whose writer process is gone,
-        is not a running write: with nothing else running, the advice follows misc."""
         os.makedirs(os.path.join(self.d, 'stage-su'))
-        fresh = self._side('su', stage='stage-su')
-        for text, pid_alive in (('boot_b 00000000-0000-0000-0000-000000000000 tok\n', True),
-                                ('boot_b %s tok\n' % self.boot_id, False)):
-            pathlib.Path(self.d, 'stage-su', 'PENDING').write_text(text)
-            pathlib.Path(self.d, 'stage-su', 'PENDING.pid').write_text('4243\n')
-            if pid_alive:
-                os.makedirs(os.path.join(self.proc, '4243'), exist_ok=True)
-                pathlib.Path(self.proc, '4243', 'comm').write_text('sh\n')
-            elif os.path.isdir(os.path.join(self.proc, '4243')):
-                shutil.rmtree(os.path.join(self.proc, '4243'))
-            with self.assertRaises(techo5lib.Fail) as ctx:
-                fresh.claim()
-            self.assertNotIn('A write may still be running', str(ctx.exception), text)
-            self.assertIn('selects slot A', str(ctx.exception), text)
-
-    def test_a_volume_left_mid_update_by_a_dead_writer_gets_its_own_advice(self):
-        fresh = self._side('su', stage='stage-su')
-        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_0', 'upd_marker').write_text('1\n')   # boot_b
-        with self.assertRaises(techo5lib.Fail) as ctx:
-            fresh.claim()
-        text = str(ctx.exception)
-        self.assertNotIn('A write may still be running', text)
-        self.assertIn('power-cycling the Pop is safe', text)
-        self.assertIn('ubiupdatevol --truncate', text)
-        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_0', 'upd_marker').write_text('0\n')
-        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_3', 'upd_marker').write_text('1\n')   # misc
-        self.side.misc_source = 'backups/<serial>/misc.img'
-        with self.assertRaises(techo5lib.Fail) as ctx:
-            fresh.claim()
-        text = str(ctx.exception)
-        self.assertIn('do not restart', text)
-        self.assertIn('ubiupdatevol /dev/ubi0_<N>', text)
-        self.assertNotIn('power-cycling the Pop is safe', text)
-        # A slot-A volume marked: leave it powered.
-        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_3', 'upd_marker').write_text('0\n')
-        pathlib.Path(self.sys, 'class', 'ubi', 'ubi0', 'ubi0_4', 'upd_marker').write_text('1\n')   # uboot_a
-        with self.assertRaises(techo5lib.Fail) as ctx:
-            fresh.claim()
-        self.assertIn('leave the Pop powered', str(ctx.exception))
-        self.assertNotIn('is safe', str(ctx.exception))
+        pathlib.Path(self.d, 'stage-su', 'PENDING').write_text('boot_b %s tok\n' % self.boot_id)
+        side = self._side('su', stage='stage-su')
+        text = side.state_advice()
+        self._assert_default(text)
+        self.assertIn('PENDING in', text)
 
     def test_a_claim_whose_answer_or_read_back_is_lost_is_still_given_back(self):
         self.side.release()
@@ -2048,7 +1977,6 @@ class RoundSixAdvice(unittest.TestCase):
             side.run = orig
             side.release()
             self.assertFalse(os.path.exists(side.claim_dir), lost)
-        # A refused claim never removes the holder's.
         holder = self._side('adbd')
         holder.claim()
         other = self._side('su', stage='stage-su')
@@ -2057,29 +1985,175 @@ class RoundSixAdvice(unittest.TestCase):
         other.release()
         self.assertTrue(os.path.isdir(holder.claim_dir))
 
-    def test_only_misc_read_back_as_a_with_nothing_running_says_slot_a(self):
-        fresh = self._side('su', stage='stage-su')
-        with self.assertRaises(techo5lib.Fail) as ctx:
-            fresh.claim()
-        self.assertIn('selects slot A', str(ctx.exception))
-        self.assertIn('power-cycling the Pop starts slot A', str(ctx.exception))
-        # A PENDING in the other mode's staging folder alone is enough to say leave it powered.
+
+def advise_of(side):
+    return ic.advise(side.pop_state(), ic.known_misc_images(side.backup_dir))
+
+
+class RoundEightVerifiedStates(unittest.TestCase):
+    """The two verified states, read from the fixture unit as --check-pop reads it, and what spoils them."""
+
+    VOLS = FireOsShellOnFixtures.VOLS
+    setUp = FireOsShellOnFixtures.setUp
+    _side = FireOsShellOnFixtures._side
+    _kill_writers = FireOsShellOnFixtures._kill_writers
+
+    def _check(self, misc, backup_misc=None):
+        self.side.release()
+        pathlib.Path(self.dev, 'ubi0_3').write_bytes(misc)
+        bdir = tempfile.mkdtemp(dir=self.d)
+        if backup_misc is not None:
+            pathlib.Path(bdir, 'misc.img').write_bytes(backup_misc)
+        side = self._side('su', stage='stage-su')
+        side.backup_dir = bdir
+        return advise_of(side)
+
+    def test_slot_a_and_slot_b_are_the_only_verified_states(self):
+        a_img = ic.build_misc_image('a')
+        b_img = ic.build_misc_image('b', a_img)
+        ok, text = self._check(a_img, a_img)
+        self.assertTrue(ok)
+        self.assertIn('power-cycling the Pop starts slot A', text)
+        ok, text = self._check(b_img, a_img)
+        self.assertTrue(ok)
+        self.assertIn('next start of the Pop is slot B', text)
+        ok, text = self._check(a_img, None)
+        self.assertFalse(ok)
+        self.assertIn(DEFAULT_WORDS, text)
+        odd = bytearray(b_img)
+        odd[0x500] ^= 1
+        ok, _ = self._check(bytes(odd), a_img)
+        self.assertFalse(ok)
+
+    def test_old_boot_pending_is_set_aside_but_this_boot_is_not(self):
+        a_img = ic.build_misc_image('a')
         os.makedirs(os.path.join(self.d, 'stage-su'))
-        pathlib.Path(self.d, 'stage-su', 'PENDING').write_text('boot_b %s tok\n' % self.boot_id)
-        pathlib.Path(self.d, 'stage-su', 'PENDING.pid').write_text('4244\n')
-        os.makedirs(os.path.join(self.proc, '4244'))
-        pathlib.Path(self.proc, '4244', 'comm').write_text('sh\n')
-        with self.assertRaises(techo5lib.Fail) as ctx:
-            fresh.claim()
-        self.assertIn('PENDING in %s' % os.path.join(self.d, 'stage-su'), str(ctx.exception))
-        self.assertNotIn('starts slot A', str(ctx.exception))
-        # misc that selects neither slot: do not restart.
-        os.remove(os.path.join(self.d, 'stage-su', 'PENDING'))
-        pathlib.Path(self.dev, 'ubi0_3').write_bytes(b'\x00' * 1200)
-        with self.assertRaises(techo5lib.Fail) as ctx:
-            fresh.claim()
-        self.assertIn('do not restart', str(ctx.exception))
-        self.assertNotIn('starts slot A', str(ctx.exception))
+        pathlib.Path(self.d, 'stage-su', 'PENDING').write_text('boot_b 00000000-0000-0000-0000-000000000000 t\n')
+        ok, _ = self._check(a_img, a_img)
+        self.assertTrue(ok)
+        pathlib.Path(self.d, 'stage-su', 'PENDING').write_text('boot_b %s t\n' % self.boot_id)
+        ok, _ = self._check(a_img, a_img)
+        self.assertFalse(ok)
+
+    def test_misc_staged_but_never_written_reads_as_slot_a(self):
+        """A host stopped after misc.img was pushed but before ubiupdatevol started (no PENDING), or
+        staged leftovers from an earlier boot: misc is still whole and the starting image, so slot A."""
+        a_img = ic.build_misc_image('a')
+        for stage in ('stage', 'stage-su'):
+            os.makedirs(os.path.join(self.d, stage), exist_ok=True)
+            pathlib.Path(self.d, stage, 'misc.img').write_bytes(ic.build_misc_image('b', a_img))
+            pathlib.Path(self.d, stage, 'misc.rc').write_text('1\n')
+        ok, text = self._check(a_img, a_img)
+        self.assertTrue(ok, text)
+        self.assertIn('starts slot A', text)
+
+
+class RoundEightAdviseTable(unittest.TestCase):
+    """advise() over combinations of the facts: only all-clear plus a known slot-A image, or all-clear plus
+    the slot-B image the installer writes, gives anything but the default."""
+
+    def test_only_two_states_are_ever_advised(self):
+        import itertools
+        base_a = ic.build_misc_image('a')
+        imgs = {'A': base_a, 'B': ic.build_misc_image('b', base_a)}
+        known = {'a': {ic.sha(base_a)}, 'b': {ic.sha(imgs['B'])}}
+        boot = '11111111-2222-3333-4444-555555555555'
+        flags = ('running', 'running_unknown', 'pending_this_boot', 'pending_no_boot', 'pending_unknown',
+                 'claim_live', 'claim_unknown', 'marked', 'corrupted', 'ubi_unknown', 'boot_cmd',
+                 'unknown_image', 'misc_unread', 'boot_unknown')
+        count = 0
+        for slot in ('A', 'B'):
+            for bits in itertools.product((False, True), repeat=len(flags)):
+                on = dict(zip(flags, bits))
+                img = bytearray(imgs[slot])
+                if on['boot_cmd']:
+                    img[:13] = b'boot-recovery'
+                f = {
+                    'boot': None if on['boot_unknown'] else boot,
+                    'running': None if on['running_unknown'] else on['running'],
+                    'pending': None if on['pending_unknown'] else (
+                        ([['/s', 'boot_b', boot, 't']] if on['pending_this_boot'] else [])
+                        + ([['/s']] if on['pending_no_boot'] else [])
+                        + [['/old', 'boot_b', 'other-boot', 't']]),
+                    'claim': None if on['claim_unknown'] else ([['tok', boot]] if on['claim_live'] else
+                                                                 [['tok', 'other-boot']]),
+                    'marked': None if on['ubi_unknown'] else (['boot_b'] if on['marked'] else []),
+                    'corrupted': None if on['ubi_unknown'] else (['uboot_a'] if on['corrupted'] else []),
+                    'misc_head': None if on['misc_unread'] else bytes(img[:1024]),
+                    'misc_sha': None if on['misc_unread'] else (
+                        '0' * 64 if on['unknown_image'] else ic.sha(bytes(img))),
+                }
+                kn = {'a': set(known['a']), 'b': set(known['b'])}
+                if on['boot_cmd']:
+                    # Even an image the backup accounts for (a misc kept with Fire OS's command in it).
+                    kn['a' if slot == 'A' else 'b'].add(ic.sha(bytes(img)))
+                ok, text = ic.advise(f, kn)
+                all_clear = not any(on.values())
+                self.assertEqual(ok, all_clear, (slot, on))
+                if not ok:
+                    self.assertIn(DEFAULT_WORDS, text)
+                    self.assertIn('--check-pop', text)
+                    self.assertNotIn('starts slot A', text)
+                    self.assertNotIn('is slot B', text)
+                count += 1
+        self.assertEqual(count, 2 * 2 ** len(flags))
+
+
+class RoundEightCheckPop(unittest.TestCase):
+    """--check-pop never reaches fastboot, detection or the USB route, whatever adb shows."""
+
+    def _run(self, replies, extra=()):
+        calls = []
+
+        def fake(exe, args, timeout=20):
+            calls.append(tuple(args))
+            return replies.get(tuple(args))
+
+        def boom(*a, **k):
+            raise AssertionError('the USB route or fastboot was reached')
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(ic, '_adb_out', side_effect=fake), \
+                mock.patch.object(ic, 'RamLoader', side_effect=boom), \
+                mock.patch.object(ic, 'UnitFastboot', side_effect=boom), \
+                mock.patch.object(ic, 'probe_unit', side_effect=boom), \
+                mock.patch.object(ic, 'load_os_builder', side_effect=boom):
+            try:
+                ic.main(['--check-pop', '--backups', d, '--work', os.path.join(d, 'w')] + list(extra))
+                return None, calls
+            except techo5lib.Fail as e:
+                return str(e), calls
+
+    def test_no_pop_to_read_stops_with_the_default(self):
+        dev = ('-s', SERIAL, 'shell', 'getprop ro.product.device')
+        for label, replies, extra in (
+            ('adb silent', {}, ()),
+            ('offline', {('devices',): 'List of devices attached\n%s\toffline' % SERIAL}, ()),
+            ('unauthorized', {('devices',): 'List of devices attached\n%s\tunauthorized' % SERIAL}, ()),
+            ('none', {('devices',): 'List of devices attached\n'}, ()),
+            ('not a pop', {('devices',): 'List of devices attached\n%s\tdevice' % SERIAL, dev: 'cannoli'}, ()),
+            ('no root', {('devices',): 'List of devices attached\n%s\tdevice' % SERIAL, dev: 'churro',
+                         ('-s', SERIAL, 'shell', 'id -u'): '2000'}, ('--adb-root',)),
+        ):
+            err, calls = self._run(replies, extra)
+            self.assertIsNotNone(err, label)
+            self.assertIn('Leave the Pop powered', err, label)
+            for c in calls:
+                self.assertNotIn('root', c[-1:], label)
+                self.assertNotIn('push', c, label)
+
+    def test_a_rooted_pop_is_read_and_advised(self):
+        replies = {('devices',): 'List of devices attached\n%s\tdevice' % SERIAL,
+                   ('-s', SERIAL, 'shell', 'getprop ro.product.device'): 'churro',
+                   ('-s', SERIAL, 'shell', 'id -u'): '0'}
+        with mock.patch.object(ic.FireOsSide, 'pop_state', return_value={
+                'boot': None, 'running': None, 'marked': None, 'corrupted': None, 'claim': None,
+                'pending': None, 'misc_sha': None, 'misc_head': None}):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                err, _ = self._run(replies)
+        self.assertIsNone(err)
+        self.assertIn(DEFAULT_WORDS, out.getvalue())
+
 
 
 class RoundSevenLostRoot(unittest.TestCase):
@@ -2107,6 +2181,26 @@ class RoundSevenLostRoot(unittest.TestCase):
                 except techo5lib.Fail as e:
                     err = str(e)
         return err, events, flashed, calls
+
+    def test_a_pending_from_before_a_restart_does_not_block_the_usb_route(self):
+        """su mode's PENDING survives restarts; one recorded under another boot ID is named as safe to
+        delete and does not stop path (c). One from this boot, or with no boot ID readable, still does."""
+        stale = ('BOOT 11111111-2222-3333-4444-555555555555\n'
+                 'SEEN /data/local/tmp/techo5-churro/PENDING boot_b 00000000-0000-0000-0000-000000000000 t\nCHECKED')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            err, events, flashed, _ = self._run(stale)
+        self.assertIsNone(err)
+        self.assertIn('safe to delete', out.getvalue())
+        self.assertIn(('window', 'access'), events)
+        same = ('BOOT 11111111-2222-3333-4444-555555555555\n'
+                'SEEN /data/local/tmp/techo5-churro/PENDING boot_b 11111111-2222-3333-4444-555555555555 t\nCHECKED')
+        err, events, _, _ = self._run(same)
+        self.assertIsNotNone(err)
+        self.assertEqual(events, [])
+        unknown = 'BOOT \nSEEN /data/local/tmp/techo5-churro/PENDING boot_b 0000 t\nCHECKED'
+        err, events, _, _ = self._run(unknown)
+        self.assertIsNotNone(err)
 
     def test_lost_root_rerun_stops_before_the_usb_route(self):
         for answer in ('SEEN /dev/techo5-churro.claim\nCHECKED',

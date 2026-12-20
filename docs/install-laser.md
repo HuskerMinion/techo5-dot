@@ -94,6 +94,28 @@ Thread) is brought up interactively instead of blind. To that end:
    including on a WPA3-transition AP (`[WPA2-PSK+SAE]`, PMF optional). **Verified: joined the test AP,
    DHCP lease, ping + DNS over `wlan0`.**
 
+**Audio (TAS5805M speaker + TLV320ADC5140 mic array) — working.**
+[`rootfs-laser-sysb/usr/local/sbin/techo5-audio.sh`](../tools/linux/rootfs-laser-sysb/usr/local/sbin/techo5-audio.sh)
+(OpenRC service `techo5-audio`, backgrounded like Wi-Fi) brings the card up at boot. The machine driver
+(`mt8512-laser`) was deferring forever — `snd_soc_register_card fail -517`, `CPU DAI FE_HOSTLESS_VA not
+registered` — because the **audio DSP never booted**: `dsp_firmware.bin` is pulled in by a built-in
+one-shot initcall at ~0.5 s, and on a slot-B boot our rootfs isn't mounted yet, so the request fails
+(`-ENOENT`). The script (1) adopts `dsp_firmware.bin` + `dsp_hal.ko`/`mt8512-dsp-hal-pcm.ko` from
+system_a, (2) re-triggers the load by **reading** `/sys/devices/platform/dsp_fw_load/reload` (now the blob
+is reachable → "HIFIxDSP start to run now", "DSP FW Ver 12.0.0 Init Success"), (3) binds the deferred
+`adsp_pcm` platform device to `mt8512-adf-pcm` (`echo adsp_pcm > .../mt8512-adf-pcm/bind`), which finally
+registers `FE_HOSTLESS_VA`. The card (`mtsndcard`) then registers; the TAS5805M (`0-002d`) and both
+ADC5140s (`2-004c`/`2-004e`, on the DSP's `i2c-ipi` bus) bind. The script also creates the `/dev/snd/*`
+nodes (no udev/mdev hotplug under our init) and sets a default speaker route + mic gains.
+- **Output:** `aplay -D hw:0,1 foo.wav` → DL2 → ETDM2-out → amp. Verified by ear (real WAV playback).
+- **Mics:** `arecord -D hw:0,8 -f S32_LE -c 8 -r 96000` taps the array raw via the static DAPM route
+  `ETDM1 Capture → UL8`; ch0-3 are codec A's four mics. Two gotchas: the **`ADC Reset` control releases
+  reset at `0`** (asserts at `1` — opposite of Fire OS's mixer_paths default); and ETDM1-in is **fixed at
+  96 kHz / 8ch / 32-bit (DSP_A)** in the DT, so capture must be `-r 96000 -f S32_LE` or the memif read is
+  rate-misaligned and riddled with full-scale glitches. Verified: a tune played across the room showed
+  **+17 to +25 dB** at its exact note frequencies vs. the silent baseline. The stock beamformed/denoised
+  capture (DSP: ADC → GASRC → capture-manager) and codec B's other 3 mics are a later milestone.
+
 ### Known rough edges (fix before the next milestone)
 
 - **`init-laser` sets no `PATH` and installs no busybox applet symlinks**, so the interactive shell

@@ -96,9 +96,9 @@ The LK reads its slot decision from the end of `misc`'s first `0x368` bytes:
 
 | Function | Part | How it appears |
 |---|---|---|
-| Amplifier | **TI TAS5805M** (2 ch) | ALSA `Master TAS5805m Playback Volume A`/`B` |
-| Audio AFE | **MT8512 integrated** | `mt8519-afe-pcm`: DL6→O00/O01→PCM1→O02/O03→UL5; card 0 has DL6 + UL5 |
-| Mics | 7-mic array via AFE | stock mixer (`PuffinApp`) does the beamforming; Linux gets raw capture |
+| Amplifier | **TI TAS5805M** (2 ch) | i2c `0-002d`, ALSA `Master TAS5805m Playback Volume A`/`B`; speaker = `aplay -D hw:0,1` (DL2 → ETDM2-out → amp) |
+| Audio AFE | **MT8512 integrated** | `mt8512-afe-pcm` (built-in) + the audio DSP (`mt8512-adf-pcm`, needs `dsp_firmware.bin`); card 0 = `mtsndcard` once the DSP is up |
+| Mics | **2× TLV320ADC5140** (7-mic array) | on the DSP's `i2c-ipi` bus (`2-004c`/`2-004e`); raw per-mic tap = `arecord -D hw:0,8 -f S32_LE -c 8 -r 96000` (ETDM1-in → UL8, fixed 96 kHz/8ch/32-bit DSP_A; ch0-3 = codec A). Stock does beamforming/denoise in the DSP. |
 | Wi-Fi + BT combo | **MediaTek MT7663** | Wi-Fi `wlan_mt76x3_sdio` (gen4m) over SDIO; BT `btmtksdio`, `/dev/stpbt`; fw `mt7663_patch_e2_hdr.bin` |
 | LED ring | **2× LP5036** (24 LEDs) | `/sys/class/leds/lp5036:ledmod_0..23/color`; power switches `ledhven` at i2c `0-0030` and `0-0031` |
 | Light sensor | **TSL2572** | i2c `2-0039`, IIO `iio:device1` (`calibrated_lux`) |
@@ -117,15 +117,22 @@ of Amazon's ships in a TECHO5 release:
    ramdisk is TECHO5's.
 2. **Wi-Fi/BT**: MT7663 `wlan_mt76x3_sdio` + `btmtksdio` modules and `mt7663_*` firmware, adopted from
    the unit.
-3. **Audio bring-up** (`laser_hwfixup.ko`, TODO): register the **TAS5805M** amp and route the MT8512 AFE
-   (DL6/UL5) so there is sound and capture — the analogue of `cannoli_hwfixup`. **Not yet written; needs
-   a unit.**
+3. **Audio** — **working**, and it needs no custom module (not the `cannoli_hwfixup` analogue once assumed):
+   it is a runtime bring-up done by [`rootfs-laser-sysb/usr/local/sbin/techo5-audio.sh`](../tools/linux/rootfs-laser-sysb/usr/local/sbin/techo5-audio.sh).
+   The card deferred (`snd_soc_register_card -517`, `FE_HOSTLESS_VA not registered`) only because the
+   **audio DSP never booted**: its firmware `dsp_firmware.bin` is loaded by a built-in one-shot initcall
+   at ~0.5 s, which fails on a slot-B boot (our rootfs isn't mounted that early). The script adopts
+   `dsp_firmware.bin` + `dsp_hal.ko`/`mt8512-dsp-hal-pcm.ko` from system_a, re-triggers the load via
+   `/sys/devices/platform/dsp_fw_load/reload`, binds the deferred `adsp_pcm` to `mt8512-adf-pcm` (which
+   registers `FE_HOSTLESS_VA`), and the card then registers with the TAS5805M + both ADC5140s. Output
+   and raw mic capture both verified on a unit. **Speaker + raw mics work; DSP beamforming path TODO.**
 4. **LED ring**: drive the two LP5036 over i2c, honour the `ledhven` power switches.
 
 ## Open questions (need a real laser unit)
 
 - [ ] Exact DTB node names and the kernel command line U-Boot passes in slot B.
-- [ ] TAS5805M init sequence / mixer path for Linux ALSA (the hwfixup).
+- [x] TAS5805M speaker + ADC5140 raw mic capture (done via `techo5-audio.sh`, no module needed).
+- [ ] DSP beamformed/denoised mic path (GASRC → capture-manager → DSP), and codec B's 3 mics (slots 4-7).
 - [ ] Whether the stock 8349 kernel has the SDIO Wi-Fi + i2c LED drivers as modules or needs a rebuild.
 - [ ] GP712 `/dev/gp` + `ot-rcp` bring-up under Linux (Thread), if wanted.
 - [ ] eMMC partition byte offsets confirmed against a unit's GPT (firebreak backs these up).

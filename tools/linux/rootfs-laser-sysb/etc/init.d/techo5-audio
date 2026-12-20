@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+# TECHO5 laser: sound card (TAS5805M amp + TLV320ADC5140 mic array via MT8512 AFE
+# + audio DSP). Adopts the DSP firmware/HAL from system_a, boots the DSP, binds
+# adf-pcm, registers the card, and creates the /dev/snd nodes.
+# The real work is in /usr/local/sbin/techo5-audio.sh.
+description="TECHO5 laser sound card (TAS5805M + ADC5140)"
+
+depend() {
+	after modules
+}
+
+start() {
+	# Backgrounded: booting the DSP + registering the card takes several seconds,
+	# and this runs in the `::wait:/sbin/openrc default` step, which would
+	# otherwise delay the console getty/login. Running it detached keeps the
+	# login prompt instant (same approach as techo5-wifi).
+	ebegin "Starting TECHO5 audio (DSP + sound card) in background"
+	/bin/sh /usr/local/sbin/techo5-audio.sh >/dev/null 2>&1 &
+	eend 0
+}

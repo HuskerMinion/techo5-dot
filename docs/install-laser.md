@@ -64,6 +64,19 @@ Thread) is brought up interactively instead of blind. To that end:
    verified), power-cycled. Result on the console: `/` is **`/dev/mmcblk0p14` ext4 (rw)**, Alpine
    3.24.4, hostname `laser-techo5`, PID 1 = busybox `init`, writable, `apk-tools 3.0.9` present.
    **Milestone — real OS on slot B — met.**
+5. ✅ **Networking over USB-RNDIS (2026-12-19).** The stock kernel builds `CONFIG_USB_CONFIGFS_RNDIS`
+   (not ECM/NCM), so `init-laser` adds an `rndis.usb0` function to the console gadget (fixed MACs
+   `02:1a:11:00:00:0{1,2}`); the device side is `rndis0`. On the Alpine side,
+   [`rootfs-laser-sysb/usr/local/sbin/techo5-net.sh`](../tools/linux/rootfs-laser-sysb/usr/local/sbin/techo5-net.sh)
+   (run from `inittab` sysinit, self-healing: it adds `rndis` to a console-only gadget and rebinds if
+   needed) gives `rndis0` `10.55.0.2/24`, a default route via the host `10.55.0.1`, and a one-shot NTP
+   sync — the unit has **no battery-backed RTC**, the clock starts at the epoch, and TLS fails until
+   it's set. The host gives its RNDIS iface `10.55.0.1/24` (pinned via a NetworkManager profile, since
+   NM otherwise DHCPs and clears it) and NATs `10.55.0.0/24` to its uplink. Verified: ping to the
+   internet, DNS, and `apk update`/`apk add` over **HTTPS** (27 123 packages; installed `htop`,
+   `curl`, `chrony`, `ca-certificates`). **Milestone — internet + working package manager — met.**
+   Wi-Fi (MT7663 `wlan_mt76x3_sdio`) is the later, harder path: the stock kernel has no loadable
+   modules present, so it needs the vendor module + firmware extracted from Fire OS.
 
 ### Known rough edges (fix before the next milestone)
 

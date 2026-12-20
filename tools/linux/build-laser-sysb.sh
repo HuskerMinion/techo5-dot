@@ -42,9 +42,9 @@ set -e
 cd "$work"
 rm -rf rf && mkdir rf
 tar -xzf "$MIROOTFS" -C rf
-# overlay: our inittab + hostname (tracked in $overlay)
-cp "$overlay/etc/inittab"  rf/etc/inittab
-cp "$overlay/etc/hostname" rf/etc/hostname
+# overlay our whole tracked tree (etc/inittab, etc/hostname, usr/local/sbin/techo5-net.sh, ...)
+cp -a "$overlay"/. rf/
+chmod +x rf/usr/local/sbin/*.sh 2>/dev/null || true
 # readiness marker init-laser checks before switch_root (must exist, content is informational)
 echo "TECHO5 laser rootfs — Alpine ${ARCH} ${ALPINE_VER}, built \$(date -u +%Y-%m-%dT%H:%M:%SZ)" > rf/etc/techo5-ready
 mkdir -p rf/proc rf/sys rf/dev rf/run rf/tmp

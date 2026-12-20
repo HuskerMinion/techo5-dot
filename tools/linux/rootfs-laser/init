@@ -41,8 +41,16 @@ console() {
 	done
 }
 
-# --- USB console: an ACM serial function on the configfs gadget, under a Linux Foundation id so a host
-# treats it as a plain serial port. The MT8512's mtu3 is peripheral in the unit's device tree already.
+# --- USB console + network: a composite configfs gadget under a Linux Foundation id. Functions:
+#   acm.usb0   — a plain serial port (the root console), host sees /dev/ttyACM*.
+#   rndis.usb0 — a CDC/RNDIS ethernet link, device-side usb0, host-side an rndis_host netdev. RNDIS (not
+#                ECM/NCM) because the stock kernel builds only CONFIG_USB_CONFIGFS_RNDIS. Fixed MACs so
+#                the host interface name is stable. The device gets the net at RNDIS_DEV_IP; a host that
+#                NATs RNDIS_HOST_IP's subnet to its uplink gives the unit the internet (for apk, etc).
+# RNDIS is best-effort: if it can't be created the console still comes up, so a kernel without it or a
+# bound-gadget quirk never costs us the shell. The MT8512's mtu3 is peripheral in the unit's DT already.
+RNDIS_DEV_MAC=02:1a:11:00:00:02
+RNDIS_HOST_MAC=02:1a:11:00:00:01
 usb_console() {
 	local g=/config/usb_gadget/techo5 udc sn
 	[ -d /config/usb_gadget ] || { say "no configfs usb_gadget"; return 1; }
@@ -57,9 +65,23 @@ usb_console() {
 	echo "$sn"   > $g/strings/0x409/serialnumber
 	echo "TECHO5" > $g/strings/0x409/manufacturer
 	echo "Laser-TECHO5 console" > $g/strings/0x409/product
-	echo "ACM" > $g/configs/c.1/strings/0x409/configuration
+	echo "ACM+NET" > $g/configs/c.1/strings/0x409/configuration
 	echo 250 > $g/configs/c.1/MaxPower
 	[ -e $g/configs/c.1/acm.usb0 ] || $BB ln -s $g/functions/acm.usb0 $g/configs/c.1/
+	# RNDIS ethernet (best-effort)
+	if $BB mkdir -p $g/functions/rndis.usb0 2>/dev/null; then
+		echo "$RNDIS_DEV_MAC"  > $g/functions/rndis.usb0/dev_addr  2>/dev/null
+		echo "$RNDIS_HOST_MAC" > $g/functions/rndis.usb0/host_addr 2>/dev/null
+		if [ -e $g/configs/c.1/rndis.usb0 ]; then
+			say "rndis already linked (device usb0)"
+		elif $BB ln -s $g/functions/rndis.usb0 $g/configs/c.1/ 2>/dev/null; then
+			say "rndis function added (device usb0)"
+		else
+			say "rndis link failed; console only"
+		fi
+	else
+		say "no rndis function (kernel lacks CONFIG_USB_CONFIGFS_RNDIS?); console only"
+	fi
 	udc=$($BB ls /sys/class/udc 2>/dev/null | $BB head -1)
 	[ -n "$udc" ] || { say "no USB device controller (expected the MT8512 mtu3)"; return 1; }
 	echo "$udc" > $g/UDC || { say "gadget would not bind to $udc"; return 1; }

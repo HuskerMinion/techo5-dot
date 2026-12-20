@@ -7,6 +7,8 @@
 ::sysinit:/bin/busybox mount -t tmpfs tmpfs /tmp
 ::sysinit:/bin/busybox mount -t tmpfs tmpfs /run
 ::sysinit:/bin/busybox hostname -F /etc/hostname
+# USB-RNDIS networking + NTP clock (self-healing; see /usr/local/sbin/techo5-net.sh)
+::sysinit:/bin/busybox sh /usr/local/sbin/techo5-net.sh
 ::sysinit:/bin/busybox sh -c 'echo "TECHO5 laser: Alpine $(cat /etc/alpine-release) is up (switch_root OK). Root shell on ttyGS0 (USB) and ttyS0 (UART)." > /dev/kmsg'
 ttyGS0::respawn:/bin/sh
 ttyS0::respawn:/bin/sh

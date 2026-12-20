@@ -58,6 +58,8 @@ the slot-B image on your computer from the backup it takes of the unit it runs o
   has the pads. **Plug the USB cable into a port on the computer rather than a USB hub** (the preloader's
   `0e8d:2000` port is usable for only about 150-220 ms at power-on; some hubs never enumerate it, and
   behind others firebreak's handshake stops halfway with `ClearCommError failed (PermissionError(13, ...))`).
+  Keep the D+ and D− wires twisted together, as they are inside the cable, and untwist only the couple of
+  inches you need to reach the pads: a long loose stretch can keep the unit from being seen at all.
   The Dot's own 15 V adapter powers it.
   **Without soldering:** a 3D-printable
   [pogo-pin guide with a pin-depth spacer](https://makerworld.com/en/models/3842885-echo-dot-5th-gen-pogo-pin-pin-depth-spacer)
@@ -124,6 +126,13 @@ the slot-B image on your computer from the backup it takes of the unit it runs o
 
 Run these from this checkout. [building.md](building.md#the-echo-dot-5th-gens-slot-b-image) has the
 details of each build.
+
+**The builds in steps 2 and 4 need an x86_64 computer** (a PC running Linux, an Ubuntu live USB, or WSL's
+Ubuntu on Windows): they download an x86_64 cross compiler (`armv7l-linux-musleabihf-cross`
+from musl.cc), which doesn't run on a Raspberry Pi or another Arm computer. The unlock and the install
+itself do run on a Pi. If you build on another computer than the one that took the backup, copy
+`backups/<serial>/` over first. On a live USB, keep the work folders (`~/wpa-build`, `~/cannoli-kernel-6571`)
+on a real drive, since a live session forgets everything when it restarts.
 
 1. **The inputs** (Alpine's base image, `busybox.static`, the rescue packages):
    `python3 ../techo5/tools/fetch-inputs.py --device dot --dot . --out inputs`. The installer stops at the

@@ -50,6 +50,10 @@ everything on your computer from Amazon's public 8349 OTA, which it fetches from
     on MakerWorld holds spring pins against the same pads (made by us, printed and tested on our units). Cover TM91
     and leave the 5 V wire off with it too, and keep the pins still while the installer runs: a pad that
     loses contact mid-write is a write that stops partway.
+  - **Keep the data wires twisted.** Inside a USB cable D+ and D− are a twisted pair under a shield. Untwist
+    only the couple of inches you need to reach the pads: when we bared about 6 inches and left them loose,
+    the unit wasn't seen at all; twisting them back together and wrapping the old shield over them, with
+    about 2½ inches left untwisted, made it work again (2026-12-20).
 - Optional but useful: a **1.8 V** USB-serial adapter on **J6** (base side, left edge, near U19): the end
   pad nearest the LED ring is TX, 921600 8N1; the far end is GND; the middle is not the console.
 - **Linux** with Python 3, `fastboot`, `mksquashfs` (squashfs-tools), `cpio`, `uv` and an SSH key.

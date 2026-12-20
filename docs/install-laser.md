@@ -53,6 +53,17 @@ Thread) is brought up interactively instead of blind. To that end:
    `/dev/ttyACM0`) with a **root shell** (`uid=0`). `/proc/cmdline` confirms `slot_suffix=_b`,
    `init=/init`, `root=/dev/ram0` on the stock `4.9.77+ armv7l` kernel; the eMMC enumerates fully
    (DG4008 7.28 GiB, `mmcblk0p1`–`p17`). **First-build goal — boot + USB — met.**
+4. ✅ **Alpine on system_b + `switch_root` (2026-12-19).** [`build-laser-sysb.sh`](../tools/linux/build-laser-sysb.sh)
+   builds an Alpine armv7 (armhf) root filesystem as a populated ext4 image sized to `system_b`
+   (`mmcblk0p14`, 1000 MiB), under `fakeroot` so files are root-owned, with a console-first
+   [`inittab`](../tools/linux/rootfs-laser-sysb/etc/inittab) (root shell on `ttyGS0`/`ttyS0`, no
+   OpenRC yet) and an `/etc/techo5-ready` marker. `init-laser` now `switch_root`s into `system_b`
+   **only** when it mounts as ext4, has `/sbin/init`, and carries that marker — otherwise it stays
+   the bring-up shell, so a bad/half-written `system_b` can't brick or loop. Flashed via Fire OS adb
+   (`dd` image → `p14`, new `boot_b.fit` → `p11`, select-B+recovery → `p8`, all read back and
+   verified), power-cycled. Result on the console: `/` is **`/dev/mmcblk0p14` ext4 (rw)**, Alpine
+   3.24.4, hostname `laser-techo5`, PID 1 = busybox `init`, writable, `apk-tools 3.0.9` present.
+   **Milestone — real OS on slot B — met.**
 
 ### Known rough edges (fix before the next milestone)
 

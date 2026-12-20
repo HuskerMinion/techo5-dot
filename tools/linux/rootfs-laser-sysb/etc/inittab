@@ -1,0 +1,14 @@
+# TECHO5 Echo 4th gen (laser) — first switch_root target. Console-first and minimal:
+# no OpenRC yet (brought up later), so a first boot cannot hang on a service.
+::sysinit:/bin/busybox mount -t proc proc /proc
+::sysinit:/bin/busybox mount -t sysfs sysfs /sys
+::sysinit:/bin/busybox mount -t devtmpfs devtmpfs /dev
+::sysinit:/bin/busybox mount -o remount,rw /
+::sysinit:/bin/busybox mount -t tmpfs tmpfs /tmp
+::sysinit:/bin/busybox mount -t tmpfs tmpfs /run
+::sysinit:/bin/busybox hostname -F /etc/hostname
+::sysinit:/bin/busybox sh -c 'echo "TECHO5 laser: Alpine $(cat /etc/alpine-release) is up (switch_root OK). Root shell on ttyGS0 (USB) and ttyS0 (UART)." > /dev/kmsg'
+ttyGS0::respawn:/bin/sh
+ttyS0::respawn:/bin/sh
+::ctrlaltdel:/bin/busybox reboot
+::shutdown:/bin/busybox umount -a -r

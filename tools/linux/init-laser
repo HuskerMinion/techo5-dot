@@ -1,10 +1,10 @@
 #!/bin/busybox.static sh
 # TECHO5 Echo 4th gen (laser) initramfs init — FIRST-BUILD / BRING-UP target.
 #
-# Goal of the first build: prove the unit's U-Boot boots OUR ramdisk from slot B, and give a root shell
-# over USB (and the UART), so everything else — mounting the ext4 root, audio, LEDs, Wi-Fi — can be
-# brought up interactively from there. So this init deliberately does NOT switch_root by default: it
-# comes up as a rescue/bring-up shell, prints what it found, and waits. It never writes misc or slot A.
+# This ramdisk brings up a USB (and UART) root console, then — if slot B's system_b (p14) is a ready
+# Linux root — switch_roots into it; otherwise it stays as a rescue/bring-up shell so a first boot or a
+# half-written system_b can neither brick nor loop. It never writes misc or slot A: Fire OS stays in
+# slot A, reachable again by selecting slot A in misc.
 #
 # Runs as PID 1 from the ramdisk of the FIT in boot_b, which the unit's firebreak-patched U-Boot boots
 # when slot B is selected (tools/update_boot_laser.py). The kernel, device tree and command line are the
@@ -84,24 +84,47 @@ report() {
 	fi
 }
 
-report
-usb_console && { console /dev/ttyGS0 & say "root shell on ttyGS0 (USB)"; }
+# --- switch_root into system_b (p14) when it holds a ready Linux root. Safe by construction: it pivots
+# only if p14 mounts as ext4, has /sbin/init, and carries the /etc/techo5-ready marker that the image
+# build writes; on any miss it returns and we stay in the bring-up shell. Nothing here writes a slot, so
+# a bad or half-written system_b can neither brick nor loop — a power-cycle still lands back here, and
+# selecting slot A in misc returns the unit to Fire OS.
+SYSB=/dev/mmcblk0p14          # system_b by number (this minimal ramdisk has no /dev/block/by-name)
+attempt_switchroot() {
+	[ -b "$SYSB" ] || { say "no $SYSB; staying in bring-up"; return 1; }
+	if ! $BB mount -t ext4 "$SYSB" /newroot 2>/tmp/sysb.err; then
+		say "system_b (ext4) mount failed: $($BB cat /tmp/sysb.err)"; return 1
+	fi
+	if ! { [ -x /newroot/sbin/init ] || [ -L /newroot/sbin/init ]; }; then
+		say "system_b has no /sbin/init; staying in bring-up"; $BB umount /newroot; return 1
+	fi
+	if [ ! -e /newroot/etc/techo5-ready ]; then
+		say "system_b not marked techo5-ready; staying in bring-up"; $BB umount /newroot; return 1
+	fi
+	say "system_b ready: $($BB cat /newroot/etc/techo5-ready 2>/dev/null); switch_root -> /sbin/init"
+	# Carry the pseudo-filesystems across the pivot. No process holds them yet (the bring-up consoles
+	# start only on the fall-through path below), so /dev/ttyGS0 and the bound USB gadget survive.
+	for d in dev proc sys run; do
+		[ -d /newroot/$d ] || $BB mkdir -p /newroot/$d
+		$BB mount --move /$d /newroot/$d 2>/dev/null || $BB mount --bind /$d /newroot/$d
+	done
+	exec $BB switch_root /newroot /sbin/init
+	say "switch_root did not exec; staying in bring-up"
+	return 1
+}
 
+report
+usb_console          # bring up the gadget + /dev/ttyGS0 (no shell child yet: no tty contention at pivot)
+
+attempt_switchroot   # if system_b is a ready root, this exec's into it and never returns
+
+# --- Fall-through: we did not pivot. Give a root shell on USB and the UART and stay as a rescue shell.
+[ -e /dev/ttyGS0 ] && { console /dev/ttyGS0 & say "root shell on ttyGS0 (USB)"; }
 # UART: ttyS0, the console U-Boot hands over (baud from the kernel cmdline's console=). FIQ/aux UARTs on
 # MT8512 vary; ttyS0 is the one the bootloader uses. A getty-less raw shell, same as USB.
 for uart in ttyS0 ttyMT0 ttyS1; do
 	[ -e /dev/$uart ] && { console /dev/$uart & say "root shell on $uart (UART)"; break; }
 done
-
-# --- Later milestones (not first build): mount system_b (ext4) and switch_root into it. Guarded by a
-# marker so the first boots stay in this bring-up shell and cannot loop. Nothing here writes a slot.
-if [ -e /run/techo5-switchroot ] && [ -e /dev/block/by-name/system_b ]; then
-	if $BB mount -t ext4 -o ro /dev/block/by-name/system_b /newroot 2>/tmp/sysb.err; then
-		say "system_b mounted ro at /newroot (switch_root is a later milestone; staying in bring-up)"
-	else
-		say "system_b mount failed: $($BB cat /tmp/sysb.err)"
-	fi
-fi
 
 say "bring-up shell is up. Connect to the USB serial (1d6b:0104) or the UART for a root prompt."
 # Reap children and keep PID 1 alive; the consoles respawn themselves.

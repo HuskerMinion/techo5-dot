@@ -28,16 +28,24 @@ Thread) is brought up interactively instead of blind. To that end:
   **Implemented, `--self-test` passes, and verified against a real `boot_a` dump** (kernel/fdt-7
   preserved, ramdisk+hash swapped, recovery config intact, `dtc` re-reads the output).
 
-### Remaining before a first boot can be attempted
+### First-build status
 
-1. A **32-bit ARM `busybox.static`** (the kernel is `arch=arm`) placed in `tools/linux/rootfs-laser/`
-   next to `init-laser`, so the ramdisk has a PID-1 interpreter. (Alpine armhf/armv7 busybox-static,
-   fetched at build time like the other boards' — never committed.)
-2. Pack `rootfs-laser/` → `ramdisk.cpio.gz` and build the FIT:
+1. ✅ **32-bit ARM `busybox.static`** (the kernel is `arch=arm`) in `tools/linux/rootfs-laser/bin/`,
+   fetched by `fetch-laser-busybox.sh` (Alpine v3.24 armv7 `busybox-static-1.37.0-r32`, the same
+   Alpine branch/arch the 32-bit boards use). Third-party binary, **not committed** — regenerated on
+   demand; the fetcher pins apk sha256 `dc99b8af…` and verifies the result is `ELF 32-bit ARM`.
+2. ✅ **`boot_b.fit` assembled and validated** (not yet flashed). Built with
    `build-laser-image.py --template <boot_a dump> --ramdisk-dir rootfs-laser/ --out boot_b.fit`.
-3. On the unit (in TWRP or rooted Fire OS): write `boot_b.fit` to `boot_b` (mmcblk0p11), set the misc
-   block with `update_boot_laser.py select-b`, power-cycle, and watch for the USB-ACM console
-   (`1d6b:0104`, "Laser-TECHO5 console"). Slot A is untouched; firebreak restores slot B if needed.
+   Verified against the unit's own `boot_a`: all 8 FDTs and the 6.6 MB signed `kernel-1` are
+   **byte-identical**; the `configurations` subtree (rsa2048 sigs) is **untouched**; only
+   `ramdisk-1` is swapped (3.3 MB Amazon → 630 KB ours) with a recomputed, matching `sha256`;
+   `dtc` re-parses the image; the embedded ramdisk unpacks to `/init` + `/bin/busybox.static`.
+   The FIT lives outside the repo (`…/laser/build-laser/boot_b.fit`) — it embeds Amazon's signed
+   kernel, so it must not be committed/redistributed.
+3. ⏭️ **Not done (first device write):** on the unit (TWRP or rooted Fire OS), write `boot_b.fit`
+   to `boot_b` (mmcblk0p11), set the misc block with `update_boot_laser.py select-b`, power-cycle,
+   and watch for the USB-ACM console (`1d6b:0104`, "Laser-TECHO5 console"). Slot A is untouched;
+   firebreak restores slot B if needed.
 
 ## Prerequisites
 

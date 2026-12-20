@@ -1,0 +1,108 @@
+#!/bin/busybox.static sh
+# TECHO5 Echo 4th gen (laser) initramfs init — FIRST-BUILD / BRING-UP target.
+#
+# Goal of the first build: prove the unit's U-Boot boots OUR ramdisk from slot B, and give a root shell
+# over USB (and the UART), so everything else — mounting the ext4 root, audio, LEDs, Wi-Fi — can be
+# brought up interactively from there. So this init deliberately does NOT switch_root by default: it
+# comes up as a rescue/bring-up shell, prints what it found, and waits. It never writes misc or slot A.
+#
+# Runs as PID 1 from the ramdisk of the FIT in boot_b, which the unit's firebreak-patched U-Boot boots
+# when slot B is selected (tools/update_boot_laser.py). The kernel, device tree and command line are the
+# unit's own and signed; only this ramdisk is ours (build-laser-image.py, TODO). Fire OS stays in slot A.
+#
+# laser is eMMC + ext4 system-as-root (not UBI like cannoli/brownie): partitions are block devices,
+# found by name under /dev/block/by-name (or by GPT label), never by number.
+#
+# The interpreter is the static busybox: PID 1 must not depend on a dynamic loader.
+
+BB=/bin/busybox.static
+
+$BB mount -t proc proc /proc
+$BB mount -t sysfs sysfs /sys
+$BB mount -t devtmpfs devtmpfs /dev 2>/dev/null || $BB mount -t tmpfs -o mode=0755 tmpfs /dev
+$BB mkdir -p /dev/pts /run /tmp /data /config /newroot
+$BB mount -t devpts devpts /dev/pts
+$BB mount -t tmpfs -o mode=0755 tmpfs /run
+$BB mount -t tmpfs tmpfs /tmp
+$BB mount -t configfs configfs /config 2>/dev/null
+[ -e /dev/kmsg ] || $BB mknod -m 600 /dev/kmsg c 1 11
+$BB mdev -s
+
+exec > /dev/kmsg 2>&1
+say() { echo "techo5-laser: $*"; }
+say "init-laser (bring-up) starting; PID $$"
+
+# A root shell on a tty: static busybox has no cttyhack, so take the tty as controlling terminal by
+# opening it as the leader of a new session (setsid + redirections), so ^C and job control work.
+console() {
+	local tty=$1
+	while :; do
+		$BB setsid $BB sh -c "exec $BB sh <>$tty >&0 2>&1" || $BB sleep 1
+	done
+}
+
+# --- USB console: an ACM serial function on the configfs gadget, under a Linux Foundation id so a host
+# treats it as a plain serial port. The MT8512's mtu3 is peripheral in the unit's device tree already.
+usb_console() {
+	local g=/config/usb_gadget/techo5 udc sn
+	[ -d /config/usb_gadget ] || { say "no configfs usb_gadget"; return 1; }
+	$BB mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/acm.usb0 || return 1
+	echo 0x1d6b > $g/idVendor
+	echo 0x0104 > $g/idProduct
+	echo 0x0200 > $g/bcdUSB
+	echo 0xEF   > $g/bDeviceClass
+	echo 0x02   > $g/bDeviceSubClass
+	echo 0x01   > $g/bDeviceProtocol
+	sn=$($BB cat /proc/sys/kernel/random/uuid 2>/dev/null | $BB tr -d -); [ -n "$sn" ] || sn=laser0001
+	echo "$sn"   > $g/strings/0x409/serialnumber
+	echo "TECHO5" > $g/strings/0x409/manufacturer
+	echo "Laser-TECHO5 console" > $g/strings/0x409/product
+	echo "ACM" > $g/configs/c.1/strings/0x409/configuration
+	echo 250 > $g/configs/c.1/MaxPower
+	[ -e $g/configs/c.1/acm.usb0 ] || $BB ln -s $g/functions/acm.usb0 $g/configs/c.1/
+	udc=$($BB ls /sys/class/udc 2>/dev/null | $BB head -1)
+	[ -n "$udc" ] || { say "no USB device controller (expected the MT8512 mtu3)"; return 1; }
+	echo "$udc" > $g/UDC || { say "gadget would not bind to $udc"; return 1; }
+	local i=0
+	while [ $i -lt 20 ] && [ ! -e /dev/ttyGS0 ]; do $BB mdev -s; $BB sleep 1; i=$((i + 1)); done
+	[ -e /dev/ttyGS0 ] || { say "no /dev/ttyGS0"; return 1; }
+	say "usb acm up on $udc (host sees 1d6b:0104, Laser-TECHO5 console)"
+}
+
+# --- Bring-up report: what the kernel gave us, so the first boot is legible on USB/UART and kmsg.
+report() {
+	say "kernel: $($BB uname -a)"
+	say "cmdline: $($BB cat /proc/cmdline)"
+	say "UDC(s): $($BB ls /sys/class/udc 2>/dev/null | $BB tr '\n' ' ')"
+	say "eMMC by-name:"
+	if [ -d /dev/block/by-name ]; then
+		for n in /dev/block/by-name/*; do
+			[ -e "$n" ] && say "  $($BB basename "$n") -> $($BB readlink -f "$n")"
+		done
+	else
+		say "  (no /dev/block/by-name; block devices:) $($BB ls /dev/mmcblk* 2>/dev/null | $BB tr '\n' ' ')"
+	fi
+}
+
+report
+usb_console && { console /dev/ttyGS0 & say "root shell on ttyGS0 (USB)"; }
+
+# UART: ttyS0, the console U-Boot hands over (baud from the kernel cmdline's console=). FIQ/aux UARTs on
+# MT8512 vary; ttyS0 is the one the bootloader uses. A getty-less raw shell, same as USB.
+for uart in ttyS0 ttyMT0 ttyS1; do
+	[ -e /dev/$uart ] && { console /dev/$uart & say "root shell on $uart (UART)"; break; }
+done
+
+# --- Later milestones (not first build): mount system_b (ext4) and switch_root into it. Guarded by a
+# marker so the first boots stay in this bring-up shell and cannot loop. Nothing here writes a slot.
+if [ -e /run/techo5-switchroot ] && [ -e /dev/block/by-name/system_b ]; then
+	if $BB mount -t ext4 -o ro /dev/block/by-name/system_b /newroot 2>/tmp/sysb.err; then
+		say "system_b mounted ro at /newroot (switch_root is a later milestone; staying in bring-up)"
+	else
+		say "system_b mount failed: $($BB cat /tmp/sysb.err)"
+	fi
+fi
+
+say "bring-up shell is up. Connect to the USB serial (1d6b:0104) or the UART for a root prompt."
+# Reap children and keep PID 1 alive; the consoles respawn themselves.
+while :; do $BB wait; $BB sleep 3; done

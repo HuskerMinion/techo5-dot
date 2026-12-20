@@ -14,3 +14,7 @@ build/
 churro-work/
 inputs/
 inputs-churro/
+
+# laser first-build ramdisk: fetched 32-bit ARM busybox (see fetch-laser-busybox.sh), not committed
+tools/linux/rootfs-laser/bin/busybox.static
+tools/linux/rootfs-laser/bin/busybox

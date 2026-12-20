@@ -45,7 +45,7 @@ there.
     `boot_a`, `system_a`) is untouched, so `--select-a` still returns the unit to Fire OS.
   - `--flash-boot` is valid with a full install and `--backup-only`; `--restore`, `--update-kernel`,
     and `--select-a` keep the RAM-boot path.
-- Without `--flash-boot`, the newer boot chain is not written to: on
+- **Without `--flash-boot`, the newer boot chain is not written to:** on the newer boot chain,
   BL2 does run TECHO5's RAM access loader (shown there by changing the loader's version string), but the
   loader's boot settings do not take, and starting a kernel from it resets the Pop inside U-Boot. The
   installer now builds that loader with its own version marker of the same length (`U-Boot 2019.04-t...`), so

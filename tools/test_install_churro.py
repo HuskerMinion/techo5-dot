@@ -1551,6 +1551,76 @@ class EndToEndMockedFlows(unittest.TestCase):
                         flag, '--flash-boot', '--force',
                     ])
 
+    def test_flash_boot_backup_only_requires_confirmation_and_marks_staged(self):
+        with self._patched_env() as (flashed, _, _, _):
+            with mock.patch('builtins.input', return_value='no'):
+                with self.assertRaises(techo5lib.Fail):
+                    ic.main(self._base_args() + [
+                        '--ro-fit', self.ro_fit, '--wifi', 'TestNet',
+                        '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
+                        '--backup-only', '--flash-boot',
+                    ])
+            self.assertEqual(flashed, [])
+
+        with self._patched_env() as (flashed, _, _, _):
+            ic.main(self._base_args() + [
+                '--ro-fit', self.ro_fit, '--wifi', 'TestNet',
+                '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
+                '--backup-only', '--flash-boot', '--force',
+            ])
+        self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'uboot_b', 'misc'])
+        bdir = os.path.join(self.d, 'backups', SERIAL)
+        self.assertTrue(os.path.isfile(os.path.join(bdir, 'STAGED')))
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            ic.verify_stock_restore_set(mock.MagicMock(), mock.MagicMock(), bdir, SERIAL)
+        self.assertIn('STAGED', str(ctx.exception))
+
+    def test_allow_no_bis_only_applies_to_techo5_marker_version(self):
+        replies = {
+            ('getvar', 'version-bootloader'): (0, 'version-bootloader: U-Boot 2019.04-g0a0a16d\nFinished.'),
+            ('getvar', 'product'): (0, 'product: churro\nFinished.'),
+            ('getvar', 't5'): (1, "getvar:t5 FAILED (remote: 'Variable not implemented')"),
+            ('getvar', 'bootimage_size'): (1, "getvar:bootimage_size FAILED (remote: 'Variable not implemented')"),
+        }
+        rl = ic.RamLoader('fastboot')
+        rl.allow_no_bis = True
+        with mock.patch.object(rl, '_run_fb', side_effect=lambda args, timeout=30: (0, SERIAL + '\tfastboot\n') if args == ['devices'] else replies.get(('getvar', args[1]), (1, 'FAILED'))):
+            with mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=None):
+                with self.assertRaises(techo5lib.Fail):
+                    rl.verify_session('U-Boot 2019.04-g0a0a16d')
+                replies[('getvar', 'version-bootloader')] = (0, 'version-bootloader: U-Boot 2019.04-tffffffffff\nFinished.')
+                rl.verify_session('U-Boot 2019.04-tffffffffff')
+
+    def test_ro_stop_t5flash_keeps_idle_watchdog_feeder(self):
+        with tempfile.TemporaryDirectory() as td:
+            logf = os.path.join(td, 't5-flash.log')
+            bindir = os.path.join(td, 'bin')
+            os.makedirs(bindir)
+            p_bn = os.path.join(bindir, 'bench-net')
+            with open(p_bn, 'w') as f:
+                f.write('#!/bin/sh\ntrue\n')
+            os.chmod(p_bn, 0o755)
+            proc = subprocess.Popen(['sleep', '30'])
+            try:
+                procdir = os.path.join(td, 'proc', str(proc.pid))
+                os.makedirs(procdir)
+                with open(os.path.join(procdir, 'comm'), 'w') as f:
+                    f.write('t5-flash\n')
+                env = dict(os.environ, PATH=bindir + ':' + os.environ['PATH'],
+                           T5_PROC=os.path.join(td, 'proc'), T5_FLASH_LOG=logf)
+                with open(logf, 'w') as f:
+                    f.write('t5-flash: no usable config: no network\n')
+                subprocess.run(['sh', '-e'], input=ic.RO_STOP_T5FLASH_SH, env=env, check=True, text=True)
+                self.assertIsNone(proc.poll())
+                with open(logf, 'w') as f:
+                    f.write('t5-flash: network up\n')
+                subprocess.run(['sh', '-e'], input=ic.RO_STOP_T5FLASH_SH, env=env, check=True, text=True)
+                self.assertNotEqual(proc.wait(timeout=5), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
     def test_flash_precheck_and_persist_sizes(self):
         self.assertNotIn('ro_mode', ic.FLASH_VERIFY_SH)
         self.assertNotIn('refusing non-RO kernel', ic.FLASH_VERIFY_SH)

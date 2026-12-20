@@ -1168,12 +1168,16 @@ class RamLoader:
         if "FAILED (remote: 'Variable not implemented')" not in t5_out:
             fail('getvar t5 answered (%s): unit is in flash U-Boot B, not the RAM access loader'
                  % mask_serial(t5_out, self.serial)[-200:])
-        bis = self.var('bootimage_size')
+        if self.allow_no_bis and got_ver.startswith('U-Boot 2019.04-t'):
+            _, bis_out = self.getvar_raw('bootimage_size')
+            bis = parse_getvar(bis_out, 'bootimage_size') or '0'
+        else:
+            bis = self.var('bootimage_size')
         try:
             bis_val = int(bis, 16)
         except ValueError:
             bis_val = 0
-        if bis_val <= 0 and not self.allow_no_bis:
+        if bis_val <= 0 and not (self.allow_no_bis and got_ver.startswith('U-Boot 2019.04-t')):
             fail('getvar bootimage_size returned %r: RAM access loader environment s1 did not run' % bis)
 
     def _pin_device(self):
@@ -1399,6 +1403,7 @@ RESULTS = {
     'dry-run-b': 'dry run finished; path (b) (rooted Fire OS) would be taken, behind --untested-route',
     'dry-run-c': 'dry run finished; path (c) (the USB route) would be taken',
     'backup-done': 'backup finished; nothing was written to flash',
+    'backup-done-staged': 'backup finished (boot_b, uboot_b, and slot-B misc were staged; slot A is untouched)',
     'finished': 'finished',
     'other': 'other error (not shareable; ask on the issue)',
 }
@@ -2014,7 +2019,7 @@ def verify_ssh_unit_serial(host, identity, known_hosts, expected_serial):
 RO_STOP_T5FLASH_SH = r'''
 PROC="${T5_PROC:-/proc}"
 sleep 0.4
-if grep -q 'no usable config' /run/t5-flash.log 2>/dev/null; then
+if grep -q 'no usable config' "${T5_FLASH_LOG:-/run/t5-flash.log}" 2>/dev/null; then
 	bench-net stop >/dev/null 2>&1 || true
 	rm -rf /run/t5conf /run/bench
 else
@@ -2112,11 +2117,18 @@ def start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, host_priv, host_pub)
         "ip -4 addr show dev wlan0 | sed -n 's/^ *inet \\([0-9.]*\\).*/\\1/p' | head -n 1\n"
     )
     setup_b64 = base64.b64encode(setup_script.encode('utf-8')).decode('ascii')
+    setup_sha = sha(setup_script.encode('utf-8'))
     pop_console_run(serial, 'mkdir -p /run/bench && chmod 700 /run/bench && : > /run/bench/setup.b64', 10)
     for i in range(0, len(setup_b64), 800):
         chunk = setup_b64[i:i + 800]
         pop_console_run(serial, 'printf %%s %s >> /run/bench/setup.b64' % shlex.quote(chunk), 10)
-    out = pop_console_run(serial, 'base64 -d /run/bench/setup.b64 > /run/bench/setup.sh && sh /run/bench/setup.sh', 110)
+    out = pop_console_run(
+        serial,
+        'base64 -d /run/bench/setup.b64 > /run/bench/setup.sh && '
+        '[ "$(sha256sum /run/bench/setup.sh | cut -d" " -f1)" = %s ] && '
+        'sh /run/bench/setup.sh' % shlex.quote(setup_sha),
+        110,
+    )
     ip = parse_ip(out)
     if not ip:
         fail('read-only kernel did not pass MTD/UBI gate or obtain a Wi-Fi IPv4 lease (%s)'
@@ -2246,6 +2258,8 @@ def verify_stock_restore_set(fit_mod, sig_mod, bdir, serial):
     """Prove <backups>/<serial>/ holds a complete, cryptographically verified stock backup
     before --restore (and before any --wipe-userdata erase)."""
     masked_bdir = mask_serial(bdir, serial)
+    if os.path.lexists(os.path.join(bdir, 'STAGED')):
+        fail('backup in %s was taken with --flash-boot (STAGED slot B, not stock); refusing --restore' % masked_bdir)
     sums = backup_complete(bdir)
     if sums is None:
         fail('--restore requires a complete preexisting stock backup in %s' % masked_bdir)
@@ -4009,6 +4023,8 @@ def run(argv=None):
         fail('the unlocked fastboot did not report version-bootloader; nothing was written')
     if path in ('a', 'b'):
         untested_route_gate(a, path)
+    if a.flash_boot and path != 'c':
+        fail('--flash-boot is only valid on path (c) (the USB route)')
 
     need_exes = ['aarch64-linux-gnu-as', 'aarch64-linux-gnu-objcopy', 'aarch64-linux-gnu-gcc']
     if not a.dry_run:
@@ -4080,6 +4096,16 @@ def run(argv=None):
                 restore_lines.append('userdata and system_b are NOT erased unless --wipe-userdata is also passed '
                                      '(TECHO5 Wi-Fi/SSH/Home Assistant files on userdata remain until wiped).')
             confirm(a.force, restore_lines, word='RESTORE')
+        elif a.backup_only and a.flash_boot:
+            confirm(
+                a.force,
+                [
+                    '--backup-only --flash-boot stages the read-only kernel in slot B (boot_b, uboot_b,',
+                    'and slot-B misc) before taking the backup, leaving the Pop on slot B.',
+                    'Slot A Fire OS (mtd0..mtd6, uboot_a, tee1, boot_a, system_a) is left untouched.',
+                ],
+                word='STAGE',
+            )
 
     ensure_private_dir(a.work)
     img_dir = os.path.join(a.work, 'img')
@@ -4146,6 +4172,8 @@ def run(argv=None):
         verify_stock_restore_set(fit_mod, sig_mod, os.path.join(a.backups, serial), serial)
 
     if a.flash_boot:
+        if path != 'c':
+            fail('--flash-boot is only valid on path (c) (the USB route); did not stage')
         note('staging the read-only kernel in slot B; slot A is not touched')
         stage_ro_kernel_in_slot_b(loader, a.ro_fit, techo5b_8349)
         note('slot B boots the read-only kernel from flash; waiting for it on USB (%s:%s)' % CONSOLE_POP)
@@ -4157,10 +4185,19 @@ def run(argv=None):
         ro_ip, a.identity, ro_known, serial, a.backups, require_existing_stock=a.restore,
         allow_misc_drift=True, current_misc_out=current_misc,
     )
+    if a.flash_boot:
+        staged_path = os.path.join(bdir, 'STAGED')
+        if not os.path.lexists(staged_path):
+            write_private_exclusive(bdir, 'STAGED', b'boot_b, uboot_b, and misc are staged --flash-boot images, not stock slot B\n')
 
     if a.backup_only:
-        step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
-        set_outcome('backup-done')
+        if a.flash_boot:
+            step('backup complete in %s (boot_b, uboot_b, and slot-B misc were staged; slot A is untouched)'
+                 % mask_serial(bdir, serial))
+            set_outcome('backup-done-staged')
+        else:
+            step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
+            set_outcome('backup-done')
         return
     if path != 'c':
         # Every mode, before anything that writes or wipes: only the factory boot chain.

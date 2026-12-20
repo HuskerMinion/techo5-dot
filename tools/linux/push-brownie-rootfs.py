@@ -107,6 +107,8 @@ def main():
     ap.add_argument('--known-hosts', help="a known_hosts file holding the unit's host key (then it must match)")
     ap.add_argument('--only', action='store_true',
                     help='from the rescue: empty both slots first, for a unit whose userdata holds only one')
+    ap.add_argument('--installer', action='store_true',
+                    help='run by an installer, which reboots the unit itself: no reboot hint at the end')
     ap.add_argument('rootfs', help="build-dot-rootfs.py --board brownie's tarball")
     a = ap.parse_args()
     if not os.path.isfile(a.rootfs):
@@ -126,7 +128,10 @@ def main():
     with open(a.rootfs, 'rb') as f:
         if subprocess.run(cmd, stdin=f).returncode != 0:
             sys.exit('installing failed')
-    print('\ninstalled. Reboot, and the Dot starts this root filesystem.')
+    if a.installer:
+        print('\ninstalled.')
+    else:
+        print('\ninstalled. Reboot, and the Dot starts this root filesystem.')
 
 
 if __name__ == '__main__':

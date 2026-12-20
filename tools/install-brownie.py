@@ -491,6 +491,30 @@ def check_ssh_key_fits(pub):
              'ed25519 key (ssh-keygen -t ed25519) or an RSA key of 4096 bits or fewer' % len(pub))
 
 
+def wait_healthy(console):
+    """Reboot notes, then whether the root filesystem said it booted healthy within 5 minutes.
+
+    boot.sh commits the slot once echod has kept one pid for 30 s, starting 60 s into its run, so the
+    line comes 2 to 3 minutes after the reboot, well after the lights; a note about every 30 s says so."""
+    note('rebooting the Dot into the root filesystem now; nothing to do, no power cycle')
+    note('waiting for it to commit the slot: the daemon has to stay up about 90 s first, so this takes '
+         '2 to 3 minutes and the lights come on well before it ends')
+    start = time.monotonic()
+    time.sleep(15)
+    said = 0
+    while time.monotonic() - start < 315:
+        out = console.run('dmesg | grep -c "healthy; slot committed"', 10)
+        if out and any(l.strip().isdigit() and int(l.strip()) > 0 for l in out.splitlines()):
+            note('healthy after %d s' % (time.monotonic() - start))
+            return True
+        waited = int(time.monotonic() - start)
+        if waited - said >= 30:
+            note('still waiting (%d s)' % waited)
+            said = waited
+        time.sleep(10)
+    return False
+
+
 def rescue_setup(a, serial, console, pub, name):
     """Over the rescue's USB console: the Home Assistant key and name, the SSH key, Wi-Fi and SSH. Returns
     the address, the key and a known_hosts file holding the rescue's host key."""
@@ -657,23 +681,13 @@ def main():
     console = Console(loader.serial, CONSOLE_TECHO5)
     ip, key, known = rescue_setup(a, loader.serial, console, pub, name)
     # --only: userdata (about 180 MB, Fire OS's files beside the store) holds one slot, not two.
-    push = [sys.executable, os.path.join(HERE, 'linux', 'push-brownie-rootfs.py'), '--only', '--host', ip,
-            '-i', a.identity, '--known-hosts', known, a.rootfs]
+    push = [sys.executable, os.path.join(HERE, 'linux', 'push-brownie-rootfs.py'), '--only', '--installer',
+            '--host', ip, '-i', a.identity, '--known-hosts', known, a.rootfs]
     if subprocess.run(push).returncode:
         fail('pushing the root filesystem failed; the rescue is still up at %s' % ip)
     console.run('sync; reboot', 5)
-    note('rebooting into the root filesystem')
-    time.sleep(15)
-    deadline = time.monotonic() + 300
-    healthy = False
-    while time.monotonic() < deadline:
-        out = console.run('dmesg | grep -c "healthy; slot committed"', 10)
-        if out and any(l.strip().isdigit() and int(l.strip()) > 0 for l in out.splitlines()):
-            healthy = True
-            break
-        time.sleep(10)
     keep = a.key_file or os.path.join(a.work, 'techo5-%s-assistant.key' % loader.serial)
-    if not healthy:
+    if not wait_healthy(console):
         fail('the root filesystem did not report healthy in 5 minutes. The unit falls back to the rescue on '
              'its own; its USB console and /data/techo5-linux/*.log say why. The key is in %s.' % keep)
     ip = address(console.run(ADDRESS, 10)) or ip

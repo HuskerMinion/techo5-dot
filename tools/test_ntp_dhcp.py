@@ -59,7 +59,13 @@ class LeaseScript(Base):
 
     def test_keeps_dotted_addresses_only(self):
         self.bound('192.0.2.1 -q ntp.example 0.0.0.0 $(x) 198.51.100.7 2001:db8::1')
-        self.assertEqual(self.read(), ['192.0.2.1', '0.0.0.0', '198.51.100.7'])
+        self.assertEqual(self.read(), ['192.0.2.1', '198.51.100.7'])
+
+    BAD = '0.0.0.0 224.0.0.1 255.255.255.255 127.0.0.1 256.1.1.1 01.2.3.4 1.2.3 0.1.2.3'
+
+    def test_unusable_addresses_do_not_use_up_the_four(self):
+        self.bound(self.BAD + ' 192.0.2.1 192.0.2.2 192.0.2.3 192.0.2.4 192.0.2.5')
+        self.assertEqual(self.read(), ['192.0.2.1', '192.0.2.2', '192.0.2.3', '192.0.2.4'])
 
     def test_four_at_most(self):
         self.bound('192.0.2.1 192.0.2.2 192.0.2.3 192.0.2.4 192.0.2.5 192.0.2.6')
@@ -89,6 +95,22 @@ class Peers(Base):
 
     def test_default(self):
         self.assertEqual(self.peers(), self.FALLBACK)
+
+    def test_ip_rule(self):
+        for ip, ok in [('192.0.2.1', True), ('10.0.0.1', True), ('223.255.255.254', True),
+                       ('0.0.0.0', False), ('0.1.2.3', False), ('224.0.0.1', False),
+                       ('255.255.255.255', False), ('127.0.0.1', False), ('256.1.1.1', False),
+                       ('01.2.3.4', False), ('1.2.3', False), ('1.2.3.4.5', False), ('1.2..4', False),
+                       ('', False), ('ntp.example', False)]:
+            out = self.sh('BB=; . "%s"; t5_ntp_ip "%s" && echo ok || echo no' % (NTP, ip))
+            self.assertEqual(out.strip(), 'ok' if ok else 'no', ip)
+
+    def test_reader_drops_unusable_addresses_before_the_cap(self):
+        with open(self.dhcp, 'w') as f:
+            f.write('\n'.join(LeaseScript.BAD.split() + ['-q', '$(x)', '192.0.2.1', '192.0.2.2', '192.0.2.3',
+                                                        '192.0.2.4', '192.0.2.5']) + '\n')
+        self.assertEqual(self.peers(), ['-p', '192.0.2.1', '-p', '192.0.2.2', '-p', '192.0.2.3',
+                                        '-p', '192.0.2.4'] + self.FALLBACK)
 
     def test_dhcp_before_the_internet(self):
         with open(self.dhcp, 'w') as f:

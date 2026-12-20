@@ -166,13 +166,28 @@ bound | renew)
 	fi
 	[ -n "$dns" ] && { for s in $dns; do echo "nameserver $s"; done > /etc/resolv.conf; }
 	# NTP servers the network offered (option 42), kept in RAM for the clock (etc/techo5/ntp.sh) and the
-	# setup page's time server card. Only dotted addresses are kept, four at most: the file ends up as
+	# setup page's time server card. Only valid IPv4 addresses are kept (t5_ntp_ip, before the four are counted), four at most: the file ends up as
 	# ntpd's arguments, and a network's answer is not trusted to be only addresses. A renew with the same
 	# servers changes nothing; the long-running ntpd notices a changed list and starts again.
+	t5_ntp_ip() {
+		# Four decimal octets, 0-255, no leading zeros; not 0/8, 127/8, or 224.0.0.0 and above (multicast,
+		# reserved, broadcast), none of which a time server can be.
+		case "$1" in "" | *[!0-9.]* | .* | *. | *..*) return 1 ;; esac
+		_t5_ifs=$IFS; IFS=.
+		set -- $1
+		IFS=$_t5_ifs
+		[ $# -eq 4 ] || return 1
+		_t5_first=$1
+		for _t5_o in "$@"; do
+			case "$_t5_o" in 0) continue ;; 0* | ????*) return 1 ;; esac
+			[ "$_t5_o" -le 255 ] || return 1
+		done
+		[ "$_t5_first" -ne 0 ] && [ "$_t5_first" -ne 127 ] && [ "$_t5_first" -lt 224 ]
+	}
 	ntp=
 	n=0
 	for s in $ntpsrv; do
-		case "$s" in *[!0-9.]* | "") continue ;; esac
+		t5_ntp_ip "$s" || continue
 		[ $n -lt 4 ] || break
 		ntp="$ntp $s"
 		n=$((n+1))

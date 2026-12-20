@@ -1,5 +1,11 @@
-# TECHO5 Echo 4th gen (laser) — first switch_root target. Console-first and minimal:
-# no OpenRC yet (brought up later), so a first boot cannot hang on a service.
+# TECHO5 Echo 4th gen (laser). busybox init (PID 1) stays our switch_root target and DRIVES OpenRC
+# for the service runlevels, so a hung service can never cost us the console. Logins are password-
+# protected: agetty + busybox's own `login` applet (non-PAM; reads /etc/shadow directly), via the
+# /usr/local/sbin/login -> /bin/busybox symlink.
+#
+# Pseudo-filesystems and hostname are set here (before OpenRC) because this is a post-switch_root
+# environment the ramdisk already half-populated; OpenRC then manages the actual services
+# (techo5-net, techo5-wifi, chronyd, sshd/dropbear) in the boot/default runlevels.
 ::sysinit:/bin/busybox mount -t proc proc /proc
 ::sysinit:/bin/busybox mount -t sysfs sysfs /sys
 ::sysinit:/bin/busybox mount -t devtmpfs devtmpfs /dev
@@ -7,12 +13,13 @@
 ::sysinit:/bin/busybox mount -t tmpfs tmpfs /tmp
 ::sysinit:/bin/busybox mount -t tmpfs tmpfs /run
 ::sysinit:/bin/busybox hostname -F /etc/hostname
-# USB-RNDIS networking + NTP clock (self-healing; see /usr/local/sbin/techo5-net.sh)
-::sysinit:/bin/busybox sh /usr/local/sbin/techo5-net.sh
-# MT7663 Wi-Fi: adopt driver+fw from system_a, load, associate + DHCP (backgrounded; see techo5-wifi.sh)
-::sysinit:/bin/busybox sh -c '/bin/busybox sh /usr/local/sbin/techo5-wifi.sh >/dev/null 2>&1 &'
-::sysinit:/bin/busybox sh -c 'echo "TECHO5 laser: Alpine $(cat /etc/alpine-release) is up (switch_root OK). Root shell on ttyGS0 (USB) and ttyS0 (UART)." > /dev/kmsg'
-ttyGS0::respawn:/bin/sh
-ttyS0::respawn:/bin/sh
-::ctrlaltdel:/bin/busybox reboot
-::shutdown:/bin/busybox umount -a -r
+::sysinit:/bin/busybox sh -c 'echo "TECHO5 laser: Alpine $(cat /etc/alpine-release) up; OpenRC driving services; login on ttyGS0/ttyS0." > /dev/kmsg'
+# OpenRC service runlevels.
+::wait:/sbin/openrc sysinit
+::wait:/sbin/openrc boot
+::wait:/sbin/openrc default
+# Password logins on USB-ACM (ttyGS0) and UART (ttyS0).
+ttyGS0::respawn:/sbin/agetty -L -l /usr/local/sbin/login ttyGS0 115200 vt100
+ttyS0::respawn:/sbin/agetty -L -l /usr/local/sbin/login ttyS0 115200 vt100
+::ctrlaltdel:/sbin/openrc-shutdown --reboot now
+::shutdown:/sbin/openrc shutdown

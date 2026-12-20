@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+# TECHO5 laser: USB-RNDIS networking + one-shot NTP clock set.
+# The real work is in /usr/local/sbin/techo5-net.sh (self-healing gadget + rndis + NTP).
+description="TECHO5 USB-RNDIS networking and clock"
+
+depend() {
+	after bootmisc
+	provide net
+}
+
+start() {
+	ebegin "Bringing up TECHO5 USB-RNDIS networking"
+	/bin/sh /usr/local/sbin/techo5-net.sh
+	eend $?
+}

@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+# TECHO5 laser: MT7663 Wi-Fi - adopt driver+fw from system_a, load, associate, DHCP.
+# The real work is in /usr/local/sbin/techo5-wifi.sh.
+description="TECHO5 MT7663 Wi-Fi"
+
+depend() {
+	after techo5-net
+}
+
+start() {
+	ebegin "Bringing up TECHO5 Wi-Fi (MT7663)"
+	/bin/sh /usr/local/sbin/techo5-wifi.sh
+	eend $?
+}

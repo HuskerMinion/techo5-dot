@@ -1,0 +1,5 @@
+# TECHO5 laser: real networking (USB-RNDIS + Wi-Fi) is handled by techo5-net / techo5-wifi, which
+# `provide net`. This file exists only so ifupdown-ng's `networking` service (if ever pulled in)
+# can parse something; the `networking` service itself is removed from the runlevels.
+auto lo
+iface lo inet loopback

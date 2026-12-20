@@ -209,7 +209,7 @@ class LeaseWait(unittest.TestCase):
 
     def test_rescue_and_wifi_set_still_wait_for_ipv4(self):
         # Without T5_V6_EARLY (the rescue, wifi-set) IPv6 does not end the wait: rescue SSH needs the
-        # IPv4 address, and a lease that comes late is still taken ([review] on fdbed06).
+        # IPv4 address, and a lease that comes late is still taken.
         self.proc()
         self.assertEqual(self.wait(early=False), (1, '', 30))
         self.assertEqual(self.wait(ip4='198.51.100.7', lease_after=35, early=False, seconds=54),
@@ -243,7 +243,7 @@ LEASE_SCRIPT = r'''
 class LeasePath(unittest.TestCase):
     """The whole lease path: the client starts beside the wait, not before it, so a client still on its
     tries (udhcpc's 8 of 3 s) neither holds the wait back nor keeps $(techo5-net) open; and the early
-    stop on IPv6 only comes when asked for ([review] on fdbed06)."""
+    stop on IPv6 only comes when asked for."""
     shell = ['sh']
 
     def run_lease(self, early):

@@ -17,11 +17,14 @@ give a root shell over USB.** Once there's a shell, the rest (mount the ext4 roo
 Thread) is brought up interactively instead of blind. To that end:
 
 - [`tools/update_boot_laser.py`](../tools/update_boot_laser.py) — reads/writes the `misc` boot-control
-  block to select slot B and set the recovery trigger. **Implemented and covered by `--self-test`.**
+  block to select slot B and set the recovery trigger. **Implemented, `--self-test` passes, and its
+  `select-b` output verified byte-identical to firebreak's `misc_image("b", recovery=True)` and to
+  the block actually flashed on hardware.** (Layout: magic `0x42424100` at `0x360`, then slot B byte
+  at `0x365`, slot A byte at `0x366`; active = `0xBE`, inactive = `0xBF`.)
 - [`tools/linux/init-laser`](../tools/linux/init-laser) — a bring-up ramdisk: it brings up the USB-ACM
-  console (and a UART shell), prints what the kernel gave it (UDC, eMMC `by-name` partitions, cmdline),
+  console (and a UART shell), prints what the kernel gave it (UDC, eMMC partitions, cmdline),
   and stays as a rescue shell. It does **not** `switch_root` and never writes a slot, so a first boot
-  can't brick or loop. **Written; needs a real unit to exercise.**
+  can't brick or loop. **Exercised on hardware 2026-12-19 — boots to a root shell over USB.**
 - [`tools/linux/build-laser-image.py`](../tools/linux/build-laser-image.py) — takes the unit's own boot
   FIT and swaps `ramdisk-1` for ours, recomputing the sha256 `hash-1` and leaving the signed kernel +
   FDTs byte-for-byte (the ramdisk is unsigned, so the config signature still verifies — TWRP's trick).
@@ -42,10 +45,29 @@ Thread) is brought up interactively instead of blind. To that end:
    `dtc` re-parses the image; the embedded ramdisk unpacks to `/init` + `/bin/busybox.static`.
    The FIT lives outside the repo (`…/laser/build-laser/boot_b.fit`) — it embeds Amazon's signed
    kernel, so it must not be committed/redistributed.
-3. ⏭️ **Not done (first device write):** on the unit (TWRP or rooted Fire OS), write `boot_b.fit`
-   to `boot_b` (mmcblk0p11), set the misc block with `update_boot_laser.py select-b`, power-cycle,
-   and watch for the USB-ACM console (`1d6b:0104`, "Laser-TECHO5 console"). Slot A is untouched;
-   firebreak restores slot B if needed.
+3. ✅ **Flashed and booted (2026-12-19, unit `<your-unit>`).** From rooted Fire OS over adb:
+   `boot_b.fit` → `boot_b` (mmcblk0p11) and `misc_image("b", recovery=True)` → `misc` (mmcblk0p8),
+   both read back and verified, then power-cycled. U-Boot read slot B's FIT, verified Amazon's signed
+   kernel + fdt-7, honored the `boot-recovery` trigger, ran the `laser-mt8512-recovery` config and
+   loaded **our ramdisk**. The USB-ACM console came up (`1d6b:0104`, iProduct `Laser-TECHO5 console`,
+   `/dev/ttyACM0`) with a **root shell** (`uid=0`). `/proc/cmdline` confirms `slot_suffix=_b`,
+   `init=/init`, `root=/dev/ram0` on the stock `4.9.77+ armv7l` kernel; the eMMC enumerates fully
+   (DG4008 7.28 GiB, `mmcblk0p1`–`p17`). **First-build goal — boot + USB — met.**
+
+### Known rough edges (fix before the next milestone)
+
+- **`init-laser` sets no `PATH` and installs no busybox applet symlinks**, so the interactive shell
+  needs the full `/bin/busybox.static <applet>` until you run `busybox.static --install -s /bin`.
+  Add `busybox --install -s` and `export PATH` to `init-laser`.
+- **No `/dev/block/by-name`** in our minimal ramdisk (no vendor ueventd/fstab). Partitions are
+  reachable by number (`/dev/mmcblk0p13`=system_a, `p14`=system_b, `p8`=misc, `p10`/`p11`=boot_a/b).
+  The installer should map names from the GPT itself, not rely on `by-name`.
+
+### Getting back to Fire OS
+
+Writing the backed-up misc (`misc.full.pre-techo5.img`, selects slot A, no recovery) to `mmcblk0p8`
+and power-cycling returns the unit to rooted Fire OS. Slot A was never touched; firebreak can also
+restore slot B (TWRP) from `boot_b.pre-techo5.img`.
 
 ## Prerequisites
 

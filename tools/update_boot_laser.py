@@ -7,8 +7,10 @@ field at the very start of misc holds "boot-recovery". This module reads and wri
 image dumped from the unit (firebreak backs misc up), so slot selection can be built and tested on the
 host before anything is written back.
 
-Boot-control block (firebreak docs/laser.md "The boot-control block"):
-  - a magic 0x42424100, an init byte, then one flags byte per slot (A, then B).
+Boot-control block (firebreak misc_image() in firebreak/devices-laser laser.py, verified on a live
+unit 2026-12-19):
+  - a magic 0x42424100 (at misc offset 0x360, little-endian), an init byte (0x364 = 1), then one
+    flags byte per slot in the order B (0x365), then A (0x366) — B FIRST.
   - each slot's flags byte: low nibble = priority, INVERTED (0xE selected, 0xF not);
     bits 4-6 = tries remaining; bit 7 = slot marked successful.
   - to boot a slot: its nibble 0xE, three tries, both slots marked successful; the other slot 0xF.
@@ -75,8 +77,8 @@ def read_block(misc):
     if not found:
         raise ValueError("boot-control magic 0x42424100 not found in misc's first 0x368 bytes")
     off, order = found
-    # magic(4) init(1) slotA(1) slotB(1)
-    _, init_byte, flag_a, flag_b = struct.unpack_from(order + "IBBB", misc, off)
+    # magic(4) init(1) slotB(1) slotA(1)  -- B first, per firebreak misc_image()
+    _, init_byte, flag_b, flag_a = struct.unpack_from(order + "IBBB", misc, off)
     return {
         "offset": off, "order": order, "init": init_byte,
         "slot_a": decode_slot(flag_a), "slot_b": decode_slot(flag_b),
@@ -99,7 +101,8 @@ def set_active_slot(misc, slot, recovery=None):
 
     flag_a = encode_slot(selected=(slot == "a"))
     flag_b = encode_slot(selected=(slot == "b"))
-    struct.pack_into(order + "BB", out, off + 5, flag_a, flag_b)  # after magic(4)+init(1)
+    # after magic(4)+init(1): slot B byte (0x365) then slot A byte (0x366), per firebreak misc_image()
+    struct.pack_into(order + "BB", out, off + 5, flag_b, flag_a)
 
     want_recovery = (slot == "b") if recovery is None else recovery
     cmd = RECOVERY_CMD if want_recovery else b""
@@ -108,21 +111,28 @@ def set_active_slot(misc, slot, recovery=None):
 
 
 def _self_test():
-    # Build a synthetic misc: zeroed, with a boot-control block at a plausible end-of-region offset.
+    # Build a synthetic misc the firebreak way: magic at 0x360, init=1, then B byte (0x365),
+    # A byte (0x366). Start with slot A active -> 0x365=0xBF (B off), 0x366=0xBE (A on), as a
+    # freshly-rooted unit reads (verified on hardware 2026-12-19).
+    MAGIC_OFF = 0x360
     misc = bytearray(0x80000)
-    off = BCB_REGION - 8
-    struct.pack_into("<IBBB", misc, off, BOOTCTRL_MAGIC, 1,
-                     encode_slot(True), encode_slot(False))  # start: A selected
+    struct.pack_into("<IB", misc, MAGIC_OFF, BOOTCTRL_MAGIC, 1)
+    misc[0x365] = encode_slot(False)  # slot B not selected
+    misc[0x366] = encode_slot(True)   # slot A selected
+    assert misc[MAGIC_OFF:MAGIC_OFF + 4] == bytes([0x00, 0x41, 0x42, 0x42])  # 0x42424100 LE
 
     b = read_block(bytes(misc))
+    assert b["offset"] == MAGIC_OFF and b["order"] == "<", b
     assert b["slot_a"][0] is True and b["slot_b"][0] is False, b
     assert b["raw_a"] == 0xBE and b["raw_b"] == 0xBF, (hex(b["raw_a"]), hex(b["raw_b"]))
 
-    # select B, expect recovery command on and flags swapped
+    # select B, expect recovery command on and the on-disk bytes to match firebreak exactly:
+    # 0x365 (B) = 0xBE active, 0x366 (A) = 0xBF, command = boot-recovery.
     m2 = set_active_slot(bytes(misc), "b")
     b2 = read_block(m2)
     assert b2["slot_b"][0] is True and b2["slot_a"][0] is False, b2
     assert b2["raw_b"] == 0xBE and b2["raw_a"] == 0xBF
+    assert m2[0x365] == 0xBE and m2[0x366] == 0xBF, (hex(m2[0x365]), hex(m2[0x366]))
     assert m2[:len(RECOVERY_CMD)] == RECOVERY_CMD, m2[:16]
 
     # select A, recovery cleared

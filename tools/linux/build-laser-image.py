@@ -156,7 +156,16 @@ class FDT:
         return head + self.rsvmap + self.struct + self.strings
 
 
-def swap_ramdisk(template_blob, ramdisk_gz, node="images/ramdisk-1", hashnode="images/ramdisk-1/hash-1"):
+# The config U-Boot runs on a boot-recovery trigger. Stock U-Boot reads the active slot's boot image
+# and starts this configuration (it carries the ramdisk; the plain configs set ramdisk=None and boot
+# system-as-root). firebreak sets the FIT's default to this same config when it stages TWRP, so we do
+# too — see firebreak devices/laser.py recovery_config and cannoli_build.py ("/configurations",
+# "default", recovery_config). Must name a configuration present in the template.
+RECOVERY_CONFIG = b"laser-mt8512-recovery\0"
+
+
+def swap_ramdisk(template_blob, ramdisk_gz, node="images/ramdisk-1", hashnode="images/ramdisk-1/hash-1",
+                 default_config=RECOVERY_CONFIG):
     fdt = FDT(template_blob)
     tree = fdt.find_path()
     if node not in tree:
@@ -170,6 +179,16 @@ def swap_ramdisk(template_blob, ramdisk_gz, node="images/ramdisk-1", hashnode="i
     digest = hashlib.sha256(ramdisk_gz).digest()
     if fdt.set_prop(hashnode, "value", digest) != 1:
         raise ValueError("could not update ramdisk hash value")
+    if default_config is not None:
+        want = default_config.split(b"\0")[0].decode()
+        cfgpath = "configurations/" + want
+        if cfgpath not in tree:
+            raise ValueError(f"recovery config {want!r} not in template FIT")
+        rd = tree.get(cfgpath, {}).get("ramdisk", b"").split(b"\0")[0].decode()
+        if ("images/" + rd) != node:
+            raise ValueError(f"recovery config {want!r} ramdisk={rd!r} does not point at {node}")
+        if fdt.set_prop("configurations", "default", default_config) != 1:
+            raise ValueError("could not set configurations/default to the recovery config")
     return fdt.serialize()
 
 

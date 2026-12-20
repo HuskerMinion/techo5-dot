@@ -51,11 +51,12 @@ t5_dhcp_name() {
 }
 
 # t5_dhcp_args: udhcpc options that send the hostname (option 12) and ask the DHCP server to
-# update the DNS name: "-x hostname:<name> -F <name>". Unquoted at the call site so the two
-# options arrive as four words.
+# update the DNS name: "-x hostname:<name> -F <name>", and to send the network's time servers
+# (option 42, "-O ntpsrv", which the udhcpc script keeps for the clock). Unquoted at the call site so
+# the options arrive as six words.
 t5_dhcp_args() {
 	_t5_n=$(t5_dhcp_name)
-	echo "-x hostname:$_t5_n -F $_t5_n"
+	echo "-x hostname:$_t5_n -F $_t5_n -O ntpsrv"
 }
 
 # android_network <file>: one network Fire OS saved, as two lines on stdout - the name, then the key,
@@ -164,6 +165,27 @@ bound | renew)
 		route add default gw "${router%% *}" dev "$interface"
 	fi
 	[ -n "$dns" ] && { for s in $dns; do echo "nameserver $s"; done > /etc/resolv.conf; }
+	# NTP servers the network offered (option 42), kept in RAM for the clock (etc/techo5/ntp.sh) and the
+	# setup page's time server card. Only dotted addresses are kept, four at most: the file ends up as
+	# ntpd's arguments, and a network's answer is not trusted to be only addresses. A renew with the same
+	# servers changes nothing; the long-running ntpd notices a changed list and starts again.
+	ntp=
+	n=0
+	for s in $ntpsrv; do
+		case "$s" in *[!0-9.]* | "") continue ;; esac
+		[ $n -lt 4 ] || break
+		ntp="$ntp $s"
+		n=$((n+1))
+	done
+	ntp=$(echo $ntp)
+	if [ "$ntp" != "$(echo $(cat /run/techo5/ntp-dhcp 2>/dev/null))" ]; then
+		mkdir -p /run/techo5
+		if [ -n "$ntp" ]; then
+			for s in $ntp; do echo "$s"; done > /run/techo5/ntp-dhcp.tmp && mv -f /run/techo5/ntp-dhcp.tmp /run/techo5/ntp-dhcp
+		else
+			rm -f /run/techo5/ntp-dhcp
+		fi
+	fi
 	;;
 esac
 EOF

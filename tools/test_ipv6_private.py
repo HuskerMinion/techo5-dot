@@ -369,11 +369,11 @@ class DhcpName(unittest.TestCase):
         os.remove(self.name)
         self.assertEqual(self.run_sh('t5_dhcp_name'), 'techo5\n')
 
-    def test_args_are_four_words_and_run_nothing(self):
+    def test_args_are_six_words_and_run_nothing(self):
         with open(self.name, 'w') as f:
             f.write('$(touch pwned) x\n')
         self.assertEqual(self.run_sh('set -- $(t5_dhcp_args); echo $#; echo "$@"'),
-                         '4\n-x hostname:touch-pwned-x -F touch-pwned-x\n')
+                         '6\n-x hostname:touch-pwned-x -F touch-pwned-x -O ntpsrv\n')
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, 'pwned')))
 
     def test_lease_client_sends_it(self):

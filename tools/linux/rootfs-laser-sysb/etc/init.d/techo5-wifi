@@ -8,7 +8,11 @@ depend() {
 }
 
 start() {
-	ebegin "Bringing up TECHO5 Wi-Fi (MT7663)"
-	/bin/sh /usr/local/sbin/techo5-wifi.sh
-	eend $?
+	# Backgrounded: module load + association + DHCP take ~20s, and this runs in the
+	# `::wait:/sbin/openrc default` step, which would otherwise delay the console getty/login.
+	# Running it detached lets the login prompt come up immediately and keeps a slow or absent
+	# AP from ever holding up the console.
+	ebegin "Starting TECHO5 Wi-Fi (MT7663) in background"
+	/bin/sh /usr/local/sbin/techo5-wifi.sh >/dev/null 2>&1 &
+	eend 0
 }

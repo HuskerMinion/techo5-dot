@@ -42,7 +42,11 @@ done
 if [ -n "$NET" ]; then
 	ip link set "$NET" up
 	ip -o addr show dev "$NET" | grep -q "${IP%/*}" || ip addr add "$IP" dev "$NET"
-	ip route | grep -q '^default' || ip route add default via "$GW"
+	# RNDIS is the *fallback* uplink: give its default route a high metric so Wi-Fi (udhcpc adds
+	# its default at ~metric 307) is preferred, and so a dead RNDIS route can never strand internet
+	# when USB is unplugged. The 10.55.0.0/24 link route is unaffected, so SSH over RNDIS stays up.
+	ip route del default via "$GW" 2>/dev/null
+	ip route add default via "$GW" metric 1000 2>/dev/null
 fi
 
 [ -s /etc/resolv.conf ] || printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf

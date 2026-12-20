@@ -62,8 +62,12 @@ the slot-B image on your computer from the backup it takes of the unit it runs o
   **Without soldering:** a 3D-printable
   [pogo-pin guide with a pin-depth spacer](https://makerworld.com/en/models/3842885-echo-dot-5th-gen-pogo-pin-pin-depth-spacer)
   on MakerWorld holds spring pins against the same pads on an ordinary USB data cable (our remix,
-  credited on its page, printed and tested on our units). Leave the 5 V wire off with it too, and keep the
-  pins still while the installer runs: a pad that loses contact mid-write is a write that stops partway.
+  credited on its page, printed and tested on our units). BuroShi's
+  [reusable pogo-pin adapter](https://www.printables.com/model/1964766) on Printables is another, with a
+  modular and a one-piece version: only the rubber pad on the bottom comes off, and its author has used it
+  through full installs on two units (we haven't printed it ourselves). Leave the 5 V wire off with either
+  one too, and keep the pins still while the installer runs: a pad that loses contact mid-write is a write
+  that stops partway.
 - On Windows, the unit's fastboot (`1949:0660`) shows in Device Manager with error Code 28 for each new
   unit: assign Google's "Android ADB Interface" driver to it by hand. Device Manager is also the surest
   place to read the serial for `--serial`: the device's instance path is `USB\VID_1949&PID_0660\<serial>`

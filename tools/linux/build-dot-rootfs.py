@@ -309,9 +309,10 @@ def main():
     j = os.path.join
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--daemon', required=True, help='echod built with -tags dot (-tags dot,donut for the Dot 3)')
-    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie', 'churro'), default='dot',
+    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie', 'laser', 'churro'), default='dot',
                     help='dot: the Echo Dot 2nd gen (biscuit, radar); donut: the Echo Dot 3rd gen and the Echo Input; '
-                         'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen; churro: the Echo Pop (arm64)')
+                         'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen; laser: the Echo 4th gen; '
+                         'churro: the Echo Pop (arm64)')
     ap.add_argument('--wpa-supplicant', default=j(REPO, 'build', 'wpa_supplicant', 'wpa_supplicant'),
                     help="with --board donut or cannoli: build-wpa-supplicant.sh's")
     ap.add_argument('--bt-modules', default=j(REPO, 'build', 'bt-modules'),
@@ -345,7 +346,10 @@ def main():
     # (rootfs-brownie), echod built with -tags dot,cannoli,brownie, no system_a adoption (so no
     # ubiblock), and Bluetooth only once a stack built for its 4.9 kernel is given (--bt-modules
     # with a load-order); without one the image has no Bluetooth.
-    brownie = a.board == 'brownie'
+    # The Echo 4th gen (laser) is the Echo Dot 4th gen's image with its own overlay over rootfs-brownie
+    # (rootfs-laser: eMMC in place of UBI) and echod built with -tags dot,cannoli,brownie,laser.
+    laser = a.board == 'laser'
+    brownie = a.board == 'brownie' or laser
     cannoli = a.board == 'cannoli' or brownie
     busybox = j(a.inputs, 'busybox.static')
     if cannoli:
@@ -405,7 +409,14 @@ def main():
         tmp = tempfile.mkdtemp()
         overlay = j(tmp, 'overlay')
         shutil.copytree(j(HERE, 'rootfs'), overlay, symlinks=True)
+        if laser:
+            shutil.copytree(j(HERE, 'rootfs-brownie'), overlay, symlinks=True, dirs_exist_ok=True)
         shutil.copytree(j(HERE, 'rootfs-' + a.board), overlay, symlinks=True, dirs_exist_ok=True)
+        if laser:
+            # The Dot 4's boot-slot and TECHO5-only tools write UBI volumes (ubiupdatevol), which the
+            # Echo 4th gen's eMMC has none of; its boot.sh marks no boot slot good.
+            for f in ('techo5-bootslot', 'techo5-only'):
+                os.remove(j(overlay, 'usr', 'local', 'sbin', f))
         if cannoli:
             # The Dot 2's way back is TWRP in recovery; the Dot 5's is a reboot (to-fireos).
             os.remove(j(overlay, 'usr', 'local', 'sbin', 'to-twrp'))
@@ -421,7 +432,7 @@ def main():
             '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
             ] + drop_unused_args() + [
             '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'cannoli': 'techo5-cannoli',
-                                          'brownie': 'techo5-brownie'}.get(a.board, 'techo5-dot'),
+                                          'brownie': 'techo5-brownie', 'laser': 'techo5-laser'}.get(a.board, 'techo5-dot'),
                                          a.release, commit), '-o', a.out]
     for b in bluealsa:
         cmd += ['--add', b + '=/usr/bin/bluealsa']

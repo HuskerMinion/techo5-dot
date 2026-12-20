@@ -5,6 +5,10 @@ build-cannoli-image.py: same method, brownie's FIT, configuration, Wi-Fi modules
 
     python3 tools/linux/build-brownie-image.py --unit ../brownie-unit -o build/brownie-boot_b.img
     python3 tools/linux/build-brownie-image.py --unit ../brownie-unit --payload build/brownie-payload.sqfs
+    python3 tools/linux/build-brownie-image.py --board laser --unit ../laser-unit -o build/laser-boot_b.img
+
+--board laser builds the Echo 4th gen's (eMMC) the same way, from its own 8349 boot.img and system image,
+with init-laser; see BOARDS.
 
 Brownie notes (2026-12-04, one unit, NS6575/8349): every configuration signs fdt and kernel only, so
 ramdisk-1 can be replaced. U-Boot boots "<board>-recovery" (with ramdisk-1) and root=/dev/ram0 only in
@@ -30,7 +34,7 @@ the configuration nodes are signed); the techo5b loader gives it root=/dev/ram0.
 
 Two checks before anything is written: every node and property of the result but the three changed
 (the ramdisk's data, its hash, the default configuration) is byte-for-byte the stock FIT's, so whatever a
-signature covers is unchanged; and the image fits the boot volume U-Boot reads whole (BOOT_VOLUME).
+signature covers is unchanged; and the image fits the boot volume U-Boot reads whole (BOARDS boot_volume).
 
 The image carries Amazon's kernel, device trees, driver and firmware: never redistributable. Build it
 on the computer that installs it, from the public OTA. Windows, Linux and macOS; needs Python 3.
@@ -48,10 +52,35 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 
-# Fire OS NS6575/8349's boot.img (brownie), the FIT both of the unit's slots boot.
-STOCK_BOOT_SHA256 = "32d150fe98eccdfbab264aea94c7c8963c9f0aa1b351dcb55aa6c951c273b69a"  # brownie 8349 boot.img
-CONFIG = "brownie-mt8512-nand-recovery"
-BOOT_VOLUME = 0xC1C000  # partition-size:boot_b and U-Boot's bootimage_size
+# The boards this builds for (--board). For each: Fire OS NS6575/8349's boot.img, the FIT both of the unit's
+# slots boot; the configuration with the ramdisk, made the default; how much of boot_b U-Boot reads; the
+# init; and what system_b holds for the payload.
+#
+# The Echo 4th gen (laser, eMMC): its U-Boot reads 0x6000 blocks of 512 bytes (12 MiB) of the active slot's
+# boot image and starts laser-mt8512-recovery when misc begins with "boot-recovery" (firebreak's
+# docs/laser.md, traced in the 8349 OTA's U-Boot on 2026-12-16), which slot B's stock U-Boot does on every
+# boot while misc says so: no loader of ours. Every one of its -recovery configurations boots ramdisk-1, and
+# every configuration signs fdt and kernel only (read off the 8349 boot.img, 2026-12-20). system_b is
+# 1000 MiB.
+BOARDS = {
+    "brownie": {
+        "boot_sha256": "32d150fe98eccdfbab264aea94c7c8963c9f0aa1b351dcb55aa6c951c273b69a",
+        "config": "brownie-mt8512-nand-recovery",
+        "boot_volume": 0xC1C000,  # partition-size:boot_b and U-Boot's bootimage_size
+        "init": "init-brownie",
+        "system_b": 0x7728000,
+    },
+    "laser": {
+        "boot_sha256": "771c93d070a19f33928842779f2dabcc42fa50159f5d0dd7fab7ba17b1a32830",
+        "config": "laser-mt8512-recovery",
+        "boot_volume": 0x6000 * 512,
+        "init": "init-laser",
+        "system_b": 1000 << 20,
+    },
+}
+# The Echo Dot 4th gen's, by the names update_boot_brownie.py reads.
+STOCK_BOOT_SHA256 = BOARDS["brownie"]["boot_sha256"]
+BOOT_VOLUME = BOARDS["brownie"]["boot_volume"]
 
 # The unit's Wi-Fi: the modules in the order Fire OS loads them (init.connectivity.rc, then the driver)
 # and the MT7663's firmware, then its Bluetooth side's driver and settings (btmtksdio.ko, bt.cfg; the
@@ -237,7 +266,8 @@ def initramfs(a, unit_m0):
     # msg 2/4: the Dot 3's MT7668 does it (docs/hardware-donut.md) and so does the Dot 5's MT7663 (first
     # boot, 2026-11-21: deauth reason 2 right after msg 2/4, every try).
     if a.shell_only:
-        print("shell-only: no wpa_supplicant, rescue packages or Wi-Fi in the ramdisk (brownie's boot volume is 12.4 MiB)")
+        print("shell-only: no wpa_supplicant, rescue packages or Wi-Fi in the ramdisk (%s)"
+              % ("brownie's boot volume is 12.4 MiB" if a.board == "brownie" else "U-Boot reads 12 MiB of boot_b"))
     elif os.path.exists(a.wpa_supplicant):
         data = read(a.wpa_supplicant)
         problem = wpa_supplicant_problem(data)
@@ -267,10 +297,10 @@ def initramfs(a, unit_m0):
     for s in SCRIPTS:
         c.add_parents("usr/local/sbin/" + s)
         c.file("usr/local/sbin/" + s, lf(os.path.join(HERE, "rootfs", "usr", "local", "sbin", s)), 0o755)
-    c.file("init", lf(os.path.join(HERE, "init-brownie")), 0o755)
+    c.file("init", lf(os.path.join(HERE, BOARDS[a.board]["init"])), 0o755)
     c.add_parents("etc/mdev.conf")
     c.file("etc/mdev.conf", lf(os.path.join(HERE, "rootfs", "etc", "mdev.conf")), 0o644)
-    c.file("etc/techo5-release", ("techo5-brownie rescue %s\n" % a.release).encode())
+    c.file("etc/techo5-release", ("techo5-%s rescue %s\n" % (a.board, a.release)).encode())
 
     missing = []
     for m in ([] if a.shell_only else WIFI_MODULES):
@@ -327,7 +357,7 @@ def build_payload(a):
     a.raw_out = []
     initramfs(a, os.path.join(a.unit, "m0"))
     raw = a.raw_out[0]
-    with tempfile.TemporaryDirectory(prefix="brownie-payload-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="%s-payload-" % a.board) as tmp:
         tree = os.path.join(tmp, "tree")
         os.makedirs(tree)
         # Device nodes can't be made without root and the ramdisk has its own: skip them.
@@ -349,24 +379,27 @@ def build_payload(a):
             elif os.path.lexists(p):
                 os.remove(p)
         with open(os.path.join(tree, "etc", "techo5-payload"), "w") as f:
-            f.write("techo5-brownie payload %s\n" % a.release)
+            f.write("techo5-%s payload %s\n" % (a.board, a.release))
         os.makedirs(os.path.dirname(os.path.abspath(a.payload)), exist_ok=True)
         if os.path.exists(a.payload):
             os.remove(a.payload)
         subprocess.run(["mksquashfs", tree, a.payload, "-all-root", "-comp", "zstd", "-b", "131072",
                         "-noappend", "-quiet"], check=True)
     size = os.path.getsize(a.payload)
+    room = BOARDS[a.board]["system_b"]
     print("payload: %s, %d bytes (system_b holds %d), sha256 %s" % (
-        a.payload, size, 0x7728000, hashlib.sha256(read(a.payload)).hexdigest()))
-    if size > 0x7728000:
+        a.payload, size, room, hashlib.sha256(read(a.payload)).hexdigest()))
+    if size > room:
         sys.exit("payload too large for system_b")
 
 
 def main():
     j = os.path.join
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--board", choices=sorted(BOARDS), default="brownie",
+                    help="brownie: the Echo Dot 4th gen (the default); laser: the Echo 4th gen")
     ap.add_argument("--unit", required=True, help="the unit's folder, with boot.img and m0/ (modules/, firmware/)")
-    ap.add_argument("--boot", help="brownie 8349's stock boot FIT (default <unit>/boot.img)")
+    ap.add_argument("--boot", help="brownie 8349's stock boot FIT, or laser's with --board laser (default <unit>/boot.img)")
     ap.add_argument("--inputs", default=os.environ.get("TECHO5_INPUTS") or j(REPO, "inputs"))
     ap.add_argument("--release", default="first", help="what /etc/techo5-release says")
     ap.add_argument("--wpa-supplicant", default=j(REPO, "build", "wpa_supplicant", "wpa_supplicant"),
@@ -382,25 +415,28 @@ def main():
     ap.add_argument("--shell-only", dest="shell_only", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--payload", help="write the full rescue tree (Wi-Fi, SSH, firewall) as a SquashFS image "
                     "for the system_b volume, which init-brownie mounts and copies over its ramdisk, and stop")
-    ap.add_argument("-o", "--output", default=None, help="default: <unit>/builds/techo5-brownie-boot_b.img")
+    ap.add_argument("-o", "--output", default=None, help="default: <unit>/builds/techo5-brownie-boot_b.img "
+                    "(techo5-laser-boot_b.img with --board laser)")
     a = ap.parse_args()
+    board = BOARDS[a.board]
     if a.payload:
         return build_payload(a)
 
     m0 = j(a.unit, "m0")
     boot = a.boot or j(a.unit, "boot.img")
     stock = fit_image(read(boot))
-    if hashlib.sha256(stock).hexdigest() != STOCK_BOOT_SHA256:
+    if hashlib.sha256(stock).hexdigest() != board["boot_sha256"]:
         sys.exit("%s is not Fire OS 8349's boot.img" % boot)
-    limit = BOOT_VOLUME
+    limit = board["boot_volume"]
+    config = board["config"]
 
     ramdisk, entries, raw_size = initramfs(a, m0)
 
     fit = Fdt(stock)
-    if CONFIG not in [p.rsplit("/", 1)[1] for p in fit.nodes() if p.startswith("/configurations/")]:
-        sys.exit("the stock FIT has no configuration %s" % CONFIG)
-    if fit.get("/configurations/" + CONFIG, "ramdisk") != b"ramdisk-1\0":
-        sys.exit("%s does not boot ramdisk-1" % CONFIG)
+    if config not in [p.rsplit("/", 1)[1] for p in fit.nodes() if p.startswith("/configurations/")]:
+        sys.exit("the stock FIT has no configuration %s" % config)
+    if fit.get("/configurations/" + config, "ramdisk") != b"ramdisk-1\0":
+        sys.exit("%s does not boot ramdisk-1" % config)
     for sig in [p for p in fit.nodes() if p.endswith("/signature-1")]:
         if b"ramdisk" in fit.get(sig, "sign-images"):
             sys.exit("%s signs the ramdisk: it cannot be replaced" % sig)
@@ -408,7 +444,7 @@ def main():
         sys.exit("ramdisk-1's hash is not sha256")
     changed = {("/images/ramdisk-1", "data"): ramdisk,
                ("/images/ramdisk-1/hash-1", "value"): hashlib.sha256(ramdisk).digest(),
-               ("/configurations", "default"): CONFIG.encode() + b"\0"}
+               ("/configurations", "default"): config.encode() + b"\0"}
     for (path, name), value in changed.items():
         fit.set(path, name, value)
     image = fit.blob()
@@ -435,13 +471,17 @@ def main():
     if size > limit:
         sys.exit("too large: U-Boot reads only %d bytes of boot_b; take something out of the ramdisk" % limit)
 
-    out = a.output or j(a.unit, "builds", "techo5-brownie-boot_b.img")
+    out = a.output or j(a.unit, "builds", "techo5-%s-boot_b.img" % a.board)
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "wb") as f:
         f.write(image)
     print("\nbuilt: %s (sha256 %s)" % (out, hashlib.sha256(image).hexdigest()))
-    print("tools/install-brownie.py writes it to boot_b through the RAM access loader, with the techo5b")
-    print("loader in uboot_b and misc selecting slot B (docs/install-brownie.md).")
+    if a.board == "laser":
+        print("tools/install-laser.py writes it to boot_b, with misc selecting slot B and its recovery")
+        print("(docs/install-laser.md).")
+    else:
+        print("tools/install-brownie.py writes it to boot_b through the RAM access loader, with the techo5b")
+        print("loader in uboot_b and misc selecting slot B (docs/install-brownie.md).")
 
 
 if __name__ == "__main__":

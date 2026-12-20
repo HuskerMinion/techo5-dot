@@ -1,0 +1,8 @@
+#!/bin/busybox.static sh
+# Back to Fire OS on the Echo 4th gen: it boots whichever slot misc selects, and with TECHO5 installed
+# that is slot B (this one) until something else writes it. Fire OS (slot A) comes back by writing
+# misc_a.img through the preloader's USB window from a computer (tools/install-laser.py --select-a). So
+# this only reboots, into TECHO5 again.
+echo "rebooting into slot B; for Fire OS, power off and run tools/install-laser.py --select-a on the computer"
+/bin/busybox.static sync
+exec /bin/busybox.static reboot

@@ -1,0 +1,453 @@
+"""Tests for install-laser.py: what its RAM loader may write and checks first, misc's blocks, the order of
+the install, and the Echo Dot 4th gen's installer, whose RAM loader and rescue steps it shares, given
+each board. Nothing here touches a device. firebreak is stubbed, but for the tests of its real misc block,
+which run where it imports (the installer's own environment) and are skipped elsewhere.
+Run: python3 -m unittest tools/test_install_laser.py"""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import sys
+import tarfile
+import tempfile
+import types
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import techo5lib  # noqa: E402
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+il = _load('install_laser', os.path.join(HERE, 'install-laser.py'))
+ib = il.ib
+
+try:
+    import firebreak.laser  # noqa: F401
+    HAVE_FIREBREAK = True
+except ImportError:
+    HAVE_FIREBREAK = False
+
+ED25519 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk2mT1J7xv0s0nqvR8T0QeQ9b2lW6mQyR2l7bX0aYcD test'
+
+
+def wrote(cmd, **_):
+    return mock.Mock(stdout="Writing '%s'\nOKAY\nFinished." % cmd[2], stderr='', returncode=0)
+
+
+def stub_firebreak():
+    """firebreak's modules as RamLoader.load imports them: no fastboot device until the access loader goes
+    through the window, then one."""
+    up = []
+    laser = types.ModuleType('firebreak.laser')
+    laser.fastboot_devices = lambda: 'G0SERIAL\tfastboot\n' if up else ''
+    laser.through_window = lambda data, fresh, seconds: up.append(data)
+    ui = types.ModuleType('firebreak.ui')
+    ui.FatalError = type('FatalError', (Exception,), {'message': ''})
+    root = types.ModuleType('firebreak')
+    root.laser, root.ui = laser, ui
+    return {'firebreak': root, 'firebreak.laser': laser, 'firebreak.ui': ui}
+
+
+class LoaderWrites(unittest.TestCase):
+    """The Echo 4th gen's loader writes slot B's boot image and system and misc, never a U-Boot or slot A;
+    the Echo Dot 4th gen's still writes uboot_b."""
+
+    def test_laser(self):
+        loader = ib.RamLoader(il.LASER)
+        for part in ('boot_b', 'system_b', 'misc'):
+            with mock.patch.object(ib.subprocess, 'run', side_effect=wrote) as run:
+                loader.fastboot('flash', part, '/dev/null')
+            run.assert_called_once()
+        for part in ('uboot_b', 'uboot_a', 'boot_a', 'system_a', 'userdata'):
+            with mock.patch.object(ib.subprocess, 'run') as run:
+                with self.assertRaises(techo5lib.Fail) as e:
+                    loader.fastboot('flash', part, '/dev/null')
+            run.assert_not_called()
+            self.assertIn('refusing to write ' + part, str(e.exception))
+
+    def test_dot4_still_writes_uboot_b(self):
+        loader = ib.RamLoader()
+        self.assertIs(loader.board, ib.BROWNIE)
+        self.assertIs(ib.BROWNIE.partitions, ib.PARTITIONS)
+        self.assertIs(ib.BROWNIE.writable, ib.WRITABLE)
+        with mock.patch.object(ib.subprocess, 'run', side_effect=wrote) as run:
+            loader.fastboot('flash', 'uboot_b', '/dev/null')
+        run.assert_called_once()
+
+    def test_every_partition_written_is_measured_first(self):
+        for board in (ib.BROWNIE, il.LASER):
+            self.assertLessEqual(board.writable, set(board.partitions), board.product)
+
+
+class LoaderChecks(unittest.TestCase):
+    """RamLoader.load: the unit's product and every surveyed partition size, read before anything is
+    written, for each board."""
+
+    def setUp(self):
+        fd, self.access = tempfile.mkstemp()
+        os.close(fd)
+        self.addCleanup(os.remove, self.access)
+
+    def load(self, board, answers):
+        loader = ib.RamLoader(board)
+        sent = []
+
+        def fastboot(*args):
+            sent.append(args)
+            return '%s: %s' % (args[1], answers[args[1]])
+        with mock.patch.dict(sys.modules, stub_firebreak()), \
+                mock.patch.object(ib, 'interactive', return_value=False), \
+                mock.patch.object(ib, 'note'), \
+                mock.patch.object(loader, 'fastboot', side_effect=fastboot):
+            loader.load(self.access)
+        self.assertTrue(all(a[0] == 'getvar' for a in sent), sent)
+        return loader, [a[1] for a in sent]
+
+    def surveyed(self, board):
+        answers = {'partition-size:' + p: '0x%x' % n for p, n in board.partitions.items()}
+        answers['product'] = board.product
+        return answers
+
+    def test_the_right_unit_passes(self):
+        for board in (ib.BROWNIE, il.LASER):
+            loader, asked = self.load(board, self.surveyed(board))
+            self.assertEqual(loader.serial, 'G0SERIAL')
+            self.assertEqual(set(asked), set(self.surveyed(board)))
+        self.assertIn('partition-size:misc', asked)
+
+    def test_another_product_stops(self):
+        for board, other in ((il.LASER, 'brownie'), (ib.BROWNIE, 'laser')):
+            answers = self.surveyed(board)
+            answers['product'] = other
+            with self.assertRaises(techo5lib.Fail) as e:
+                self.load(board, answers)
+            self.assertIn('not an ' + board.title, str(e.exception))
+
+    def test_any_other_size_stops(self):
+        for board in (ib.BROWNIE, il.LASER):
+            for part in board.partitions:
+                answers = self.surveyed(board)
+                answers['partition-size:' + part] = '0x%x' % (board.partitions[part] + 0x1000)
+                with self.assertRaises(techo5lib.Fail) as e:
+                    self.load(board, answers)
+                self.assertIn('%s is not the size surveyed' % part, str(e.exception))
+
+
+class RescueRelease(unittest.TestCase):
+    """wait_rescue takes only the board's own rescue."""
+
+    def test_each_board_wants_its_own(self):
+        for board, answer in ((ib.BROWNIE, 'techo5-laser rescue x\n'), (il.LASER, 'techo5-brownie rescue x\n')):
+            console = mock.Mock()
+            console.run.return_value = answer
+            console.waiting_hint.return_value = None
+            with mock.patch.object(ib.time, 'monotonic', side_effect=[0, 1e9]), mock.patch.object(ib, 'note'):
+                with self.assertRaises(techo5lib.Fail) as e:
+                    ib.wait_rescue(console, board)
+            self.assertIn('the %s did not answer on USB' % board.short, str(e.exception))
+
+
+class RebootWait(unittest.TestCase):
+    """wait_healthy: the unit's name and progress while it waits, and when it gives up."""
+
+    def run_wait(self, board, found_after):
+        now = [0]
+        polls = []
+
+        def poll(cmd, timeout):
+            polls.append(now[0])
+            return '1' if len(polls) > found_after else '0'
+        console = mock.Mock()
+        console.run.side_effect = poll
+        notes = []
+        with mock.patch.object(ib.time, 'monotonic', side_effect=lambda: now[0]), \
+                mock.patch.object(ib.time, 'sleep', side_effect=lambda s: now.__setitem__(0, now[0] + s)), \
+                mock.patch.object(ib, 'note', side_effect=notes.append):
+            got = ib.wait_healthy(console, board)
+        return got, notes, polls
+
+    def test_healthy(self):
+        got, notes, _ = self.run_wait(il.LASER, 6)
+        self.assertTrue(got)
+        self.assertIn('the Echo', notes[0])
+        self.assertTrue(any(n.startswith('still waiting (') for n in notes))
+        self.assertTrue(notes[-1].startswith('healthy after '))
+
+    def test_gives_up_after_five_minutes(self):
+        got, notes, polls = self.run_wait(ib.BROWNIE, 10 ** 4)
+        self.assertFalse(got)
+        self.assertIn('the Dot', notes[0])
+        self.assertGreaterEqual(polls[-1], 300)
+        self.assertLess(polls[-1], 315)
+
+    def test_both_boot_sh_print_the_line_it_waits_for(self):
+        import inspect
+        line = 'healthy; slot committed'
+        self.assertIn(line, inspect.getsource(ib.wait_healthy))
+        for board in ('rootfs-brownie', 'rootfs-laser'):
+            with open(os.path.join(HERE, 'linux', board, 'etc', 'techo5', 'boot.sh')) as f:
+                self.assertIn(line, f.read(), board)
+
+
+def rootfs(path, release):
+    with tarfile.open(path, 'w:gz') as t:
+        data = (release + '\n').encode()
+        info = tarfile.TarInfo('etc/techo5-release')
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+    return path
+
+
+class PushHint(unittest.TestCase):
+    """push-brownie-rootfs.py: the board's tarball only, and the reboot hint by hand, none from an installer."""
+
+    def setUp(self):
+        self.push = _load('push_brownie_rootfs', os.path.join(HERE, 'linux', 'push-brownie-rootfs.py'))
+        self.tmp = tempfile.mkdtemp()
+        self.laser = rootfs(os.path.join(self.tmp, 'laser.tar.gz'), 'techo5-laser v1 (abc)')
+        self.brownie = rootfs(os.path.join(self.tmp, 'brownie.tar.gz'), 'techo5-brownie v1 (abc)')
+
+    def tearDown(self):
+        for f in os.listdir(self.tmp):
+            os.remove(os.path.join(self.tmp, f))
+        os.rmdir(self.tmp)
+
+    def last_line(self, *args):
+        out = io.StringIO()
+        with mock.patch.object(sys, 'argv', ['push', '--host', 'h'] + list(args)), \
+                mock.patch.object(self.push.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+                contextlib.redirect_stdout(out):
+            self.push.main()
+        run.assert_called_once()
+        return out.getvalue().strip().splitlines()[-1]
+
+    def test_hint(self):
+        self.assertIn('the Dot starts', self.last_line(self.brownie))
+        self.assertIn('the Echo starts', self.last_line('--board', 'laser', self.laser))
+        self.assertEqual(self.last_line('--board', 'laser', '--installer', self.laser), 'installed.')
+
+    def test_another_board_is_not_sent(self):
+        for args in ([self.laser], ['--board', 'laser', self.brownie]):
+            with mock.patch.object(sys, 'argv', ['push', '--host', 'h'] + args), \
+                    mock.patch.object(self.push.subprocess, 'run') as run:
+                with self.assertRaises(SystemExit) as e:
+                    self.push.main()
+            run.assert_not_called()
+            self.assertIn('nothing was sent', str(e.exception.code))
+
+
+def misc_block(slot, recovery=False):
+    """firebreak's laser.misc_image, as its source writes it."""
+    block = bytearray(0x80000)
+    if recovery:
+        block[:13] = b'boot-recovery'
+    block[0x360:0x365] = bytes.fromhex('00414242') + b'\1'
+    block[0x365], block[0x366] = (0xBE, 0xBF) if slot == 'b' else (0xBF, 0xBE)
+    return bytes(block)
+
+
+def unit_misc(slot):
+    """A unit's misc selecting slot, from the fixture: its size, and the bytes of it that are not zero."""
+    with open(os.path.join(HERE, 'fixtures', 'laser-misc.json')) as f:
+        fixture = json.load(f)
+    image = bytearray(fixture['size'])
+    for at, data in fixture[slot].items():
+        image[int(at, 16):int(at, 16) + len(data) // 2] = bytes.fromhex(data)
+    return bytes(image)
+
+
+class UnitMisc(unittest.TestCase):
+    """What decides the slot that boots, held to a unit's own misc (fixtures/laser-misc.json): read while
+    TECHO5 ran from slot B, and as written to return it to Fire OS. No firebreak is needed."""
+
+    def test_the_blocks_are_the_unit_s(self):
+        for slot in 'ab':
+            self.assertEqual(il.misc_block(slot), unit_misc(slot), slot)
+        self.assertEqual(len(unit_misc('b')), il.PARTITIONS['misc'])
+
+    def test_what_a_misc_selects(self):
+        self.assertEqual(il.misc_slot(unit_misc('b')), ('b', True))
+        self.assertEqual(il.misc_slot(unit_misc('a')), ('a', False))
+        b = unit_misc('b')
+        for what, image in (('cut short', b[:0x400]), ('no magic', bytes(0x364) + b[0x364:]),
+                            ('both selected', b[:0x366] + b'\xBE' + b[0x367:]),
+                            ('an empty misc', bytes(len(b)))):
+            self.assertIsNone(il.misc_slot(image), what)
+
+    def test_selecting_changes_nothing_else(self):
+        """A misc that holds more than the selection keeps all of it: only the recovery request and the
+        slot record move, and selecting the same slot twice is the same misc."""
+        was = bytearray(unit_misc('b'))
+        was[0x40:0x48], was[0x800:0x804], was[-4:] = b'recovery', b'kept', b'tail'
+        to_a = il.misc_select(bytes(was), 'a')
+        self.assertEqual(il.misc_slot(to_a), ('a', False))
+        changed = [i for i in range(len(was)) if was[i] != to_a[i]]
+        self.assertEqual(changed, list(range(13)) + [0x365, 0x366])
+        self.assertEqual(il.misc_select(to_a, 'a'), to_a)
+        self.assertEqual(il.misc_select(to_a, 'b'), bytes(was))
+        # Fire OS's own command to its recovery is not TECHO5's to take out.
+        own = b'boot-fastboot\0' + bytes(was[14:])
+        self.assertEqual(il.misc_select(own, 'a')[:14], b'boot-fastboot\0')
+
+
+class SavedMisc(unittest.TestCase):
+    """--select-a --misc: a saved copy of the unit's misc goes back with slot A selected in it."""
+
+    def saved(self, image):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = os.path.join(d.name, 'misc.img')
+        with open(path, 'wb') as f:
+            f.write(image)
+        return path
+
+    def test_a_copy_goes_back_selecting_slot_a(self):
+        was = bytearray(unit_misc('b'))
+        was[0x1000:0x1004] = b'kept'
+        image = il.saved_misc(self.saved(bytes(was)))
+        self.assertEqual(il.misc_slot(image), ('a', False))
+        self.assertEqual(image[0x1000:0x1004], b'kept')
+        a = unit_misc('a')
+        self.assertEqual(il.saved_misc(self.saved(a)), a)
+
+    def test_what_is_not_this_misc_stops(self):
+        b = unit_misc('b')
+        for what, image in (('short', b[:1024]), ('long', b + b'\0'), ('no record', bytes(len(b))), ('empty', b'')):
+            with self.assertRaises(techo5lib.Fail, msg=what):
+                il.saved_misc(self.saved(image))
+        with self.assertRaises(techo5lib.Fail):
+            il.saved_misc(os.path.join(os.path.dirname(self.saved(b)), 'none'))
+
+
+class MiscChecks(unittest.TestCase):
+    """install-laser.py's check of firebreak's misc block against its own, which stops the install on any
+    other."""
+
+    def pins(self, make, **over):
+        laser = SimpleNamespace(**dict(dict(MISC_SIZE=0x80000, SLOT_MAGIC=0x42424100, misc_image=make), **over))
+        return mock.patch.object(il, 'firebreak_pins', return_value=(laser, None))
+
+    def test_firebreak_s_block_passes(self):
+        with self.pins(misc_block):
+            self.assertEqual(il.misc_image('b'), unit_misc('b'))
+            self.assertEqual(il.misc_image('a'), unit_misc('a'))
+
+    def test_anything_else_stops(self):
+        bad = [
+            ('no recovery', 'b', lambda slot, recovery=False: misc_block(slot)),
+            ('recovery', 'a', lambda slot, recovery=False: misc_block(slot, True)),
+            ('slots swapped', 'ab', lambda slot, recovery=False: misc_block('a' if slot == 'b' else 'b', recovery)),
+            ('cut short', 'ab', lambda slot, recovery=False: misc_block(slot, recovery)[:0x400]),
+            ('no magic', 'ab', lambda slot, recovery=False: bytes(0x364) + misc_block(slot, recovery)[0x364:]),
+            ('one more byte', 'ab', lambda slot, recovery=False: misc_block(slot, recovery)[:-1] + b'\1'),
+        ]
+        for what, slots, make in bad:
+            for slot in slots:
+                with self.pins(make), self.assertRaises(techo5lib.Fail, msg='%s, slot %s' % (what, slot)):
+                    il.misc_image(slot)
+        for over in ({'MISC_SIZE': 0x100000}, {'SLOT_MAGIC': 0x42424101}):
+            with self.pins(misc_block, **over), self.assertRaises(techo5lib.Fail, msg=str(over)):
+                il.misc_image('a')
+
+
+@unittest.skipUnless(HAVE_FIREBREAK, 'needs firebreak (run under its environment)')
+class Misc(unittest.TestCase):
+    """firebreak's own misc block, where it is installed, is the unit's too."""
+
+    def test_firebreak_writes_the_unit_s_blocks(self):
+        for slot in 'ab':
+            self.assertEqual(il.misc_image(slot), unit_misc(slot), slot)
+
+
+class Install(unittest.TestCase):
+    """main(): what is written, in which order, and for which board, with the unit and firebreak mocked."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(self.clean)
+        self.rootfs = rootfs(os.path.join(self.tmp, 'laser.tar.gz'), 'techo5-laser v1 (abc)')
+        self.key = os.path.join(self.tmp, 'id_ed25519')
+        for path, text in ((self.key, 'private\n'), (self.key + '.pub', ED25519 + '\n')):
+            with open(path, 'w') as f:
+                f.write(text)
+        self.images = {n: os.path.join(self.tmp, n + '.img')
+                       for n in ('access', 'boot_b', 'payload', 'misc_a', 'misc_b')}
+
+    def clean(self):
+        for root, dirs, files in os.walk(self.tmp, topdown=False):
+            for f in files:
+                os.remove(os.path.join(root, f))
+            for d in dirs:
+                os.rmdir(os.path.join(root, d))
+        os.rmdir(self.tmp)
+
+    def run_main(self, *args):
+        argv = ['install-laser.py', '--firebreak', self.tmp, '--laser-os-builder', self.tmp,
+                '--work', os.path.join(self.tmp, 'work')] + list(args)
+        stubs = dict(stub_firebreak(), laser_os=types.ModuleType('laser_os'))
+        loader = mock.Mock(serial='G0SERIAL')
+        m = SimpleNamespace(loader=loader)
+        with mock.patch.object(sys, 'argv', argv), \
+                mock.patch.object(il.sys, 'prefix', os.path.join(self.tmp, '.venv')), \
+                mock.patch.dict(sys.modules, stubs), \
+                mock.patch.object(il, 'firebreak_pins', return_value=(None, None)), \
+                mock.patch.object(il.shutil, 'which', return_value='/bin/true'), \
+                mock.patch.object(il, 'build', return_value=self.images) as m.build, \
+                mock.patch.object(il, 'ask_name', return_value='Echo'), \
+                mock.patch.object(il, 'check_serial_access'), \
+                mock.patch.object(il, 'Console') as m.console, \
+                mock.patch.object(ib, 'RamLoader', return_value=loader) as m.ram_loader, \
+                mock.patch.object(ib, 'rescue_setup', return_value=('192.0.2.1', 'k', 'known')) as m.rescue, \
+                mock.patch.object(ib, 'wait_healthy', return_value=True) as m.healthy, \
+                mock.patch.object(il.subprocess, 'run', return_value=mock.Mock(returncode=0)) as m.run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            il.main()
+        return m
+
+    def written(self, m):
+        return [c.args for c in m.loader.flash.call_args_list]
+
+    def test_install_writes_misc_last(self):
+        m = self.run_main('--rootfs', self.rootfs, '--ssh-key', self.key + '.pub')
+        m.ram_loader.assert_called_once_with(il.LASER)
+        self.assertEqual(self.written(m), [('boot_b', self.images['boot_b']), ('system_b', self.images['payload']),
+                                           ('misc', self.images['misc_b'])])
+        self.assertIs(m.rescue.call_args.args[-1], il.LASER)
+        self.assertIs(m.healthy.call_args.args[-1], il.LASER)
+        push = m.run.call_args.args[0]
+        self.assertIn('push-brownie-rootfs.py', push[1])
+        self.assertEqual(push[2:6], ['--board', 'laser', '--only', '--installer'])
+
+    def test_select_a_writes_misc_only(self):
+        m = self.run_main('--select-a')
+        self.assertEqual(self.written(m), [('misc', self.images['misc_a'])])
+        m.rescue.assert_not_called()
+
+    def test_misc_goes_with_select_a_only(self):
+        with self.assertRaises(techo5lib.Fail):
+            self.run_main('--rootfs', self.rootfs, '--ssh-key', self.key + '.pub', '--misc', self.rootfs)
+
+    def test_dry_run_touches_no_unit(self):
+        m = self.run_main('--dry-run', '--rootfs', self.rootfs)
+        m.build.assert_called_once()
+        m.ram_loader.assert_not_called()
+
+    def test_another_board_s_rootfs_stops_before_the_unit(self):
+        brownie = rootfs(os.path.join(self.tmp, 'brownie.tar.gz'), 'techo5-brownie v1 (abc)')
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.run_main('--rootfs', brownie, '--ssh-key', self.key + '.pub')
+        self.assertIn('not an Echo 4th gen root filesystem', str(e.exception))
+
+
+if __name__ == '__main__':
+    unittest.main()

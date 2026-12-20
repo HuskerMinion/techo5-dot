@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Put a root filesystem into the Echo Dot 4th gen's (brownie) store, over SSH, from slot-B Linux.
 (push-cannoli-rootfs.py's copy for brownie: the same store and steps, and only a techo5-brownie tarball.)
+With --board laser, the Echo 4th gen's: the same store on its ext4 userdata, and a techo5-laser tarball.
 
     python3 tools/linux/push-brownie-rootfs.py --host <address> [-i <key>] [--only] build/techo5-brownie-rootfs.tar.gz
 
@@ -74,6 +75,10 @@ df -h /data | awk 'NR==2 { print $4 " free on userdata" }'
 
 
 BOARD = 'techo5-brownie'
+# Each board's release prefix and its name in messages.
+BOARDS = {'brownie': (BOARD, 'Echo Dot 4th gen'), 'laser': ('techo5-laser', 'Echo 4th gen')}
+# The name the closing hint uses.
+SHORT = {'brownie': 'Dot', 'laser': 'Echo'}
 
 
 def rootfs_release(path):
@@ -86,17 +91,18 @@ def rootfs_release(path):
     return None
 
 
-def board_error(path):
-    """Why the tarball is not an Echo Dot 4th gen root filesystem, or None when it is one."""
+def board_error(path, board='brownie'):
+    """Why the tarball is not the board's root filesystem, or None when it is one."""
+    prefix, title = BOARDS[board]
     try:
         release = rootfs_release(path)
     except (tarfile.TarError, EOFError, OSError) as e:
         return '%s is not a readable tarball (%s)' % (path, e)
     if release is None:
         return '%s has no etc/techo5-release: not a TECHO5 root filesystem' % path
-    if not release.startswith(BOARD):
-        return ("%s is %r, not an Echo Dot 4th gen root filesystem (its etc/techo5-release starts with %s): "
-                'build it with build-dot-rootfs.py --board brownie' % (path, release, BOARD))
+    if not release.startswith(prefix):
+        return ("%s is %r, not an %s root filesystem (its etc/techo5-release starts with %s): "
+                'build it with build-dot-rootfs.py --board %s' % (path, release, title, prefix, board))
     return None
 
 
@@ -107,13 +113,15 @@ def main():
     ap.add_argument('--known-hosts', help="a known_hosts file holding the unit's host key (then it must match)")
     ap.add_argument('--only', action='store_true',
                     help='from the rescue: empty both slots first, for a unit whose userdata holds only one')
+    ap.add_argument('--board', choices=sorted(BOARDS), default='brownie',
+                    help='brownie: the Echo Dot 4th gen; laser: the Echo 4th gen')
     ap.add_argument('--installer', action='store_true',
                     help='run by an installer, which reboots the unit itself: no reboot hint at the end')
-    ap.add_argument('rootfs', help="build-dot-rootfs.py --board brownie's tarball")
+    ap.add_argument('rootfs', help="build-dot-rootfs.py --board brownie's tarball (laser's with --board laser)")
     a = ap.parse_args()
     if not os.path.isfile(a.rootfs):
         sys.exit('no %s' % a.rootfs)
-    err = board_error(a.rootfs)
+    err = board_error(a.rootfs, a.board)
     if err:
         sys.exit(err + '; nothing was sent')
     # Keepalives: a link that drops mid-stream ends the push in about 30 s rather than hanging it.
@@ -131,7 +139,7 @@ def main():
     if a.installer:
         print('\ninstalled.')
     else:
-        print('\ninstalled. Reboot, and the Dot starts this root filesystem.')
+        print('\ninstalled. Reboot, and the %s starts this root filesystem.' % SHORT[a.board])
 
 
 if __name__ == '__main__':

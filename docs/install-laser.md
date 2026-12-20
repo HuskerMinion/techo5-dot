@@ -22,8 +22,22 @@ Thread) is brought up interactively instead of blind. To that end:
   console (and a UART shell), prints what the kernel gave it (UDC, eMMC `by-name` partitions, cmdline),
   and stays as a rescue shell. It does **not** `switch_root` and never writes a slot, so a first boot
   can't brick or loop. **Written; needs a real unit to exercise.**
-- `tools/linux/build-laser-image.py` — pack this ramdisk around the unit's own 8349 kernel/DTB into a
-  `boot_b` FIT. **Not written yet** (the one remaining piece before a first boot can be attempted).
+- [`tools/linux/build-laser-image.py`](../tools/linux/build-laser-image.py) — takes the unit's own boot
+  FIT and swaps `ramdisk-1` for ours, recomputing the sha256 `hash-1` and leaving the signed kernel +
+  FDTs byte-for-byte (the ramdisk is unsigned, so the config signature still verifies — TWRP's trick).
+  **Implemented, `--self-test` passes, and verified against a real `boot_a` dump** (kernel/fdt-7
+  preserved, ramdisk+hash swapped, recovery config intact, `dtc` re-reads the output).
+
+### Remaining before a first boot can be attempted
+
+1. A **32-bit ARM `busybox.static`** (the kernel is `arch=arm`) placed in `tools/linux/rootfs-laser/`
+   next to `init-laser`, so the ramdisk has a PID-1 interpreter. (Alpine armhf/armv7 busybox-static,
+   fetched at build time like the other boards' — never committed.)
+2. Pack `rootfs-laser/` → `ramdisk.cpio.gz` and build the FIT:
+   `build-laser-image.py --template <boot_a dump> --ramdisk-dir rootfs-laser/ --out boot_b.fit`.
+3. On the unit (in TWRP or rooted Fire OS): write `boot_b.fit` to `boot_b` (mmcblk0p11), set the misc
+   block with `update_boot_laser.py select-b`, power-cycle, and watch for the USB-ACM console
+   (`1d6b:0104`, "Laser-TECHO5 console"). Slot A is untouched; firebreak restores slot B if needed.
 
 ## Prerequisites
 

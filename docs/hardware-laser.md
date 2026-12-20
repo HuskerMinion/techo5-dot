@@ -14,7 +14,7 @@ The **Echo 4th gen** (2020, the sphere) is codename **`laser`**, model **L4S3RE*
 | | laser (Echo 4th gen) | brownie (Dot 4) | cannoli (Dot 5) |
 |---|---|---|---|
 | SoC | **MediaTek MT8512** | MT8512 | MT8169 |
-| userspace | 64-bit (aarch64) | 32-bit | 32-bit |
+| kernel/userspace | **32-bit ARM** (FIT `arch=arm`, kernel load 0x40008000) | 32-bit | 32-bit |
 | storage | **eMMC** | SPI NAND (UBI) | raw NAND (UBI) |
 | system | **ext4, system-as-root** | UBI/SquashFS | UBI/SquashFS |
 | boot slots | **A/B on eMMC** | A/B on UBI | A/B on UBI |
@@ -25,7 +25,53 @@ firebreak + TWRP-in-slot-B flow**, but on **eMMC with ext4** instead of UBI, on 
 `brownie` already has a kernel/driver baseline for. So the port borrows the *installer flow* from
 `install-cannoli.py` and the *MT8512 loader route* from `install-brownie.py` / `laser-os-builder`.
 
-### eMMC partitions (from firebreak's laser route)
+### eMMC partitions (confirmed on a unit, `/dev/block/platform/bootdevice/by-name`)
+
+| name | dev | name | dev |
+|---|---|---|---|
+| boot_a | mmcblk0p10 | boot_b | mmcblk0p11 |
+| system_a | mmcblk0p13 | system_b | mmcblk0p14 |
+| uboot_a | mmcblk0p3 | uboot_b | mmcblk0p5 |
+| misc | mmcblk0p8 | recovery | mmcblk0p16 |
+| tee1 | mmcblk0p4 | tee2 | mmcblk0p6 |
+| persist | mmcblk0p9 | userdata | mmcblk0p17 |
+| cache | mmcblk0p15 | lk | mmcblk0boot0 (eMMC boot) |
+
+boot_a/boot_b are 16 MiB each.
+
+### The boot image is a U-Boot FIT (confirmed)
+
+`boot_a`/`boot_b` are **FIT images** (magic `0xd00dfeed`), not Android boot images. Structure:
+
+- `images/kernel-1`: type kernel, **arch arm**, compression none, load/entry **0x40008000** (32-bit).
+- `images/ramdisk-1`: type ramdisk, **gzip**, load 0x48000000, with a `hash-1` of **algo sha256**.
+- `images/fdt-1,3..7`: board-revision FDTs (Proto / 8512 Proto / HVT1 / EVT / EVT-1.1 …), load 0x44000000.
+- `configurations`:
+  - `conf-1` (default) = kernel-1 + **fdt-7**, **signed** (`sha256,rsa2048`, key `fireos-production`,
+    `sign-images = "fdt","kernel"`). No ramdisk → normal boot is **system-as-root, dm-verity**
+    (`skip_initramfs root=/dev/dm-0 ... /dev/mmcblk0p13`, verity disabled; see cmdline below).
+  - `laser-mt8512` = same.
+  - **`laser-mt8512-recovery`** = kernel-1 + fdt-7 + **ramdisk-1** (signed the same way). **This is the
+    config that uses the ramdisk** — the one TWRP (and TECHO5's first build) ride.
+
+**Key for the port:** the config signature covers only `"fdt","kernel"` — **the ramdisk is not signed**.
+So replacing `ramdisk-1`'s data and recomputing its `hash-1` (sha256) yields a FIT whose signed kernel +
+FDT still verify. That is exactly how TWRP boots on slot B, and what `tools/linux/build-laser-image.py`
+does. The ramdisk is reached by booting the `-recovery` config, i.e. selecting slot B **with the
+recovery trigger** (`tools/update_boot_laser.py select-b`).
+
+Stock slot-A kernel command line (from `/proc/cmdline` on a unit):
+
+```
+console=ttyS0,921600n1 init=/init rootwait ro ... androidboot.hardware=mt8512
+earlycon=uart8250,mmio32,0x11002000 androidboot.slot_suffix=_a skip_initramfs
+root=/dev/dm-0 dm="system none rw,0 1 android-verity /dev/mmcblk0p13" androidboot.veritymode=disabled ...
+```
+
+So UART is **ttyS0 @ 921600 8N1**; the normal path sets `skip_initramfs` (our `-recovery` ramdisk path
+does not).
+
+### eMMC partitions (per-slot summary, from firebreak's laser route)
 
 Per-slot: `uboot_a`/`uboot_b`, `boot_a`/`boot_b`, `system_a`/`system_b`. Shared: `misc`, `userdata`,
 `persist`, `idme`, `tee1`, `tee2`, `lk`, `preloader`.

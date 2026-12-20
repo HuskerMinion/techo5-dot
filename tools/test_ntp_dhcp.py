@@ -7,6 +7,7 @@ order ntpd's peers are asked in (etc/techo5/ntp.sh), and the event script's RAM 
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -121,13 +122,24 @@ class Keeper(Base):
         driver = ('BB=; gw=; PATH="%s:$PATH"; . "%s"; t5_ntp_keep & k=$!; sleep 2; '
                   'echo 192.0.2.1 > "$T5_RUN/ntp-dhcp"; sleep 5; '
                   'echo ntp.lan > "$T5_NTP_OWN"; echo 192.0.2.9 > "$T5_RUN/ntp-dhcp"; sleep 3; '
-                  'kill $k; pkill -P $k 2>/dev/null; kill $(jobs -p) 2>/dev/null; true') % (stub, NTP)
-        self.sh(driver, T5_NTP_POLL='1', T5_NTP_RESTART='1')
+                  'true') % (stub, NTP)
+        # The keeper and the stub ntpds it starts run in a session of their own, and only that session's
+        # process group is stopped afterward: nothing else on the machine is touched.
+        e = dict(os.environ, T5_RUN=self.run_dir, T5_NTP_OWN=self.own, T5_NTP_POLL='1', T5_NTP_RESTART='1')
+        p = subprocess.Popen(['sh', '-c', driver], env=e, start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            p.wait(timeout=30)
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
         with open(log) as f:
             starts = f.read().splitlines()
         self.assertEqual(len(starts), 2, starts)
         self.assertIn('-p 192.0.2.1 ', starts[1] + ' ')
-        subprocess.run(['pkill', '-f', 'sleep 60'], check=False)
 
 
 class EventScript(Base):

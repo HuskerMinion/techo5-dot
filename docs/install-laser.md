@@ -75,8 +75,24 @@ Thread) is brought up interactively instead of blind. To that end:
    NM otherwise DHCPs and clears it) and NATs `10.55.0.0/24` to its uplink. Verified: ping to the
    internet, DNS, and `apk update`/`apk add` over **HTTPS** (27 123 packages; installed `htop`,
    `curl`, `chrony`, `ca-certificates`). **Milestone — internet + working package manager — met.**
-   Wi-Fi (MT7663 `wlan_mt76x3_sdio`) is the later, harder path: the stock kernel has no loadable
-   modules present, so it needs the vendor module + firmware extracted from Fire OS.
+   **Wi-Fi (MT7663) — working.** [`rootfs-laser-sysb/usr/local/sbin/techo5-wifi.sh`](../tools/linux/rootfs-laser-sysb/usr/local/sbin/techo5-wifi.sh)
+   (also run from `inittab` sysinit) adopts the gen4m driver + firmware from Fire OS **system_a**
+   (`mmcblk0p13`, mounted ro): modules `mac80211.ko`, `wlan_mt76x3_sdio_prealloc.ko`,
+   `wlan_mt76x3_sdio.ko` into `/lib/modules/$(uname -r)/` (cfg80211 is built into the kernel), and
+   firmware `EEPROM_MT7663.bin`, `WIFI_RAM_CODE_MT7663.bin`, `mt7663_patch_e2_hdr.bin`,
+   `TxPwrLimit_MT76x3.dat` into `/lib/firmware` **and** `/vendor/firmware` (the kernel cmdline sets
+   `firmware_class.path=/vendor/firmware`; without the `TxPwrLimit` file the `insmod` blocks ~120 s on
+   the dead udev firmware-helper fallback). It then associates with wpa_supplicant and runs `udhcpc`.
+   Two hard-won gotchas: (1) **you must use the patched wpa_supplicant** from
+   [`build-wpa-supplicant.sh`](../tools/linux/build-wpa-supplicant.sh) (with
+   `wpa-patches/0100-donut-no-wmm-replay-counters.patch`) — stock Alpine 2.11 advertises 16 PTKSA
+   replay counters in its RSNE, which collides with the gen4m driver's own injected RSNE (RSN
+   Capabilities 0); the AP then drops the station right after EAPOL-Key msg 2/4 (reason 2) and
+   wpa_supplicant mislabels it "pre-shared key may be incorrect". The build is armv7/musl, so the
+   donut binary drops straight onto laser. (2) **WPA2-PSK only** — this gen4m driver cannot ASSOCIATE
+   with the SAE AKM on the 4.9 kernel (`nl80211` assoc `-EINVAL`), so WPA3/SAE is out; WPA2-PSK works,
+   including on a WPA3-transition AP (`[WPA2-PSK+SAE]`, PMF optional). **Verified: joined the test AP,
+   DHCP lease, ping + DNS over `wlan0`.**
 
 ### Known rough edges (fix before the next milestone)
 

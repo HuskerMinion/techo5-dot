@@ -253,6 +253,7 @@ class Image(unittest.TestCase):
             'rootfs': ('SYSTEM=/dev/mmcblk0p14', 'mount -t ext4 -o ro,noatime'),
             'rootfs-donut': ('androidboot.slot_suffix=', 'mount -t ext4 -o ro,noatime'),
             'rootfs-brownie': ('ubiblock --create', 'ubiblock --remove', 'mount -t squashfs -o ro', 'slot-volumes'),
+            'rootfs-laser': ('PARTNAME=', 'mount -t ext4 -o ro,noload'),
             'rootfs-cannoli': ('/usr/local/bin/ubiblock create', '/usr/local/bin/ubiblock remove',
                                'mount -t squashfs -o ro', 'slot-volumes'),
         }
@@ -309,7 +310,7 @@ class Image(unittest.TestCase):
             ['--locales', 'en-US\nfoo'],
         )
         good_locales = ('en', 'en-US', 'en-US,en-GB', 'fil-PH,es-419,zh-Hans-CN', 'de-DE-1996')
-        for board in ('rootfs', 'rootfs-donut', 'rootfs-brownie', 'rootfs-cannoli'):
+        for board in ('rootfs', 'rootfs-donut', 'rootfs-brownie', 'rootfs-laser', 'rootfs-cannoli'):
             path = os.path.join(HERE, 'linux', board, 'usr', 'local', 'sbin', 'techo5-vendor-wake-adopt')
             for argv in bad_argvs:
                 r = subprocess.run(['sh', path] + argv, capture_output=True, text=True)
@@ -458,6 +459,19 @@ class Image(unittest.TestCase):
         # Checked from a directory of its own, so no older download is checked in place of the published files.
         self.assertIn('published-delta-$([DateTime]::UtcNow', after)
         self.assertNotIn('--clobber -p "techo5-*-files-', after)
+
+    def test_release_ships_the_echo_4(self):
+        # The Echo 4th gen's daemon and root filesystem are published and signed into the manifest under
+        # its own key, which TECHO5's mkmanifest takes as -arm-laser and -rootfs-arm-laser.
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        names = rsrc[rsrc.index('$names = '):rsrc.index('if ($ThirdPartySources) {', rsrc.index('$names = '))]
+        for asset in ("'echod-arm-laser'", '"techo5-laser-rootfs-$Version.tar.gz"'):
+            self.assertIn(asset, names)
+        self.assertIn("-arm-laser (Join-Path $out 'echod-arm-laser') -rootfs-arm-laser $rootfsLaser", rsrc)
+        self.assertIn("Assert-PrebuiltIs $PrebuiltArmLaser 'echod-arm-laser'", rsrc)
+        self.assertIn('-tags dot,cannoli,brownie,laser', rsrc)
+        self.assertIn('--board laser --bt-modules', rsrc)
 
     def test_churro_boot_panics_on_oops(self):
         import subprocess

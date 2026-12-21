@@ -28,6 +28,7 @@
   <a href="#echo-dot-3rd-gen">Echo Dot 3rd gen</a> ·
   <a href="#echo-input">Echo Input</a> ·
   <a href="#echo-dot-4th-gen">Echo Dot 4th gen</a> ·
+  <a href="#echo-4th-gen">Echo 4th gen</a> ·
   <a href="#echo-dot-5th-gen">Echo Dot 5th gen</a> ·
   <a href="#echo-pop">Echo Pop</a> ·
   <a href="#credits">Credits</a> ·
@@ -39,8 +40,9 @@
 TECHO5 Dot replaces Fire OS on the Amazon Echo Dot 2nd generation (2016, codename `biscuit`), the Echo
 2nd generation (2017, codename `radar`), the Echo Dot 3rd generation (2018, codename `donut`) and the
 Echo Dot 5th generation (2022, codename `cannoli`) with a small Alpine Linux image and one daemon. The
-Echo Input (2018, codename `cupcake`) runs on the Echo Dot 3rd gen's image, and the Echo Dot 4th generation
-(2020, codename `brownie`) is the newest port, working on its first unit. Each becomes a Home Assistant
+Echo Input (2018, codename `cupcake`) runs on the Echo Dot 3rd gen's image, the Echo Dot 4th generation
+(2020, codename `brownie`) runs on two units, and the Echo 4th generation (2020, codename `laser`) is the
+newest port, working on its first unit. Each becomes a Home Assistant
 voice satellite: it hears the wake word on the device, talks to Home Assistant over its encrypted native
 API, and sends nothing to Amazon. It still uses the internet for what you'd expect: checking this repo for
 signed updates and setting its clock.
@@ -69,9 +71,10 @@ Echo Show 5. Both run the same daemon source, built per device.
 > **Status: in daily use.** Everything marked ✅ below was verified on a bench Echo Dot 2nd gen
 > that came from Fire OS 6574.1, and the installer and updates on two more. Expect rough edges, and
 > keep your backups. The Echo 2nd gen (one unit), the Echo Dot 3rd gen (two units), the Echo Input (one
-> unit), the Echo Dot 5th gen (several units across board revisions) and the Echo Dot 4th gen (two units)
-> are supported too; see [Echo 2nd gen](#echo-2nd-gen), [Echo Dot 3rd gen](#echo-dot-3rd-gen),
-> [Echo Input](#echo-input), [Echo Dot 4th gen](#echo-dot-4th-gen) and [Echo Dot 5th gen](#echo-dot-5th-gen).
+> unit), the Echo Dot 5th gen (several units across board revisions), the Echo Dot 4th gen (two units)
+> and the Echo 4th gen (one unit) are supported too; see [Echo 2nd gen](#echo-2nd-gen),
+> [Echo Dot 3rd gen](#echo-dot-3rd-gen), [Echo Input](#echo-input), [Echo Dot 4th gen](#echo-dot-4th-gen),
+> [Echo 4th gen](#echo-4th-gen) and [Echo Dot 5th gen](#echo-dot-5th-gen).
 
 ## What happened to the Dot
 
@@ -439,7 +442,7 @@ stops if they aren't. The console shows up as "Echo Input Linux" (`1d6b:0104`).
 
 <img src="images/brownie.png" alt="BROWNIE" width="90" align="right">
 
-The Echo Dot 4th gen (2020, model B7W64E, `brownie`), the round one, is the newest port. It has the Echo 4th
+The Echo Dot 4th gen (2020, model B7W64E, `brownie`), the round one, has the Echo 4th
 gen's SoC, a MediaTek MT8512, but SPI NAND under UBI instead of eMMC, with two boot slots, a 32-bit userspace, an
 MT7663 for Wi-Fi and Bluetooth, a TAS5805M amplifier, a TLV320ADC5140 microphone converter and an LP5036
 LED ring. Fire OS stays in slot A, untouched, as the way back; TECHO5 Linux goes in slot B and starts on
@@ -478,6 +481,44 @@ working yet and the 3.5 mm jack is not wired. Tested on two units so far.
 > **Working on two units**, on Fire OS NS6575/8349 and NS65751/8888. Before soldering, tape over the
 > 12 V pad (TM91) next to the USB pads: 12 V on the USB lines killed the first board. Please open an
 > issue with what worked and what didn't.
+
+### Echo 4th gen
+
+The Echo 4th gen (2020, `laser`), the larger round one, is the Echo Dot 4th gen's platform on a bigger
+board: the same MediaTek MT8512, but eMMC instead of SPI NAND, two tweeters and a woofer on two TAS5805M
+amplifiers, six microphones on two TLV320ADC5140 converters and 24 LEDs on two LP5036s. It runs the Echo
+Dot 4th gen's image with its own board files and its own daemon build (`echod-arm-laser`). Fire OS stays in
+slot A as the way back; TECHO5 Linux goes in slot B and starts on every power-on. The installer loads
+firebreak's Laser loader through the preloader's USB window, so it needs no rooting first, and builds the
+unit's images itself from the Fire OS update in the same run. It needs
+[firebreak](https://github.com/Gamer92000/firebreak) and
+[laser-os-builder](https://github.com/Gamer92000/laser-os-builder) checked out beside this repo:
+
+```
+python3 tools/install-laser.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \
+    --rootfs techo5-laser-rootfs-<version>.tar.gz --dry-run
+python3 tools/install-laser.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \
+    --rootfs techo5-laser-rootfs-<version>.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
+```
+
+[docs/install-laser.md](docs/install-laser.md) has what you need first (USB wires on the board's pads, once
+per unit), every step, and `--select-a`, which sends the unit back to Fire OS. Its userdata is large
+enough for two root filesystem slots, so updates from Home Assistant install into the slot not running and
+roll back on their own if the new one does not come up healthy.
+
+- **Works:** the wake word (heard over music at mid volume), the speaker (two tweeters and a woofer)
+  with Fire OS's own crossover, EQ, limiters and volume curve, the six microphones with an echo reference
+  that carries a tweeter and the woofer, the LED ring, the buttons and Wi-Fi. The light sensor reads
+  the room, but on the first unit its interrupt line is stuck and the driver is unbound at boot
+  ([docs/install-laser.md](docs/install-laser.md)), so that unit reports no room brightness.
+- **Not tried yet:** Assist after the wake word (the unit has not been added to a Home Assistant voice
+  pipeline yet), and an update downloaded from Home Assistant (the slots' update and rollback were tried
+  with a root filesystem pushed by hand).
+- **Not yet:** Bluetooth (as on the Echo Dot 4th gen), the wake word's direction, the 3.5 mm output, the
+  Zigbee/Thread radio.
+
+> **Working on one unit**, installed from stock Fire OS 6575.1 (NS65751/8888) in slot A; the installer
+> builds slot B from the 8349 update. Please open an issue with what worked and what didn't.
 
 ### Echo Dot 5th gen
 
@@ -593,7 +634,8 @@ on MakerWorld, made by us and printed and tested on our units.
   pinned to Fire OS 8349 and 8888, and the other projects and sources it depends on.
 - [docs/microphones.md](docs/microphones.md): the array measurements, echo cancellation, and the
   LED whine that turned out to be Fire OS's.
-- `tools/`: the installers (`install-dot.py`, `install-cannoli.py`, `install-churro.py`), the Echo Dot 5 boot-default tool
+- `tools/`: the installers (`install-dot.py`, `install-cannoli.py`, `install-brownie.py`,
+  `install-laser.py`, `install-churro.py`), the Echo Dot 5 boot-default tool
   (`cannoli-boot-default.py`), the Wi-Fi tool, the boot image updater (`update-boot.py`) and SSH backup
   tool (`backup-dot.py`), and `tools/linux/` (initramfs,
   root filesystem overlays, slot tool, firewall, kernel, `cannoli_hwfixup`, `wpa_supplicant` and

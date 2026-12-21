@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Offline tests for what a slot on trial does before it is ready, on the boards with a store on userdata (the
-Echo Dot 4th and 5th gen, rootfs-brownie and rootfs-cannoli): its boot log kept on userdata, and the deadline
-that restarts a trial that never gets to ready (techo5-dot#140). The pieces are taken out of each boot.sh and
-run against a stand-in for busybox and temporary folders. No root, no device.
+Echo Dot 4th and 5th gen and the Echo 4th gen: rootfs-brownie, rootfs-cannoli and rootfs-laser): its boot log
+kept on userdata, and the deadline that restarts a trial that never gets to ready (techo5-dot#140). The pieces
+are taken out of each boot.sh and run against a stand-in for busybox and temporary folders. No root, no device.
 
     python3 tools/test_boot_trial.py
 """
@@ -15,7 +15,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LINUX = os.path.join(HERE, 'linux')
-BOARDS = ('brownie', 'cannoli')
+BOARDS = ('brownie', 'cannoli', 'laser')
 NET = os.path.join(LINUX, 'rootfs', 'usr', 'local', 'sbin', 'techo5-net')
 
 

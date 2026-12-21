@@ -107,6 +107,19 @@ MISC_MAGIC = 0x42424100
 STATE = '/data/misc/echolocal'
 
 
+class Board:
+    """What the RAM loader and the rescue steps check and say of the unit: its product name and partition
+    sizes as the loader reports them, the volumes the loader may write, the rescue's release name, and
+    what the messages call it. install-laser.py gives the Echo 4th gen's."""
+
+    def __init__(self, product, partitions, writable, release, title, short):
+        self.product, self.partitions, self.writable = product, partitions, writable
+        self.release, self.title, self.short = release, title, short
+
+
+BROWNIE = Board(PRODUCT, PARTITIONS, WRITABLE, 'techo5-brownie', 'Echo Dot 4th gen', 'Dot')
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -240,7 +253,7 @@ def misc_image(slot):
     return bytes(image)
 
 
-def rootfs_wpa_supplicant(rootfs, dest):
+def rootfs_wpa_supplicant(rootfs, dest, board=None):
     """The root filesystem's /sbin/wpa_supplicant, written to dest. The release's carries the patched one
     (build-wpa-supplicant.sh's, as build-dot-rootfs.py --board brownie puts it in), so the rescue joins
     Wi-Fi with the same binary the installed system does, without one built on this computer."""
@@ -250,8 +263,8 @@ def rootfs_wpa_supplicant(rootfs, dest):
             if (m.name[2:] if m.name.startswith('./') else m.name) == 'sbin/wpa_supplicant':
                 member = m
         if member is None or not member.isfile():
-            fail('%s has no /sbin/wpa_supplicant to give the rescue; is it a TECHO5 Echo Dot 4 root '
-                 'filesystem? (or give --wpa-supplicant)' % rootfs)
+            fail('%s has no /sbin/wpa_supplicant to give the rescue; is it a TECHO5 %s root '
+                 'filesystem? (or give --wpa-supplicant)' % (rootfs, board.title if board else 'Echo Dot 4'))
         data = t.extractfile(member).read()
     with open(dest, 'wb') as f:
         f.write(data)
@@ -259,7 +272,7 @@ def rootfs_wpa_supplicant(rootfs, dest):
     return dest
 
 
-def payload_wpa_supplicant(a, out):
+def payload_wpa_supplicant(a, out, board=None):
     """The wpa_supplicant the rescue payload gets: --wpa-supplicant's, else --rootfs's, else None, which
     leaves build-brownie-image.py's default (build/wpa_supplicant/wpa_supplicant, a dry run's case)."""
     if a.wpa_supplicant:
@@ -268,7 +281,7 @@ def payload_wpa_supplicant(a, out):
         note('wpa_supplicant for the rescue: %s' % a.wpa_supplicant)
         return os.path.abspath(a.wpa_supplicant)
     if a.rootfs:
-        path = rootfs_wpa_supplicant(a.rootfs, os.path.join(out, 'wpa_supplicant'))
+        path = rootfs_wpa_supplicant(a.rootfs, os.path.join(out, 'wpa_supplicant'), board)
         note('wpa_supplicant for the rescue: the root filesystem\'s (%s)' % sha_file(path)[:16])
         return path
     return None
@@ -317,11 +330,12 @@ def build(a, work):
 class RamLoader:
     """The access loader in RAM, reached with fastboot: getvar and flash to slot B's volumes only."""
 
-    def __init__(self):
+    def __init__(self, board=BROWNIE):
         self.serial = None
+        self.board = board
 
     def fastboot(self, *args):
-        if args[0] == 'flash' and args[1] not in WRITABLE:
+        if args[0] == 'flash' and args[1] not in self.board.writable:
             fail('refusing to write ' + args[1])
         if args[0] not in ('flash', 'getvar'):
             fail('refusing fastboot ' + args[0])
@@ -330,7 +344,8 @@ class RamLoader:
         try:
             r = subprocess.run(['fastboot'] + target + list(args), capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            fail('fastboot %s gave no answer in %d s; power-cycle the Dot and run again' % (' '.join(args[:2]), timeout))
+            fail('fastboot %s gave no answer in %d s; power-cycle the %s and run again'
+                 % (' '.join(args[:2]), timeout, self.board.short))
         text = (r.stdout + r.stderr).strip()
         if args[0] == 'flash':
             # Platform-tools 34+ probe the super partition before a flash
@@ -367,8 +382,8 @@ class RamLoader:
             fail('another fastboot device is attached (%s); unplug it first'
                  % laser.fastboot_devices().strip().splitlines()[0])
         if interactive():
-            input('   Disconnect the Dot\'s power, wait 5 s, then press Enter: ')
-        note('listening; power the Dot on now (no buttons)')
+            input('   Disconnect the %s\'s power, wait 5 s, then press Enter: ' % self.board.short)
+        note('listening; power the %s on now (no buttons)' % self.board.short)
         try:
             laser.through_window(data, fresh=True, seconds=180)
         except FatalError as e:
@@ -378,17 +393,17 @@ class RamLoader:
             time.sleep(0.3)
         lines = laser.fastboot_devices().strip().splitlines()
         if not lines:
-            fail('no fastboot came up; power-cycle the Dot and run again (nothing was written)')
+            fail('no fastboot came up; power-cycle the %s and run again (nothing was written)' % self.board.short)
         if len(lines) != 1:
             fail('more than one fastboot device came up; unplug the others and run again (nothing was written)')
         self.serial = lines[0].split()[0]
         product = self.var('product')
-        if product != PRODUCT:
-            fail('not an Echo Dot 4th gen (product %s)' % product)
-        for part, size in PARTITIONS.items():
+        if product != self.board.product:
+            fail('not an %s (product %s)' % (self.board.title, product))
+        for part, size in self.board.partitions.items():
             if int(self.var('partition-size:' + part), 16) != size:
-                fail('%s is not the size surveyed on brownie; stopping before any write' % part)
-        note('loader in RAM: brownie %s, partitions as surveyed' % self.serial)
+                fail('%s is not the size surveyed on %s; stopping before any write' % (part, self.board.product))
+        note('loader in RAM: %s %s, partitions as surveyed' % (self.board.product, self.serial))
 
     def flash(self, part, path):
         note('writing %s (%d bytes)' % (part, os.path.getsize(path)))
@@ -428,27 +443,28 @@ def hide(text, *secrets):
     return text
 
 
-def run_ok(console, command, wait, what, secrets=()):
+def run_ok(console, command, wait, what, secrets=(), board=BROWNIE):
     """A console command whose effect matters: it must reach its end. Any secret in it is left out of
     what a failure prints, should the console have echoed the command back."""
     out = console.run(command + ' && echo TECHO5-OK', wait)
     if not out or 'TECHO5-OK' not in out:
-        fail('%s failed on the Dot (%s)' % (what, hide((out or 'no answer').strip(), *secrets)[-200:]))
+        fail('%s failed on the %s (%s)' % (what, board.short, hide((out or 'no answer').strip(), *secrets)[-200:]))
     return out
 
 
-def wait_rescue(console):
-    note('waiting for the TECHO5 rescue on USB (power-cycle the Dot now)')
+def wait_rescue(console, board=BROWNIE):
+    note('waiting for the TECHO5 rescue on USB (power-cycle the %s now)' % board.short)
     deadline = time.monotonic() + 240
     while time.monotonic() < deadline and console.run('cat /etc/techo5-release', 10) is None:
         time.sleep(3)
     rel = console.run('cat /etc/techo5-release', 10)
-    if not rel or 'techo5-brownie' not in rel:
-        fail('the Dot did not answer on USB (%s)' % (console.waiting_hint() or 'no answer'))
+    if not rel or board.release not in rel:
+        fail('the %s did not answer on USB (%s)' % (board.short, console.waiting_hint() or 'no answer'))
     if 'rescue' not in rel:
-        # A unit that already has a root filesystem booted it. userdata holds one slot only, so the
-        # new one goes in from the rescue (push --only): ask the ramdisk for it, once, and reboot.
-        note('the Dot booted its installed slot (%s); restarting it into the rescue' % rel.strip().splitlines()[-1])
+        # A unit that already has a root filesystem booted it. The installer puts the new one in from the
+        # rescue (push --only): ask the ramdisk for it, once, and reboot.
+        note('the %s booted its installed slot (%s); restarting it into the rescue'
+             % (board.short, rel.strip().splitlines()[-1]))
         console.run('slotctl rescue && sync && reboot', 10)
         time.sleep(20)
         deadline = time.monotonic() + 240
@@ -459,7 +475,7 @@ def wait_rescue(console):
                 break
             time.sleep(3)
         if not rel or 'rescue' not in rel:
-            fail('the Dot did not come back in the rescue')
+            fail('the %s did not come back in the rescue' % board.short)
     note('rescue up: ' + rel.strip().splitlines()[-1])
     # The console answers before the rescue's own Wi-Fi and lease are done; a second techo5-net beside
     # those loses its lease (2026-12-04). init-brownie marks the end of its start-up.
@@ -470,7 +486,8 @@ def wait_rescue(console):
         time.sleep(3)
     else:
         note('the rescue did not mark its start-up done in 3 min; going on')
-    run_ok(console, "grep -q ' /data ' /proc/mounts", 10, 'userdata is not mounted in the rescue, so checking it')
+    run_ok(console, "grep -q ' /data ' /proc/mounts", 10, 'userdata is not mounted in the rescue, so checking it',
+           board=board)
 
 
 def ssh_key_command(pub):
@@ -481,20 +498,44 @@ def ssh_key_command(pub):
             % (STATE, STATE, q, q))
 
 
-def check_ssh_key_fits(pub):
-    """Stops, before the Dot is touched, on a key too long for one line of the rescue's console (an RSA
+def check_ssh_key_fits(pub, board=BROWNIE):
+    """Stops, before the unit is touched, on a key too long for one line of the rescue's console (an RSA
     key of 8192 bits, say): it would be lost at step 4, after slot B is written."""
     try:
         check_console_line(Console('G' * 16, CONSOLE_TECHO5)._guarded(ssh_key_command(pub)))
     except Fail:
-        fail('--ssh-key: the key is %d characters, too long to send over the Dot\'s USB console; use an '
-             'ed25519 key (ssh-keygen -t ed25519) or an RSA key of 4096 bits or fewer' % len(pub))
+        fail('--ssh-key: the key is %d characters, too long to send over the %s\'s USB console; use an '
+             'ed25519 key (ssh-keygen -t ed25519) or an RSA key of 4096 bits or fewer' % (len(pub), board.short))
 
 
-def rescue_setup(a, serial, console, pub, name):
+def wait_healthy(console, board=BROWNIE):
+    """Reboot notes, then whether the root filesystem said it booted healthy within 5 minutes.
+
+    boot.sh commits the slot once echod has kept one pid for 30 s, starting 60 s into its run, so the
+    line comes 2 to 3 minutes after the reboot, well after the lights; a note about every 30 s says so."""
+    note('rebooting the %s into the root filesystem now; nothing to do, no power cycle' % board.short)
+    note('waiting for it to commit the slot: the daemon has to stay up about 90 s first, so this takes '
+         '2 to 3 minutes and the lights come on well before it ends')
+    start = time.monotonic()
+    time.sleep(15)
+    said = 0
+    while time.monotonic() - start < 315:
+        out = console.run('dmesg | grep -c "healthy; slot committed"', 10)
+        if out and any(l.strip().isdigit() and int(l.strip()) > 0 for l in out.splitlines()):
+            note('healthy after %d s' % (time.monotonic() - start))
+            return True
+        waited = int(time.monotonic() - start)
+        if waited - said >= 30:
+            note('still waiting (%d s)' % waited)
+            said = waited
+        time.sleep(10)
+    return False
+
+
+def rescue_setup(a, serial, console, pub, name, board=BROWNIE):
     """Over the rescue's USB console: the Home Assistant key and name, the SSH key, Wi-Fi and SSH. Returns
     the address, the key and a known_hosts file holding the rescue's host key."""
-    wait_rescue(console)
+    wait_rescue(console, board)
     keep = a.key_file or os.path.join(a.work, 'techo5-%s-assistant.key' % serial)
     # psk is written with printf %s, so it has no newline at its end: the echo ends the line, or the console's
     # end marker would land on the key's line, the read time out, and a new key be made (dot#153)
@@ -505,7 +546,7 @@ def rescue_setup(a, serial, console, pub, name):
         note('Home Assistant key from %s' % a.key_file)
     elif valid_api_key(on_unit):
         key = on_unit
-        note('keeping the Home Assistant key the Dot has: Home Assistant sees the same device')
+        note('keeping the Home Assistant key the %s has: Home Assistant sees the same device' % board.short)
     else:
         key = new_api_key()
     write_private(keep, key + '\n')
@@ -513,9 +554,9 @@ def rescue_setup(a, serial, console, pub, name):
     run_ok(console, 'umask 077; mkdir -p %s && chmod 700 %s && printf %%s %s > %s/psk && printf %%s %s > %s/name '
            '&& chmod 600 %s/psk %s/name && sync'
            % (STATE, STATE, shlex.quote(key), STATE, shlex.quote(name), STATE, STATE, STATE), 15,
-           'writing the key and name', secrets=(key,))
+           'writing the key and name', secrets=(key,), board=board)
     note('Home Assistant key kept in %s' % keep)
-    run_ok(console, ssh_key_command(pub), 15, 'writing the SSH key')
+    run_ok(console, ssh_key_command(pub), 15, 'writing the SSH key', board=board)
 
     wifi_key = None
     if a.wifi:
@@ -547,20 +588,20 @@ def rescue_setup(a, serial, console, pub, name):
                + ADDRESS)
         ip = address(console.run(cmd, 45))
     if not ip:
-        fail('the Dot did not get an address on Wi-Fi (%s); give --wifi with the network\'s name'
-             % hide(first.strip(), wifi_key)[-200:])
+        fail('the %s did not get an address on Wi-Fi (%s); give --wifi with the network\'s name'
+             % (board.short, hide(first.strip(), wifi_key)[-200:]))
 
     # SSH: the keys just written go in place whether or not dropbear already runs, then its host key
-    # comes back over USB, so the push checks it is talking to this Dot.
+    # comes back over USB, so the push checks it is talking to this unit.
     out = run_ok(console, 'd=/data/techo5-linux/dropbear; mkdir -p $d /root/.ssh && chmod 700 $d /root /root/.ssh && '
                  'cat %s/ssh/authorized_keys > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && '
                  '{ [ -s $d/dropbear_ed25519_host_key ] || dropbearkey -t ed25519 -f $d/dropbear_ed25519_host_key '
                  '>/dev/null 2>&1; } && { pidof dropbear >/dev/null || dropbear -s -p 22 -r $d/dropbear_ed25519_host_key; } && '
                  'dropbearkey -y -f $d/dropbear_ed25519_host_key | grep ^ssh-ed25519 | cut -d" " -f1,2' % STATE,
-                 25, 'starting SSH')
+                 25, 'starting SSH', board=board)
     host = [l.strip() for l in out.splitlines() if HOSTKEY.match(l.strip())]
     if not host:
-        fail('no SSH host key came back from the Dot')
+        fail('no SSH host key came back from the %s' % board.short)
     known = os.path.join(a.work, 'known_hosts-' + serial)
     with open(known, 'w') as f:
         f.write('%s %s\n' % (ip, host[-1]))
@@ -659,23 +700,13 @@ def main():
     console = Console(loader.serial, CONSOLE_TECHO5)
     ip, key, known = rescue_setup(a, loader.serial, console, pub, name)
     # --only: userdata (about 180 MB, Fire OS's files beside the store) holds one slot, not two.
-    push = [sys.executable, os.path.join(HERE, 'linux', 'push-brownie-rootfs.py'), '--only', '--host', ip,
-            '-i', a.identity, '--known-hosts', known, a.rootfs]
+    push = [sys.executable, os.path.join(HERE, 'linux', 'push-brownie-rootfs.py'), '--only', '--installer',
+            '--host', ip, '-i', a.identity, '--known-hosts', known, a.rootfs]
     if subprocess.run(push).returncode:
         fail('pushing the root filesystem failed; the rescue is still up at %s' % ip)
     console.run('sync; reboot', 5)
-    note('rebooting into the root filesystem')
-    time.sleep(15)
-    deadline = time.monotonic() + 300
-    healthy = False
-    while time.monotonic() < deadline:
-        out = console.run('dmesg | grep -c "healthy; slot committed"', 10)
-        if out and any(l.strip().isdigit() and int(l.strip()) > 0 for l in out.splitlines()):
-            healthy = True
-            break
-        time.sleep(10)
     keep = a.key_file or os.path.join(a.work, 'techo5-%s-assistant.key' % loader.serial)
-    if not healthy:
+    if not wait_healthy(console):
         fail('the root filesystem did not report healthy in 5 minutes. The unit falls back to the rescue on '
              'its own; its USB console and /data/techo5-linux/*.log say why. The key is in %s.' % keep)
     ip = address(console.run(ADDRESS, 10)) or ip

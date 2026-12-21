@@ -40,6 +40,10 @@ brownie-work/unit/boot.img, or passed with --boot), checked against the volume a
 written with the unit's `ubiupdatevol` after the old one is kept and read back by sha256. The unit is not
 rebooted by it.
 
+The Echo Dot 4th gen with clock (ganache) runs the Echo Dot 4th gen's root filesystem, and --stage-only stages
+one on it the same way, but its boot_b is built from its own OTA by tools/install-ganache.py: update-boot.py
+refuses to build one, and running install-ganache.py again writes it.
+
 On the Echo Dot 3rd gen and the Echo Input the image is built on the unit's own stock kernel, from the backup
 of the boot slot Fire OS runs in (backups/<serial>/boot_a.img or boot_b.img), and its TWRP backup is swdl.img.
 """
@@ -53,7 +57,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HERE = os.path.dirname(os.path.abspath(__file__))
 from techo5lib import default_dir, fail, head_is_android, md5, need, note, run_main, step  # noqa: E402
-from dotimage import (BOARD_NAMES, BROWNIE_TYPE_IDS, CANNOLI_TYPE_ID, BOARD_TYPE_IDS, KERNEL_61_VERSIONS, DotRelease, build_boot_image,  # noqa: E402
+from dotimage import (BOARD_NAMES, BROWNIE_TYPE_IDS, CANNOLI_TYPE_ID, BOARD_TYPE_IDS, GANACHE_TYPE_IDS, KERNEL_61_VERSIONS,  # noqa: E402
+                      DotRelease, build_boot_image,
                       donut_platform, is_techo5_image, kernel_board, kernel_is_61)
 
 
@@ -122,7 +127,8 @@ def main():
                      "2>/dev/null | tr -d '\\000'); "
                      "echo slot=$(sed -n 's/.*androidboot.slot_suffix=\\([^ ]*\\).*/\\1/p' /proc/cmdline); "
                      "echo release=$(uname -r); "
-                     "echo techo5=$(head -n 1 /etc/techo5-release 2>/dev/null)")
+                     "echo techo5=$(head -n 1 /etc/techo5-release 2>/dev/null); "
+                     "echo compatible=$(cat /proc/device-tree/compatible 2>/dev/null | tr '\\000' ' ')")
     m = re.search(r'^type=(\S*)$', out, re.M)
     if rc != 0 or not m:
         fail('could not read the board over SSH from %s (%s); nothing was flashed' % (a.address, out or 'no output'))
@@ -157,7 +163,9 @@ def main():
         update_boot_cannoli.update(a, ssh, remote, os.path.dirname(HERE))
         return
     t = re.search(r'^techo5=(.*)$', out, re.M)
-    is_brownie = (type_id in BROWNIE_TYPE_IDS or
+    c = re.search(r'^compatible=(.*)$', out, re.M)
+    is_ganache = type_id in GANACHE_TYPE_IDS or bool(c and re.search(r'\bamzn,ganache-', c.group(1)))
+    is_brownie = (is_ganache or type_id in BROWNIE_TYPE_IDS or
                   (type_id not in BOARD_TYPE_IDS and bool(t and t.group(1).strip().startswith('techo5-brownie'))))
     if is_brownie:
         import update_boot_brownie
@@ -185,6 +193,11 @@ def main():
                 fail('--stage-only does not rebuild boot_b; leave out --accept-ramdisk-changes, --boot and --keep')
             update_boot_brownie.stage_only(a, ssh, remote, os.path.dirname(HERE))
             return
+        if is_ganache:
+            # It runs the Echo Dot 4th gen's root filesystem, but that model's boot_b is not its own.
+            fail("this is an Echo Dot 4th gen with clock (ganache): its boot_b is built from its own OTA, "
+                 "which update-boot.py does not do; run install-ganache.py again to write it (it installs --rootfs "
+                 "again). --stage-only works here. Nothing was flashed")
         update_boot_brownie.update(a, ssh, remote, os.path.dirname(HERE))
         return
     board = BOARD_TYPE_IDS.get(type_id)

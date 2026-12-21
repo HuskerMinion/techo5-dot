@@ -149,8 +149,9 @@ cmd_install() {
 	for f in sbin/init usr/local/bin/echod etc/techo5/boot.sh etc/inittab; do
 		[ -e "$STORE/slots/$t/$f" ] || { empty_slot "$STORE/slots/$t"; sync; die "not a TECHO5 Dot rootfs: $f missing"; }
 	done
-	set_state $t "trial $TRIES"
-	[ -n "$keep" ] || set_active $t
+	sync || die "could not sync unpacked slot $t"
+	set_state $t "trial $TRIES" || die "could not record trial state for slot $t"
+	[ -n "$keep" ] || set_active $t || die "could not activate slot $t"
 	sync
 	echo "slotctl: slot $t: $(release $t) — trial $TRIES; active: $(active)"
 }
@@ -390,10 +391,18 @@ cmd_inplace_apply() {
 	# to "installing" and is unpacked again from the tarball still staged.
 	if [ $n -ge 1 ]; then
 		case "$st" in trial*)
-			if rootfs_ok "$STORE/slots/$t"; then finished=1; else set_state $t installing; st=installing; sync; fi;;
+			if rootfs_ok "$STORE/slots/$t"; then
+				# A prior attempt may have written the trial state but failed to select it.
+				[ "$(active)" = "$t" ] || set_active $t || die "could not activate recovered slot $t"
+				sync || die "could not sync recovered slot $t"
+				finished=1
+			else
+				set_state $t installing || die "could not record incomplete slot $t"
+				st=installing
+				sync || die "could not sync incomplete slot $t"
+			fi;;
 		esac
 	fi
-	[ $n -ge $INPLACE_MAX ] && [ "$st" != installing ] && finished=1
 	if [ -n "$finished" ]; then
 		# The install finished (the slot is on trial or good) and the power went before the clean-up.
 		rm -f "$INPLACE_MARK" "$INPLACE_TAR" "$INPLACE_TRIES"
@@ -434,10 +443,10 @@ cmd_inplace_apply() {
 		fi
 	fi
 	# The attempt is counted before the unpack, so a power cut during it uses one of the INPLACE_MAX too.
-	put "$INPLACE_TRIES" $((n + 1))
-	set_state $t installing
+	put "$INPLACE_TRIES" $((n + 1)) || die "could not record update attempt"
+	set_state $t installing || die "could not record installing state for slot $t"
 	rm -f "$STORE/slots/$t.flash"
-	sync
+	sync || die "could not sync installing state for slot $t"
 	echo "slotctl: replacing slot $t in place (try $((n + 1)) of $INPLACE_MAX)"
 	empty_slot "$STORE/slots/$t"
 	mkdir -p "$STORE/slots/$t"
@@ -448,10 +457,10 @@ cmd_inplace_apply() {
 	# slot "installing" and the unpack is redone; one after it finds the tree complete. Without it the
 	# small state file could reach flash first, and a cut then would leave a half-written slot marked on
 	# trial, with the tarball dropped as "finished" at the next boot.
-	sync
-	set_state $t "trial $TRIES"
-	set_active $t
-	sync
+	sync || die "could not sync unpacked slot $t"
+	set_state $t "trial $TRIES" || die "could not record trial state for slot $t"
+	set_active $t || die "could not activate slot $t"
+	sync || die "could not sync activation for slot $t"
 	rm -f "$INPLACE_MARK" "$INPLACE_TAR" "$INPLACE_TRIES"
 	sync
 	echo "slotctl: slot $t: $(release $t) — trial $TRIES; active: $(active)"
@@ -467,8 +476,8 @@ cmd_commit() {
 	trial*) ;;
 	*) die "slot $s is $(state $s); use switch to put it back on trial";;
 	esac
-	set_state $s good
-	sync
+	set_state $s good || die "could not commit slot $s"
+	sync || die "could not sync committed slot $s"
 	echo "slotctl: slot $s committed (good)"
 }
 

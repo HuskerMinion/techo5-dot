@@ -232,7 +232,7 @@ As built, differing from the original plan:
   - `wifi-set "name" "passphrase"` on the unit, or `tools/set-wifi.py --serial <s> --ssid <name>`
     from the PC over the USB console, which works with the network down. Either writes
     `/data/techo5-linux/wifi.conf` (the name and WPA key as hex) and rejoins at once.
-  - `wifi-set --forget` returns to the network Fire OS saved.
+  - `wifi-set --forget` drops the TECHO5 override, sets the current supplicant configuration aside, and tries a different network saved by Fire OS. If none is available, configure a network again from the console.
   - The PC derives the key (`techo5lib.wifi_conf` in tools/, checked against the IEEE 802.11i test vector),
     so the passphrase never reaches the unit.
   - The installer asks for a network when the unit has none.

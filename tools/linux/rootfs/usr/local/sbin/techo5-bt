@@ -172,8 +172,14 @@ else
 	again &
 done ) &
 n=0
-while [ $n -lt 15 ] && [ ! -d /sys/class/bluetooth/hci0 ]; do sleep 1; n=$((n + 1)); done
-[ -d /sys/class/bluetooth/hci0 ] || { say "bridge up but no hci0"; exit 1; }
+while [ ! -d /sys/class/bluetooth/hci0 ]; do
+	# The bridge already retries. Keep service startup waiting in the background too.
+	sleep 1
+	if [ "$n" -lt 15 ]; then
+		n=$((n + 1))
+		[ "$n" -ne 15 ] || say "no hci0 after 15 s; still waiting in the background"
+	fi
+done
 fi
 
 # dbus's system bus: the package's install script would have made its user.

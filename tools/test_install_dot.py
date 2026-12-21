@@ -1,6 +1,11 @@
 """Tests for the parts of install-dot.py that need no device. Run: python3 -m unittest tools/test_install_dot.py"""
 import importlib.util
 import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -10,6 +15,51 @@ spec = importlib.util.spec_from_file_location('install_dot', os.path.join(HERE, 
 install_dot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(install_dot)
 import dotimage  # noqa: E402
+
+
+class ReinstallRecovery(unittest.TestCase):
+    def test_failed_retries_keep_the_old_slot_until_replacement_is_valid(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            stage, store = base / "stage", base / "store"
+            stage.mkdir()
+            old = store / "slots/a"
+            old.mkdir(parents=True)
+            (old / "working").write_text("original")
+            (stage / "busybox").symlink_to(shutil.which("env"))
+            tar = stage / "rootfs.tar.gz"
+            tar.write_bytes(b"incomplete")
+            for _ in range(2):
+                failed = subprocess.run(["sh", "-c", install_dot.SLOT_SCRIPT, "slot-script",
+                                         str(stage), str(store)], capture_output=True, text=True)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertEqual((old / "working").read_text(), "original")
+
+            # A previously interrupted legacy installer had already renamed the original.
+            backup = store / "slots/a.old"
+            old.rename(backup)
+            old.mkdir()
+            failed = subprocess.run(["sh", "-c", install_dot.SLOT_SCRIPT, "slot-script",
+                                     str(stage), str(store)], capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual((backup / "working").read_text(), "original")
+
+            fixture = base / "rootfs"
+            for directory in ("sbin", "etc/techo5", "bin", "usr/local/bin"):
+                (fixture / directory).mkdir(parents=True, exist_ok=True)
+            (fixture / "sbin/init").write_text("#!/bin/sh\n")
+            (fixture / "sbin/init").chmod(0o755)
+            (fixture / "etc/techo5-release").write_text("new")
+            for name in ("usr/local/bin/echod", "etc/techo5/boot.sh", "etc/inittab"):
+                (fixture / name).write_text("fixture")
+            with tarfile.open(tar, "w:gz") as archive:
+                for name in ("sbin", "etc", "bin", "usr"):
+                    archive.add(fixture / name, arcname=name)
+            result = subprocess.run(["sh", "-c", install_dot.SLOT_SCRIPT, "slot-script",
+                                     str(stage), str(store)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((old / "etc/techo5-release").read_text(), "new")
+            self.assertFalse(backup.exists())
 
 
 class NodeSlug(unittest.TestCase):

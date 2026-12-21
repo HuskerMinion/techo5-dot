@@ -413,6 +413,20 @@ class FakeUnit:
                 self.lose_reply = None
                 return 255, b''
             return 0, b''
+        if script == inst.RELEASE_SETTLED:
+            act = self.fs.get(S + '/active', b'').decode().strip()
+            if act != self.slot or self.fs.get(S + '/slots/%s.state' % act) != b'good\n':
+                return 68, b''
+            self.writes.append(('rm', (inst.MOVE_DIR, inst.GATE)))
+            cut = self.tick('rm')
+            if cut == 'before':
+                raise PowerCut()
+            self.drop(inst.MOVE_DIR)
+            if cut != 'torn':
+                self.drop(inst.GATE)
+            if cut:
+                raise PowerCut()
+            return 0, b''
         one = {inst.MOVE_B_TO_A: 'move', inst.DROP_B: 'drop-b'}.get(script)
         if one:
             run = 'a' if one == 'drop-b' else 'b'
@@ -1424,6 +1438,42 @@ class OneSlot(Base):
         self.quiet(u, release_gate=True)
         self.gate_gone(u)
 
+    def test_release_gate_checks_under_the_lock(self):
+        # a run is about to set the trial; --release-gate has read everything it reads and waits for the lock; the trial gets it first
+        u = FakeUnit().second_slot()
+        run = u.tree('b')
+        rel = self.make(u, release_gate=True)
+        real, held = rel.locked, []
+
+        def second():
+            def locked(s, *x, **k):
+                held.append(s)
+                raise KeyboardInterrupt                 # parked: resumed below, after the move
+            rel.locked = locked
+            with self.assertRaises(KeyboardInterrupt):
+                rel.go()
+        parked = []
+
+        def after():
+            self.assertEqual(held, [inst.RELEASE_SETTLED])      # one write, nothing removed before it
+            parked.append(real(held[0], 'removing the gate', states=('opened',)))
+        a = self.make(u, one_slot=True)
+        areal = a.locked
+
+        def alocked(s, *x, **k):
+            if s != inst.MOVE_B_TO_A:
+                return areal(s, *x, **k)
+            second()
+            rc = areal(s, *x, **k)
+            after()
+            return rc
+        a.locked = alocked
+        with contextlib.redirect_stdout(io.StringIO()):
+            a.go()
+        self.assertEqual(parked, [68])
+        self.assertEqual((u.slot, u.tree('a'), u.tree('b')), ('a', run, {}))    # the gate stayed, so the move finished
+        self.gate_gone(u)
+
     def test_an_update_waiting_for_a_restart_does_not_leave_our_gate(self):
         u = FakeUnit().second_slot()
         u.slot = 'a'                                    # an ordinary update, not ours: a fresh run is refused and cleans up
@@ -1564,6 +1614,17 @@ class OneSlot(Base):
             self.assertNotEqual(os.stat(os.path.join(slots, 'a/etc/conf')).st_ino, os.stat(os.path.join(slots, 'b/etc/conf')).st_ino)
             self.assertEqual(os.readlink(os.path.join(slots, 'a/dangling')), '/nowhere')
             self.assertEqual(rt(os.path.join(slots, 'a/.ash_history')), 'new.ash_history')
+        gate, moves = (p.replace(S, store) for p in (inst.GATE, inst.MOVE_DIR))
+        os.mkdir(moves)
+        with open(gate, 'w') as fh:
+            fh.write('id=x\n')
+        for st in (('b', 'a', 'trial 2'), ('a', 'a', 'trial 1'), ('a', 'b', 'good'), ('b', 'b', None, None), ('', '', 'good')):
+            live(*st)
+            sh(inst.RELEASE_SETTLED, 68)
+            self.assertTrue(os.path.exists(gate) and os.path.exists(moves))
+        live('b', 'b', 'bad')
+        sh(inst.RELEASE_SETTLED)
+        self.assertFalse(os.path.exists(gate) or os.path.exists(moves))
         for st in (('b', 'b', 'good'), ('b', 'a', 'good'), ('a', 'a', 'trial 1'), ('a', 'b', 'good')):
             live(*st)
             sh(inst.DROP_B, 68)

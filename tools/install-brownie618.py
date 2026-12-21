@@ -217,6 +217,9 @@ TRY_A = ("printf 'trial 2\\n' > a.state.new && mv -f a.state.new a.state && sync
          "printf 'a\\n' > {s}/active.new && mv -f {s}/active.new {s}/active && sync").format(s=STORE)
 MOVE_B_TO_A = RUN_B + EMPTY_A + COPY_B_TO_A + COMPARE_SLOTS + TRY_A
 DROP_B = RUN_A + 'rm -f {s}/b.state {s}/b.flash && sync && rm -rf {s}/b && mkdir {s}/b && sync'.format(s=STORE + '/slots')
+# The gate goes only when the unit runs the slot it starts next and that slot is good, checked under the same lock as the removal.
+RELEASE_SETTLED = ('x=$(cat /run/techo5/slot) && [ "$(cat {s}/active)" = "$x" ] && [ "$(cat {s}/slots/$x.state)" = good ] || exit 68; '
+                   'rm -rf {m} && sync && rm -f {g} && sync').format(s=STORE, m=MOVE_DIR, g=GATE)
 
 TAR_PATHS = ('/data/techo5-linux', '/store/techo5', '/data/misc/echolocal')
 HOLD = '/run/techo5/hold'
@@ -3094,17 +3097,17 @@ class Install(ReturnFront, UsbRoute):
         self.put(GATE, text.replace('id=%s\n' % self.mid, 'id=%s\n' % new, 1), (self.gate_state,), 'taking over the gate')
         self.mid, self.keep_trial = new, True
 
-    def trial_open(self):
-        """The start from another slot is not settled: the active slot is on trial, or is not the one running."""
-        act = (self.rd(STORE + '/active') or '').strip()
-        rc, out = self.sh_rc('cat /run/techo5/slot')
-        return rc != 0 or out.decode().strip() != act or not (self.rd('%s/slots/%s.state' % (STORE, act)) or '').startswith('good')
-
     def release_inner(self, keep_trial=True):
         state = self.gate_state
-        if keep_trial and state in ('opened', 'preflight') and self.running == '49' and self.trial_open():
-            fail('the Dot has not settled on the slot it starts next, so the gate stays. Give it five minutes (restart it if it still '
-                 'runs the old slot), then run this again')
+        if keep_trial and state in ('opened', 'preflight') and self.running == '49':
+            rc = self.locked(RELEASE_SETTLED, 'removing the gate', states=(state,))
+            if rc == 68:
+                fail('the Dot has not settled on the slot it starts next, so the gate stays. Give it five minutes (restart it if it '
+                     'still runs the old slot), then run this again')
+            if rc != 0 or self.exists(GATE) or self.exists(MOVE_DIR):
+                fail('removing the gate did not complete (status %s); run --release-gate' % rc)
+            self.gate_state = None
+            return
         kind = 'returned-49' if self.exists(CHOSE_49) else 'standard'
         if state == 'prepared':
             self.load_intent()

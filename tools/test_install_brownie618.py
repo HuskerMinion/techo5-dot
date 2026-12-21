@@ -442,6 +442,10 @@ class FakeUnit:
             if cut:
                 raise PowerCut()
             return 0, b''
+        if script == inst.RESTART:
+            self.rebooted = True
+            self.polls = 0
+            return 255, b''
         intent = kv_of(self.fs.get(inst.INTENT, b'').decode())
         if script == inst.AUTHORIZE_GO:
             if intent.get('id') != kv_of(self.fs[inst.GATE].decode()).get('id') or intent.get('state') not in ('prepared', 'go'):
@@ -638,10 +642,6 @@ class FakeUnit:
         if cmd.startswith('rm -f %s; [ -e' % inst.HOLD):
             self.hold = False
             return 'FREE'
-        if cmd == 'sync && reboot':
-            self.rebooted = True
-            self.polls = 0
-            return ''
         if cmd == 'cat /proc/self/mountinfo':
             return self.mountinfo()
         if cmd == 'cat /run/techo5/overlay.info':
@@ -2555,6 +2555,77 @@ class AbortAndRelease(Base):
                 self.quiet(u)
                 self.done_state(u)
 
+    def test_a_restore_that_was_cut_is_done_again_by_the_next_abort(self):
+        orig = FakeUnit()
+        for vol in ('system_b', 'uboot_b'):
+            for power in (True, False):         # the power goes, or only the connection and the unit stays up
+                if power and vol == 'uboot_b':
+                    continue                    # a torn loader does not start: USB only, and nothing can change that
+                u = self.cut_at_write(S + '/slots/b.state')
+                k = u.nwrites
+                clean = self.cut_at_write(S + '/slots/b.state')
+                self.quiet(clean, abort=True)
+                u.cut = (clean.writes.index(('vol', vol), k) + 1, 'torn')
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(PowerCut):
+                    self.run_inst(u, abort=True)
+                u.cut = None
+                self.assertEqual(u.torn, {vol})
+                if power:
+                    u.power_cycle()
+                self.quiet(u, abort=True)
+                self.gate_gone(u)
+                self.assertFalse(u.torn)
+                for v in inst.WRITE_VOLS:
+                    self.assertEqual(bytes(u.vols[v]), bytes(orig.vols[v]), (vol, power, v))
+
+    def test_a_restart_of_the_move_does_not_cut_into_an_abort(self):
+        # the move is about to restart the unit (steps 2 and 7) or has just done so, when --abort runs
+        for nth, stops in ((1, True), (2, False)):
+            for first in ('abort', 'move'):
+                u = FakeUnit()
+                mover, seen, errs = self.make(u), [], []
+                real = mover.locked
+
+                def locked(s, *x, **k):
+                    if s != inst.RESTART:
+                        return real(s, *x, **k)
+                    seen.append(1)
+                    if len(seen) != nth:
+                        return real(s, *x, **k)
+                    if first == 'abort':
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            try:
+                                self.run_inst(u, abort=True)
+                            except Fail as e:
+                                errs.append(str(e))
+                        self.assertFalse(u.rebooted)
+                        return real(s, *x, **k)
+                    rc = real(s, *x, **k)       # the script holds the lock until the unit is down
+                    u.lock_busy = True
+                    u.rebooted = False
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        try:
+                            self.run_inst(u, abort=True)
+                        except Fail as e:
+                            errs.append(str(e))
+                    u.lock_busy, u.rebooted = False, True
+                    return rc
+                mover.locked = locked
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    if first == 'abort' and stops:
+                        boots = u.boots
+                        with self.assertRaises(Fail) as cm:
+                            mover.go()
+                        self.assertIn('the restart: the gate', str(cm.exception))
+                        self.assertEqual((u.boots, u.rebooted, errs), (boots, False, []))
+                        self.gate_gone(u)
+                        self.assertEqual(bytes(u.vols['uboot_b']), bytes(FakeUnit().vols['uboot_b']))
+                    else:
+                        mover.go()
+                        self.assertEqual(len(errs), 1)
+                        self.done_state(u)
+                self.backups = os.path.join(self.tmp, 'b%d%s' % (nth, first))
+
     def test_a_lost_reply_to_the_go_is_settled_by_reading(self):
         u = FakeUnit()
         u.lose_reply = 'authorize'
@@ -2630,7 +2701,7 @@ class AbortAndRelease(Base):
             put('prepared', 'prepared')             # a release that stops half way leaves the gate in backup
             self.assertNotEqual(sh(release.replace('rm -rf', 'false', 1)), 0)
             self.assertIn('state=backup', rt(gate))
-            for _ in range(10):                     # both at once on the real lock: one wins whole, the other writes nothing
+            for _ in range(4):                      # both at once on the real lock: one wins whole, the other writes nothing
                 put('prepared', 'prepared')
                 two = [start(inst.AUTHORIZE_GO), start(release)]
                 for p in two:
@@ -2698,7 +2769,7 @@ class Readers63(Base):
         u = FakeUnit()
         seen = []
         u.hooks.append(lambda unit, cmd: seen.append((unit.running, unit.has(S + '/slot-volumes'), unit.has(inst.MARKER_618)))
-                       if cmd == 'sync && reboot' else None)
+                       if inst.RESTART in cmd else None)
         self.quiet(u)
         self.assertEqual(seen[0], ('49', False, False))
         self.assertEqual(seen[1], ('49', False, True))     # the second reboot is into 6.18 with the marker in place

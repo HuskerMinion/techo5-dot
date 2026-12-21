@@ -241,6 +241,8 @@ def release_script(way_back, abort=False):
             'rm -rf {w} {m} && sync && rm -f {g} && sync').format(i=INTENT, g=GATE, w=way_back, m=MOVE_DIR)
 
 
+RESTART = 'sync && reboot && sleep 60'
+
 TAR_PATHS = ('/data/techo5-linux', '/store/techo5', '/data/misc/echolocal')
 HOLD = '/run/techo5/hold'
 EXPECT_KERNEL = '6.18.56-mt8512'
@@ -988,7 +990,7 @@ class ReturnFront:
             fail('could not read the boot id before the reboot; not rebooting')
         self.say('rebooting into the return mode')
         self.verify_misc_same('before the reboot')
-        self.sh_rc('sync && reboot')
+        self.restart(guard=self.rguard(('active',), 'any'))
         self.wait_boot(old, '', 'reboot into the return mode')
         un = self.kernel() or ''
         if un.startswith('4.9.'):
@@ -1928,6 +1930,14 @@ class Install(ReturnFront, UsbRoute):
             fail('%s: a return phase exists on the unit; nothing was written' % what)
         return rc
 
+    def restart(self, states=None, guard=None):
+        """A restart goes through the lock and the gate like a write, or it could cut off another run's. The script keeps the lock
+        until the unit goes down, so nothing else starts in between. The connection drops with the unit, so no reply is normal;
+        the caller waits for the new boot id."""
+        rc = self.locked(RESTART, 'the restart', states=states, guard=guard)
+        if rc > 0 and rc != 255:
+            fail('the unit did not take the restart (status %s)' % rc)
+
     def put(self, path, data, states, what=None, absent=False, guard=None):
         """A store file written aside, renamed, synced under the lock, then read back."""
         what = what or path
@@ -2211,7 +2221,7 @@ class Install(ReturnFront, UsbRoute):
             if self.rd(STORE + '/slots/a.state') != 'trial 2\n' or self.rd(STORE + '/active') != 'a\n':
                 fail('slot a did not go on trial')
             self.say('restarting from slot a')
-            self.sh_rc('sync && reboot')
+            self.restart(gate)
             note('this can take up to half an hour if the start from slot a fails; the Dot then goes back to slot b by itself')
             try:
                 self.wait_boot(old, '4.9.', 'restart into slot a', ONE_SLOT_SECONDS)
@@ -2835,7 +2845,7 @@ class Install(ReturnFront, UsbRoute):
                 self.full_sha(self.vols['uboot_b']) == self.target['uboot_b']:
             note('the unit already rebooted into 4.9 under the 6.18 loader; waiting for its boot to commit')
         else:
-            self.sh_rc('sync && reboot')
+            self.restart(('go',))
             self.wait_boot(old, '4.9.', 'reboot under the 6.18 loader')
         self.running = '49'
         if not self.facts49():
@@ -2883,7 +2893,7 @@ class Install(ReturnFront, UsbRoute):
     def step7(self):
         old = self.journal[7][1].replace('boot_id=', '')
         self.verify_misc('before the reboot')
-        self.sh_rc('sync && reboot')
+        self.restart(('go',))
         self.boot_id_new = self.wait_boot(old, '6.', 'reboot into 6.18')
         self.running = '618'
         self.discover_again()
@@ -3264,9 +3274,10 @@ class Install(ReturnFront, UsbRoute):
                 freeze('the store records do not read back as the backup')
             for n in ('system_b', 'uboot_b'):
                 v = self.vols[n]
-                started = self.journal.get({'uboot_b': 1, 'system_b': 3}[n], ('pending',))[0] == 'started'
+                step = self.journal.get({'uboot_b': 1, 'system_b': 3}[n], ('pending',))[0]
+                started = step == 'started'
                 if self.marked(v):
-                    if not started:
+                    if step == 'pending':       # `done` is a cut restore of an earlier --abort
                         freeze('%s has an update marker set but its step was not begun: not touching it' % n)
                 else:
                     cur = self.full_sha(v)

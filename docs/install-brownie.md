@@ -412,7 +412,8 @@ stays until the Dot has started healthy from slot a, so if anything goes wrong i
 is removed. You can't roll back to that one any more.
 
 To do only this part and stay on 4.9, add `--one-slot`. A dry run tells you if your Dot needs it. The free space is measured
-after it, so do another dry run then if you want to see the figures.
+after it, so do another dry run then if you want to see the figures. That also means the notice about having no room for the
+way back can come after the other version is gone. To see it first, run `--one-slot`, then a dry run.
 
 ### After a stop, `--release-gate`, `--abort`
 

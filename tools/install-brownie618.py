@@ -196,6 +196,8 @@ MARGIN = 8 * MIB + RETRY_MARGIN
 # hard linked, as the daemon's delta updates do, the rest is copied, so it takes about 6 MB and no download.
 LINK_DIRS = ('usr', 'lib', 'bin', 'sbin')
 ONE_SLOT_FREE = 8 * MIB
+# A start from slot a that never gets healthy takes two tries of up to ten minutes before b starts again, and b then commits.
+ONE_SLOT_SECONDS = 1800
 # Each script checks the live unit again under the lock (exit 68, nothing written): a script queued behind another run's must
 # not touch the slot that run has started. RUN_B: b runs, is active and good, and a has no state (after EMPTY_A). RUN_A: a runs,
 # is active and good.
@@ -2120,7 +2122,8 @@ class Install(ReturnFront, UsbRoute):
         if self.exists(PHASE):
             fail('a return phase file exists on the unit; a return is in progress')
         if rec['active'] != 'a\n' or rec['slots/a.state'] != 'good\n':
-            fail('the store is not "active a, a good" (a trial or a failed slot is refused)')
+            fail('the store is not "active a, a good" (a trial or a failed slot is refused). If the Dot was just updated or restarted, '
+                 'give it five minutes and run this again')
         if (rec['tries'] or '').strip() not in HEALTHY_TRIES:
             fail('tries reads %r, not "0 healthy": the last boot did not commit' % rec['tries'])
         chose = self.exists(CHOSE_49)
@@ -2188,8 +2191,15 @@ class Install(ReturnFront, UsbRoute):
                 fail('slot a did not go on trial')
             self.say('restarting from slot a')
             self.sh_rc('sync && reboot')
-            self.wait_boot(old, '4.9.', 'restart into slot a')
-            self.wait_tries('4.9')
+            note('this can take up to half an hour if the start from slot a fails; the Dot then goes back to slot b by itself')
+            try:
+                self.wait_boot(old, '4.9.', 'restart into slot a', ONE_SLOT_SECONDS)
+                self.wait_tries('4.9', ONE_SLOT_SECONDS)
+            except Freeze:
+                raise
+            except Fail as e:
+                fail('%s. Slot b was kept, and the Dot goes back to it by itself if slot a does not start. Leave it plugged in, wait '
+                     '15 minutes, and run this again' % e)
             if not self.facts49() or self.rd(STORE + '/active') != 'a\n' or self.rd(STORE + '/slots/a.state') != 'good\n':
                 fail('the Dot did not settle on slot a; slot b was kept')
         self.say('removing the other version (slot b)')
@@ -2267,7 +2277,7 @@ class Install(ReturnFront, UsbRoute):
         if need:
             rec = dict(rec, **{'active': 'a\n', 'slots/a.state': 'good\n', 'slots/b.state': None})   # as one_slot() leaves it
         kind = self.decide_kind(rec)
-        if kind == 'returned-49' and not self.a.choose_618:
+        if kind == 'returned-49' and not self.a.choose_618 and not self.a.one_slot:
             fail('this unit went back to 4.9 (chose-4.9). To choose 6.18 again, run with --choose-618 and type CHOOSE-6.18')
         if kind == 'standard' and self.a.choose_618:
             fail('--choose-618 is for a unit that went back from 6.18 to 4.9; this one is a standard 4.9 unit')
@@ -2294,6 +2304,8 @@ class Install(ReturnFront, UsbRoute):
         self.config_ok()
         self.stock_a_check()
         if need:
+            if not self.a.one_slot:
+                self.space_figures()            # the full preflight needs them; a run without them must stop before slot b goes
             self.health()                       # unhealthy storage freezes here, before anything is written
             self.computer_space()
             self.slot_need = need
@@ -2319,6 +2331,11 @@ class Install(ReturnFront, UsbRoute):
         if not os.path.isfile(os.path.join(root, 'SHA256SUMS')):
             fail('the original backup of this unit (%s) is missing; a unit that went back needs it kept' % root)
 
+    def space_figures(self):
+        if self.a.t49_bytes is None or self.a.s49_new_bound is None:
+            fail('--t49-bytes and --s49-new-bound are needed: they come from the release manifest (the signed 4.9 tree asset), '
+                 'which this installer cannot read yet (U40); there is no built-in guess')
+
     def measure_space(self, kind, wb_old):
         """df Available only (design 12.3). Counts W, and 2W while an old W is kept. The way-back keep/drop decision is
         12.3's check with the figures measured here."""
@@ -2333,9 +2350,7 @@ class Install(ReturnFront, UsbRoute):
         w = self.info['boot_len'] + self.info['uboot_len'] + self.info['payload_len'] + MB // 10
         self.info.update(avail=avail, s49=s49, total=int(df[1]) * 1024, w=w)
         need = w * (2 if kind == 'returned-49' else 1) + MARGIN
-        if self.a.t49_bytes is None or self.a.s49_new_bound is None:
-            fail('--t49-bytes and --s49-new-bound are needed: they come from the release manifest (the signed 4.9 tree asset), '
-                 'which this installer cannot read yet (U40); there is no built-in guess')
+        self.space_figures()
         if avail < need:
             fail('not enough free space on the unit\'s /data for the way-back set (need about %d MiB, %d MiB free)'
                  % (need // MIB, avail // MIB))
@@ -2695,10 +2710,11 @@ class Install(ReturnFront, UsbRoute):
         data = [r for r in rows if len(r) > 8 and r[4] == '/data' and 'ubifs' in r]
         return bool(root) and root[-1][3].rstrip('/').endswith('/slots/a') and bool(data)
 
-    def wait_boot(self, old, prefix, what):
+    def wait_boot(self, old, prefix, what, seconds=None):
         self.timeout = POLL_CMD_SECONDS
         self.sleep(POLL_SECONDS * 2)
-        deadline = self.clock() + self.a.wait_seconds
+        seconds = seconds or self.a.wait_seconds
+        deadline = self.clock() + seconds
         while True:
             now = self.boot_id()
             if now and now != old:
@@ -2711,7 +2727,7 @@ class Install(ReturnFront, UsbRoute):
                          'so something stopped 6.18 from starting); do not retry, see the rescue text')
             if self.clock() > deadline:
                 fail('the unit did not come back from the %s with a new boot within %d seconds (it %s)'
-                     % (what, self.a.wait_seconds, 'is still the old boot' if now == old else 'did not answer'))
+                     % (what, seconds, 'is still the old boot' if now == old else 'did not answer'))
             self.sleep(POLL_SECONDS)
 
     def evidence(self, n):
@@ -2804,14 +2820,15 @@ class Install(ReturnFront, UsbRoute):
         if not self.state_y_ok():
             fail('state Y is not proven after the reboot')
 
-    def wait_tries(self, what):
-        deadline = self.clock() + self.a.healthy_seconds
+    def wait_tries(self, what, seconds=None):
+        seconds = seconds or self.a.healthy_seconds
+        deadline = self.clock() + seconds
         while True:
             rc, out = self.sh_rc('cat %s/tries' % STORE)
             if rc == 0 and out.decode().strip() in HEALTHY_TRIES:
                 return
             if self.clock() > deadline:
-                fail('%s did not commit its boot (tries stays %r) within %d seconds' % (what, out.decode().strip(), self.a.healthy_seconds))
+                fail('%s did not commit its boot (tries stays %r) within %d seconds' % (what, out.decode().strip(), seconds))
             self.sleep(POLL_SECONDS)
 
     def step3(self):

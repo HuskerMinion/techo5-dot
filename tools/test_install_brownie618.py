@@ -1252,7 +1252,7 @@ class OneSlot(Base):
     def test_a_unit_that_went_back_too(self):
         u = FakeUnit(returned=True).second_slot()
         make_original(self.backups, unit_id())
-        self.quiet(u, one_slot=True, choose_618=True)
+        self.quiet(u, one_slot=True)
         self.assertEqual((u.slot, u.tree('b')), ('a', {}))
         self.assertTrue(u.has(S + '/chose-4.9'))
 
@@ -1362,6 +1362,35 @@ class OneSlot(Base):
         self.assertIn('nothing was written', str(cm.exception))
         self.assertEqual(u.tree('b'), want)
 
+    def test_missing_figures_stop_before_slot_b_goes(self):
+        for dry in (True, False):
+            for f in ('t49_bytes', 's49_new_bound'):
+                u = FakeUnit().second_slot()
+                i = self.make(u, dry_run=dry)
+                setattr(i.a, f, None)
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Fail) as cm:
+                    i.go()
+                self.assertIn('--t49-bytes', str(cm.exception))
+                self.assertEqual((self.steps(u), u.slot), ([], 'b'))
+        u = FakeUnit().second_slot()
+        i = self.make(u, one_slot=True)
+        i.a.t49_bytes = i.a.s49_new_bound = None        # --one-slot does not need them
+        with contextlib.redirect_stdout(io.StringIO()):
+            i.go()
+        self.assertEqual(u.slot, 'a')
+
+    def test_a_slow_start_says_b_is_kept(self):
+        u = FakeUnit().second_slot()
+        u.reboot_lag = 10 ** 6
+        msg, _ = self.refused(u, 'Slot b was kept')
+        self.assertIn('run this again', msg)
+        self.assertNotIn('drop-b', self.steps(u))
+        u.reboot_lag = 0                # longer than the ordinary wait, inside this one
+        u = FakeUnit().second_slot()
+        u.reboot_lag = 200
+        self.quiet(u, one_slot=True)
+        self.assertEqual(u.slot, 'a')
+
     def test_no_room_keeps_both_versions(self):
         u = FakeUnit().second_slot()
         u.avail_kb = 8000
@@ -1390,6 +1419,10 @@ class OneSlot(Base):
         bb = os.environ.get('TECHO5_BUSYBOX')
         if bb and os.access(bb, os.X_OK) and subprocess.run([bb, 'true'], stderr=subprocess.DEVNULL).returncode == 0:
             shells.append([bb, 'sh'])
+            applets = os.path.join(self.tmp, 'applets')         # busybox's own cp, stat and find, not this computer's
+            os.mkdir(applets)
+            for n in subprocess.run([bb, '--list'], stdout=subprocess.PIPE).stdout.decode().split():
+                os.symlink(bb, os.path.join(applets, n))
 
         slotfile = os.path.join(self.tmp, 'slot')
 
@@ -1404,7 +1437,8 @@ class OneSlot(Base):
                     fh.write(v + '\n')
 
         def sh(script, rc=0):
-            r = subprocess.run(shell + ['-c', script.replace(S, store).replace('/run/techo5/slot', slotfile)], stdout=subprocess.PIPE)
+            r = subprocess.run(shell + ['-c', script.replace(S, store).replace('/run/techo5/slot', slotfile)], stdout=subprocess.PIPE,
+                               env=dict(os.environ, PATH=applets) if shell[0] == bb else None)
             self.assertEqual(r.returncode, rc, script)
             return r.stdout.decode().split()
         for shell in shells:

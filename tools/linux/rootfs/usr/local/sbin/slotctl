@@ -57,6 +57,70 @@ other() { case "$1" in a) echo b;; b) echo a;; *) echo a;; esac; }
 release() { cat "$STORE/slots/$1/etc/techo5-release" 2>/dev/null || echo "-"; }
 valid_slot() { case "$1" in a|b) return 0;; esac; return 1; }
 
+# --- The update lock and the move gate (design U10). A move to Linux 6.18 holds $STORE/.update.lock and
+# writes $STORE/migrating-618 first. Every command that writes a slot record, a slot tree or the staged
+# install takes the lock and refuses while the gate is there. `next` and `commit` (the boot class) stay
+# allowed under the gate; they take the short separate $STORE/.update.lock.boot instead. Order when both
+# are needed: update lock first, then the boot lock. Descriptors 7 (update) and 8 (boot) are kept clear of
+# 9, which techo5-bootslot uses for its own lock. T5_LOCK_FD names an inherited descriptor of the update lock.
+LOCK_WAIT=${T5_LOCK_WAIT:-30}
+
+gate_check() {
+	if [ -e "$STORE/migrating-618" ] || [ -L "$STORE/migrating-618" ]; then
+		die "a move to Linux 6.18 is in progress (migrating-618); nothing was changed"
+	fi
+}
+
+# flock_fd <fd> <seconds>: exclusive lock on an open descriptor, bounded. 127: no flock on this system.
+flock_fd() {
+	if command -v flock >/dev/null 2>&1; then flock -x -w "$2" "$1"
+	elif [ -x "$BBX" ]; then "$BBX" flock -x -w "$2" "$1"
+	else return 127; fi
+}
+
+# same_file <path> <fd>: the descriptor refers to the same file (device and inode) as the path.
+same_file() {
+	_a=$(stat -L -c '%d:%i' "/proc/self/fd/$2" 2>/dev/null) || return 1
+	_b=$(stat -c '%d:%i' "$1" 2>/dev/null) || return 1
+	[ -n "$_a" ] && [ "$_a" = "$_b" ]
+}
+
+take_update_lock() {
+	gate_check
+	if [ -n "$T5_LOCK_FD" ]; then
+		case "$T5_LOCK_FD" in *[!0-9]*) die "T5_LOCK_FD is not a descriptor number; nothing was changed";; esac
+		[ -e "$STORE/.update.lock" ] && same_file "$STORE/.update.lock" "$T5_LOCK_FD" ||
+			die "T5_LOCK_FD does not refer to $STORE/.update.lock; nothing was changed"
+	else
+		( umask 077; : >> "$STORE/.update.lock" ) 2>/dev/null || die "cannot create $STORE/.update.lock; nothing was changed"
+		exec 7>> "$STORE/.update.lock"
+		flock_fd 7 "$LOCK_WAIT"
+		case $? in
+		0) ;;
+		127) die "no flock on this system: cannot take the update lock; nothing was changed";;
+		*) die "the update lock is held by another update; waited $LOCK_WAIT seconds; nothing was changed";;
+		esac
+		T5_LOCK_FD=7; export T5_LOCK_FD
+	fi
+	gate_check
+}
+
+# take_boot_lock: the short lock of the boot class. A boot is never blocked for want of it: without
+# flock or a place to put the file it says so and goes on.
+take_boot_lock() {
+	( umask 077; : >> "$STORE/.update.lock.boot" ) 2>/dev/null || { echo "slotctl: warning: no boot lock file; going on without it" >&2; return 0; }
+	exec 8>> "$STORE/.update.lock.boot"
+	flock_fd 8 "$LOCK_WAIT"
+	case $? in
+	0) ;;
+	127) echo "slotctl: warning: no flock on this system; the boot lock is skipped" >&2;;
+	*) die "the boot lock is held by another process; waited $LOCK_WAIT seconds; nothing was changed";;
+	esac
+}
+
+# mutating: the start of every command that writes.
+mutating() { check; take_update_lock; }
+
 cmd_status() {
 	check
 	echo "store:  $STORE"
@@ -74,6 +138,7 @@ cmd_status() {
 
 cmd_next() {
 	check
+	take_boot_lock
 	a=$(active)
 	if [ -z "$a" ]; then
 		for s in a b; do
@@ -122,7 +187,7 @@ empty_slot() {
 }
 
 cmd_install() {
-	check
+	mutating
 	keep=
 	tar=
 	for arg in "$@"; do
@@ -285,7 +350,7 @@ one_volume() {
 }
 
 cmd_inplace() {
-	check
+	mutating
 	tar=$1
 	[ -f "$tar" ] || die "${tar:-<rootfs.tar.gz>}: no such file"
 	[ ! -e "$INPLACE_MARK" ] || die "an in-place install is already staged (inplace-cancel drops it)"
@@ -330,7 +395,7 @@ cmd_inplace() {
 }
 
 cmd_inplace_cancel() {
-	check
+	mutating
 	if [ -e "$INPLACE_MARK" ] || [ -e "$INPLACE_TAR" ]; then
 		inst=
 		for s in a b; do [ "$(state $s)" = installing ] && inst="$inst $s"; done
@@ -350,6 +415,7 @@ cmd_inplace_cancel() {
 cmd_inplace_apply() {
 	check
 	[ -e "$INPLACE_MARK" ] || return 0
+	take_update_lock
 	t=$(mark slot); sum=$(mark sha256); size=$(mark size)
 	case "$size" in ''|*[!0-9]*) size=;; esac
 	if ! valid_slot "$t" || [ -z "$size" ] || [ -z "$sum" ]; then
@@ -460,6 +526,7 @@ cmd_inplace_apply() {
 
 cmd_commit() {
 	check
+	take_boot_lock
 	s=$(booted)
 	[ -n "$s" ] || die "not booted from a slot"
 	case "$(state $s)" in
@@ -473,7 +540,7 @@ cmd_commit() {
 }
 
 cmd_switch() {
-	check
+	mutating
 	s=$1
 	valid_slot "$s" || usage
 	[ -d "$STORE/slots/$s" ] || die "slot $s is empty"
@@ -487,7 +554,7 @@ cmd_switch() {
 }
 
 cmd_rollback() {
-	check
+	mutating
 	s=$(booted)
 	[ -n "$s" ] || die "not booted from a slot"
 	o=$(other $s)
@@ -499,7 +566,7 @@ cmd_rollback() {
 }
 
 cmd_rescue() {
-	check
+	mutating
 	if [ "$1" = off ]; then
 		rm -f "$STORE/rescue"; echo "slotctl: next boot is normal"
 	else

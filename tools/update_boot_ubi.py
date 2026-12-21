@@ -30,6 +30,12 @@ PREV = STORE + '/boot_b-prev.img'
 NEXT = STAGE + '/boot_b-next.img'
 RESULT = STAGE + '/boot_b-write.result'
 LOCK = STAGE + '/boot_b-write.lock'
+# Design U10: a move to Linux 6.18 holds the update lock and writes the gate file first. This tool refuses
+# while the gate is there, and the detached write script takes the update lock (bounded wait) before it
+# writes, then looks at the gate again. Order: update lock, then LOCK (the boot_b write lock).
+GATE = STORE + '/migrating-618'
+UPDATE_LOCK = STORE + '/.update.lock'
+LOCK_WAIT = 30
 SCRIPT = STAGE + '/boot_b-write.sh'
 MARGIN = 4 << 20
 
@@ -1082,7 +1088,10 @@ def check_unit_serial(a, remote, unit):
 
 def check_write_lock(remote):
     """Refuse to start while another boot_b write is running or its lock directory is still held."""
-    rc, out = remote("ps w 2>/dev/null | grep -c '[b]oot_b-write.sh'; [ -d %s ] && echo held" % LOCK)
+    rc, out = remote("ps w 2>/dev/null | grep -c '[b]oot_b-write.sh'; [ -d %s ] && echo held; "
+                     "{ [ -e %s ] || [ -L %s ]; } && echo gated" % (LOCK, GATE, GATE))
+    if 'gated' in out:
+        fail('a move to Linux 6.18 is in progress (%s on the unit); nothing was changed' % GATE)
     if 'held' in out or out.split()[:1] not in (['0'],):
         fail('another boot_b write is running or its lock is held on the unit (%s, %s); do not start another or '
              'reboot until %s appears; nothing was written' % (LOCK, SCRIPT, RESULT))
@@ -1207,6 +1216,11 @@ def _stage_and_write(a, ssh, remote, dev, writer_cmd, cur, new, want, image, pre
         'trap "" HUP INT TERM\n'
         'trap \'rmdir %(lock)s\' EXIT\n'
         'rm -f %(res)s\n'
+        'refuse() { echo "REFUSED: $1; nothing was written" > %(res)s; exit 1; }\n'
+        'umask 077; : >> %(ulock)s || refuse "cannot create the update lock"\n'
+        'exec 7>> %(ulock)s\n'
+        'flock -x -w %(wait)d 7 || refuse "the update lock is held by another update or flock is missing"\n'
+        '{ [ -e %(gate)s ] || [ -L %(gate)s ]; } && refuse "a move to Linux 6.18 is in progress (migrating-618)"\n'
         'rc=0\n'
         '%(w)s %(dev)s %(next)s || rc=1\n'
         '%(sync)s'
@@ -1219,7 +1233,7 @@ def _stage_and_write(a, ssh, remote, dev, writer_cmd, cur, new, want, image, pre
         'else echo "BROKEN: read back $got, and the previous image reads back $back" > %(res)s; fi\n'
         'exit 1\n') % {'lock': LOCK, 'res': RESULT, 'w': writer_cmd, 'dev': dev, 'next': NEXT, 'n': len(new),
                        'want': want, 'prev': PREV, 'pn': len(cur), 'pwant': hashlib.sha256(cur).hexdigest(),
-                       'sync': sync_line}
+                       'sync': sync_line, 'ulock': UPDATE_LOCK, 'gate': GATE, 'wait': LOCK_WAIT}
     sh_path = SCRIPT
     if subprocess.run(ssh + ['cat > %s' % sh_path], input=script.encode()).returncode != 0:
         remote('rm -f %s' % sh_path)

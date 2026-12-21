@@ -26,6 +26,57 @@ WORK=/run/techo5/techo5-only
 die() { echo "techo5-only: $*" >&2; exit 1; }
 say() { echo "techo5-only: $*"; }
 
+# The update lock and the move gate (design U10; see slotctl). Taken before anything is written. fds 7 and 8
+# are kept clear of 9 (this script's own misc lock). T5_LOCK_FD names an inherited descriptor of the lock.
+LOCK_WAIT=${T5_LOCK_WAIT:-30}
+gate_check() {
+	if [ -e "$S/migrating-618" ] || [ -L "$S/migrating-618" ]; then
+		die "a move to Linux 6.18 is in progress (migrating-618); nothing was changed"
+	fi
+}
+flock_fd() {
+	if command -v flock > /dev/null 2>&1; then flock -x -w "$2" "$1"
+	elif [ -x /bin/busybox.static ]; then /bin/busybox.static flock -x -w "$2" "$1"
+	else return 127; fi
+}
+same_file() {
+	local a b
+	a=$(stat -L -c '%d:%i' "/proc/self/fd/$2" 2> /dev/null) || return 1
+	b=$(stat -c '%d:%i' "$1" 2> /dev/null) || return 1
+	[ -n "$a" ] && [ "$a" = "$b" ]
+}
+take_update_lock() {
+	local rc=0
+	gate_check
+	if [ -n "$T5_LOCK_FD" ]; then
+		case "$T5_LOCK_FD" in *[!0-9]*) die "T5_LOCK_FD is not a descriptor number; nothing was changed" ;; esac
+		[ -e "$S/.update.lock" ] && same_file "$S/.update.lock" "$T5_LOCK_FD" ||
+			die "T5_LOCK_FD does not refer to $S/.update.lock; nothing was changed"
+	else
+		( umask 077; : >> "$S/.update.lock" ) 2> /dev/null || die "cannot create $S/.update.lock; nothing was changed"
+		exec 7>> "$S/.update.lock"
+		flock_fd 7 "$LOCK_WAIT" || rc=$?
+		case $rc in
+		0) ;;
+		127) die "no flock on this system: cannot take the update lock; nothing was changed" ;;
+		*) die "the update lock is held by another update; waited $LOCK_WAIT seconds; nothing was changed" ;;
+		esac
+		T5_LOCK_FD=7; export T5_LOCK_FD
+	fi
+	gate_check
+}
+# The boot class (status, mark-good): the short boot lock only, and a boot is never blocked for want of it.
+take_boot_lock() {
+	local rc=0
+	( umask 077; : >> "$S/.update.lock.boot" ) 2> /dev/null || return 0
+	exec 8>> "$S/.update.lock.boot"
+	flock_fd 8 "$LOCK_WAIT" || rc=$?
+	case $rc in
+	0 | 127) ;;
+	*) die "the boot lock is held by another process; waited $LOCK_WAIT seconds; nothing was changed" ;;
+	esac
+}
+
 vol() {
 	local v
 	for v in /sys/class/ubi/ubi0_*; do
@@ -59,6 +110,7 @@ if [ "$1" != --yes ]; then
 	read -r answer
 	[ "$answer" = yes ] || die "nothing changed"
 fi
+take_update_lock
 mkdir -p -m 0700 $WORK
 
 adopt_vendor_wake() {

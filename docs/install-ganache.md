@@ -37,6 +37,7 @@ The Dot 4 with clock has two boot slots and, by default, keeps both:
 Amazon's kernel, drivers and firmware are never downloaded from here or published. The installer builds
 everything on your computer from Amazon's public 8349 OTA for this model, which it fetches from
 [FTVDB](https://ftvdb.com/echo/firmware/com.amazon.ganache.android.os/) and checks against a pinned hash.
+If FTVDB is down, it takes the same file from Amazon's own server.
 
 ## What you need
 

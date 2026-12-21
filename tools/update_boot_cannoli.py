@@ -203,13 +203,13 @@ def update(a, ssh, remote, repo_root):
         fail('no patched wpa_supplicant at %s (tools/linux/build-wpa-supplicant.sh, or --wpa-supplicant), and none '
              'in the image the unit boots now: without it the rescue environment could not join Wi-Fi; nothing '
              'was written' % wpa)
-    # Keep busybox.static and the rescue libraries from the image the unit boots now so freshly fetched
+    # Keep busybox.static, the SSH programs and the rescue libraries from the image the unit boots now so freshly fetched
     # Alpine inputs cannot break or replace the binaries and libraries the rescue already runs.
     kept_busybox, kept_libs, kept_lib_count = ubi.extract_current_rescue(old_rd, out_dir)
     if kept_busybox:
         note('busybox.static: the one in the image the unit boots now (%s)' % hash_file(kept_busybox)[:12])
     if kept_libs:
-        note('rescue libraries: %d entries kept from the image the unit boots now' % kept_lib_count)
+        note('rescue libraries and SSH programs: %d entries kept from the image the unit boots now' % kept_lib_count)
     hwfixup = a.hwfixup
     no_hw = getattr(a, 'no_hwfixup', False)
     if hwfixup and no_hw:

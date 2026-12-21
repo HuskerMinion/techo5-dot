@@ -40,6 +40,7 @@ re-runs itself under <firebreak>/.venv/bin/python).
 import argparse
 import hashlib
 import html.parser
+import http.client
 import importlib.util
 import os
 import re
@@ -64,6 +65,8 @@ from techo5lib import (CONSOLE_TECHO5, Console, Fail, ask_name, ask_wifi, check_
 OTA_NAME = 'update-kindle-ganache_mt8512_nand-NS6575_user_8349_0013323246980.bin'
 OTA_PAGE = ('https://ftvdb.com/echo/firmware/com.amazon.ganache.android.os/'
             '37ffbed8a3b65ca378f9002e8d2a635c-13323246980-fire-os-6-5-7-5-ns6575-8349-2026-10-27/')
+# The same file at Amazon's CDN, for when FTVDB can't be reached (techo5-dot#157). Its hash is checked either way.
+OTA_CDN = ('https://d1s31zyz7dcc2d.cloudfront.net/2026/10/27/4d8aa44f-abb6-43b6-bb1a-67c3960ef3dd/' + OTA_NAME)
 OTA_SHA256 = 'c8530e574c681c6eb6eec18d0a9395845c9b6457304d18b0545c0feeec04683d'
 # The OTA's images. LK, TEE and U-Boot are byte-identical in every ganache build from 6562 to 8888
 # (firebreak's ganache-partitions.csv), so the loaders serve a unit on any of them.
@@ -127,7 +130,8 @@ def need_sha(path, want):
 
 
 def fetch_ota(work):
-    """The OTA, from FTVDB's record (the link resolved off its page), kept once its hash is right."""
+    """The OTA, from FTVDB's record (the link resolved off its page) or, when that fails, from Amazon's CDN;
+    kept once its hash is right."""
     path = os.path.join(work, OTA_NAME)
     if os.path.exists(path) and sha_file(path) == OTA_SHA256:
         return path
@@ -145,22 +149,32 @@ def fetch_ota(work):
 
     agent = {'User-Agent': 'techo5-install-ganache'}
     tmp = path + '.part'
-    try:
+
+    def from_ftvdb():
         with urllib.request.urlopen(urllib.request.Request(OTA_PAGE, headers=agent), timeout=60) as page:
             links = Links()
             links.feed(page.read(2 << 20).decode('utf-8', 'replace'))
         if len(links.urls) != 1:
-            fail('FTVDB did not link exactly one %s; download it by hand into %s' % (OTA_NAME, work))
-        req = urllib.request.Request(links.urls.pop(), headers=agent)
-        with urllib.request.urlopen(req, timeout=120) as src, open(tmp, 'wb') as out:
-            shutil.copyfileobj(src, out, 1 << 20)
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        fail('fetching the OTA failed (%s); run again, or download %s by hand into %s' % (e, OTA_NAME, work))
-    if sha_file(tmp) != OTA_SHA256:
+            raise OSError('FTVDB did not link exactly one %s' % OTA_NAME)
+        return links.urls.pop()
+
+    problems = []
+    for where, find in (('FTVDB', from_ftvdb), ("Amazon's CDN", lambda: OTA_CDN)):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(find(), headers=agent), timeout=120) as src, \
+                    open(tmp, 'wb') as out:
+                shutil.copyfileobj(src, out, 1 << 20)
+        except (OSError, http.client.HTTPException) as e:  # URLError and TimeoutError are OSErrors
+            problems.append('%s: %s' % (where, e))
+            note('%s did not give the OTA (%s)' % (where, e))
+            continue
+        if sha_file(tmp) == OTA_SHA256:
+            os.replace(tmp, path)
+            return path
         os.remove(tmp)
-        fail('the OTA did not download whole (wrong sha256); run again')
-    os.replace(tmp, path)
-    return path
+        problems.append('%s: the file did not download whole (wrong sha256)' % where)
+        note(problems[-1])
+    fail('fetching the OTA failed (%s); run again, or download %s by hand into %s' % ('; '.join(problems), OTA_NAME, work))
 
 
 def extract(ota, img):

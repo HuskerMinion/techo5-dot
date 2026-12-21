@@ -632,6 +632,39 @@ class Update(unittest.TestCase):
         self.assertEqual(kept['usr/lib/libdbus-1.so.3'][0] & 0o170000, 0o120000)
         self.assertEqual(kept['usr/lib/libdbus-1.so.3'][1], b'libdbus-1.so.3.38.3')
 
+    def test_the_units_own_ssh_programs_are_kept_over_a_newer_dropbear_package(self):
+        # Alpine's dropbear went from 2026.91 to 2026.95: built from the newer package, every unit's image was
+        # refused, since the rescue's SSH may never change.
+        rd = newc_mode({
+            'bin/busybox.static': (0o100755, b'UNIT-BUSYBOX-STATIC'),
+            'sbin/wpa_supplicant': (0o100755, fake_elf([])),
+            'usr/sbin/dropbear': (0o100755, b'UNIT-DROPBEAR'),
+            'usr/bin/dropbearkey': (0o100755, b'UNIT-DROPBEARKEY'),
+        })
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: rd):
+            self.go()
+        cmd = self.built[0]
+        keep_cpio = cmd[cmd.index('--keep-cpio') + 1]
+
+        spec = importlib.util.spec_from_file_location('mkimage_test', os.path.join(HERE, 'linux', 'mkimage.py'))
+        mk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mk)
+        apk_tar = os.path.join(self.d, 'dropbear.apk')
+        with tarfile.open(apk_tar, 'w:gz') as tf:
+            for name in ('usr/sbin/dropbear', 'usr/bin/dropbearkey', 'usr/bin/dbclient'):
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(b'NEWER'), 0o755
+                tf.addfile(info, io.BytesIO(b'NEWER'))
+        c = mk.Cpio()
+        preserved = c.add_cpio(keep_cpio)
+        c.add_tar(apk_tar, skip_dotfiles=True, preserved=preserved)
+        raw = c.finish()
+        entries = ubc.cpio_entries(raw)
+        self.assertEqual(entries['usr/sbin/dropbear'], (0o100755, b'UNIT-DROPBEAR'))
+        self.assertEqual(entries['usr/bin/dropbearkey'], (0o100755, b'UNIT-DROPBEARKEY'))
+        self.assertEqual(entries['usr/bin/dbclient'][1], b'NEWER')
+        self.assertEqual(raw.count(b'usr/sbin/dropbear\0'), 1)
+
     def test_mkimage_add_cpio_and_preserved_skips_superseded_library_version(self):
         spec = importlib.util.spec_from_file_location('mkimage_test', os.path.join(HERE, 'linux', 'mkimage.py'))
         mk = importlib.util.module_from_spec(spec)

@@ -4,6 +4,7 @@ touches a device.
 Run: python3 -m unittest tools/test_install_ganache.py"""
 import importlib.util
 import io
+import hashlib
 import os
 import struct
 import sys
@@ -248,6 +249,43 @@ class GanacheNotBrownie(unittest.TestCase):
         # Slot B's boot image is built from the boot.img the installer takes out of the OTA.
         self.assertEqual(ig.STOCK['boot.img'], gbi.STOCK_BOOT_SHA256)
         self.assertEqual(gbi.CONFIG, 'ganache-mt8512-nand-recovery')
+
+    def fetch(self, answers):
+        """fetch_ota with urlopen answering per URL: bytes, or an exception to raise. Returns the URLs asked."""
+        asked = []
+
+        def urlopen(req, timeout=None):
+            asked.append(req.full_url)
+            got = answers[req.full_url]
+            if isinstance(got, Exception):
+                raise got
+            return io.BytesIO(got)
+        with mock.patch.object(ig.urllib.request, 'urlopen', urlopen), mock.patch.object(ig, 'note'), \
+                mock.patch.object(ig, 'OTA_SHA256', hashlib.sha256(b'the ota').hexdigest()):
+            try:
+                path = ig.fetch_ota(self.tmp)
+            finally:
+                self.assertFalse([n for n in os.listdir(self.tmp) if n != ig.OTA_NAME and not n.endswith('.part')])
+        with open(path, 'rb') as f:
+            self.assertEqual(f.read(), b'the ota')
+        return asked
+
+    def test_the_ota_comes_from_amazons_cdn_when_ftvdb_fails(self):
+        self.assertTrue(ig.OTA_CDN.startswith('https://') and ig.OTA_CDN.endswith('/' + ig.OTA_NAME))
+        link = 'https://files.example/' + ig.OTA_NAME
+        page = ('<a href="%s">x</a>' % link).encode()
+        self.assertEqual(self.fetch({ig.OTA_PAGE: page, link: b'the ota'}), [ig.OTA_PAGE, link])
+        os.remove(os.path.join(self.tmp, ig.OTA_NAME))
+        for answers in ({ig.OTA_PAGE: OSError('SSL: WRONG_VERSION_NUMBER')}, {ig.OTA_PAGE: b'<a href="/x">none</a>'},
+                        {ig.OTA_PAGE: page, link: b'half'}):
+            asked = self.fetch(dict(answers, **{ig.OTA_CDN: b'the ota'}))
+            self.assertEqual(asked[-1], ig.OTA_CDN)
+            os.remove(os.path.join(self.tmp, ig.OTA_NAME))
+
+    def test_an_ota_with_the_wrong_hash_is_never_kept(self):
+        with self.assertRaises(techo5lib.Fail):
+            self.fetch({ig.OTA_PAGE: OSError('down'), ig.OTA_CDN: b'something else'})
+        self.assertEqual(os.listdir(self.tmp), [])
 
     def test_the_loaders_patch_the_same_instructions_in_ganaches_uboot(self):
         self.assertEqual(set(ig.LOADERS), set(ib.LOADERS))

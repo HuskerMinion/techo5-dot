@@ -352,13 +352,13 @@ def update(a, ssh, remote, repo_root):
         if len(uboot_bytes) > u_data or out.split()[:1] != [hashlib.sha256(uboot_bytes).hexdigest()]:
             fail('the unit\'s uboot_b volume is not the one in the backup (%s); nothing was written' % uboot_b)
 
-    # Keep busybox.static and the rescue libraries from the image the unit boots now so freshly fetched
+    # Keep busybox.static, the SSH programs and the rescue libraries from the image the unit boots now so freshly fetched
     # Alpine inputs cannot break or replace the binaries and libraries the rescue already runs.
     kept_busybox, kept_libs, kept_lib_count = ubi.extract_current_rescue(old_rd, out_dir)
     if kept_busybox:
         note('busybox.static: the one in the image the unit boots now (%s)' % hash_file(kept_busybox)[:12])
     if kept_libs:
-        note('rescue libraries: %d entries kept from the image the unit boots now' % kept_lib_count)
+        note('rescue libraries and SSH programs: %d entries kept from the image the unit boots now' % kept_lib_count)
 
     # build-brownie-image.py builds the shell-only ramdisk by default (matching install-brownie.py);
     # Wi-Fi, SSH and DSP firmware remain in system_b's SquashFS payload, and no hwfixup module exists.

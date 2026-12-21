@@ -47,6 +47,8 @@ class Env:
             f.write('#!/bin/sh\nn=$(cat "$T5_SNAP/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$T5_SNAP/n"\n'
                     'cp -a "$T5_STORE" "$T5_SNAP/s$n"\n')
         os.chmod(os.path.join(self.fakes, 'sync'), 0o755)
+        self.osrelease = os.path.join(tmp, 'osrelease')
+        open(self.osrelease, 'w').write('6.18.56-mt8512\n')
         self.nolo = os.path.join(tmp, 'nolo')
         os.makedirs(self.nolo)
         with open(os.path.join(self.nolo, 'losetup'), 'w') as f:
@@ -55,7 +57,7 @@ class Env:
         self.booted('b')
 
     def env(self, snap=False):
-        e = dict(os.environ, SLOT_FILE=self.slotfile, SLOT_B_DEV=self.bdev, ABI_FILE=self.abi,
+        e = dict(os.environ, SLOT_FILE=self.slotfile, SLOT_B_DEV=self.bdev, ABI_FILE=self.abi, OSRELEASE_FILE=self.osrelease,
                  T5_STORE=self.store, T5_SNAP=self.snap)
         if snap:
             e['PATH'] = self.fakes + ':' + e['PATH']
@@ -464,6 +466,38 @@ class UpdateOrder(Base):
         self.assertEqual(e.get('active'), 'a')
         self.assertIsNone(e.get('update-618/pending-switch'))
         self.assertEqual(e.get('slots/a.state'), 'trial 2 txn=' + TXN)
+
+
+class The49Kernel(Base):
+    """A 4.9 boot image built from this tree meets the 6.18 marker while a unit goes back to 4.9 (after boot-written) or was
+    cut while moving: slot a is the 4.9 tree with no .meta, b still an image. It must do what the old slotctl did."""
+
+    def returned(self, kernel):
+        open(self.e.osrelease, 'w').write(kernel + '\n')
+        self.e.slot('b', 'good')
+        self.e.put('slots/a.state', 'good')
+        self.e.put('active', 'a')
+        for f in ('sbin/init', 'usr/local/bin/echod', 'etc/techo5/boot.sh', 'etc/inittab'):
+            self.e.put('slots/a/' + f, 'x')
+
+    def test_next_boots_the_tree_in_slot_a(self):
+        self.returned('4.9.77+')
+        before = self.e.dump()
+        r = self.e.ctl('next')
+        self.assertEqual((r.returncode, r.stdout), (0, 'a\n'), r.stderr)
+        self.assertEqual(self.e.dump(), before)
+
+    def test_618_still_falls_back_to_b(self):
+        self.returned('6.18.56-mt8512')
+        self.assertEqual(self.e.ctl('next').stdout, 'b\n')
+        self.assertEqual(self.e.get('active'), 'b')
+
+    def test_image_commands_are_refused_on_49(self):
+        self.returned('4.9.77+')
+        before = self.e.dump()
+        for c in ('retire', 'cancel', 'resume', 'return49'):
+            self.assertNotEqual(self.e.ctl(c).returncode, 0, c)
+        self.assertEqual(self.e.dump(), before)
 
 
 class RollbackSwitch(Base):

@@ -177,6 +177,9 @@ STEP_NAMES = {1: 'uboot_b', 2: 'reboot 4.9', 3: 'system_b', 4: 'records', 5: 'bo
 # the boot-class rule. Unknown until it ships, so the shipped installer refuses every unit (fail closed).
 GATE_RELEASE_MIN = None
 RELEASE_FILE = '/etc/techo5-release'
+# The drivers bound to the amplifier and to the microphone converter (read on a unit on 4.9, 2026-12-21).
+CHIPS_PROBE = ('b=/sys/bus/i2c/devices; echo CHIPS $(basename "$(readlink $b/0-002c/driver)") '
+               '$(basename "$(readlink $b/2-004c/driver)")')
 
 # The measured space model of design 12.3 (bytes). TODO(U8, U40, U41): T49 and the new tree's bound come from the
 # signed 4.9 manifest and G from real units; these are the documented figures.
@@ -2038,10 +2041,19 @@ class Install(ReturnFront, UsbRoute):
             fail('no 4.9 release honors the update lock and the gate yet (TODO U10), so this installer cannot make the unit safe '
                  'for a move; nothing was changed')
         t = (self.rd(RELEASE_FILE) or '').strip()
-        m = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', t)
+        m = re.fullmatch(r'techo5-brownie v(\d+)\.(\d+)\.(\d+) \([0-9a-f]+\)', t)     # build-dot-rootfs.py writes it
         if not m or tuple(int(x) for x in m.groups()) < tuple(GATE_RELEASE_MIN):
             fail('the unit\'s 4.9 release (%r) is older than the first release that honors the update lock and the gate '
                  '(%s); update the unit first' % (t, '.'.join(str(x) for x in GATE_RELEASE_MIN)))
+
+    def chips_ok(self):
+        """The 6.18 kernel drives the TI amplifier and microphone converter only. Units with other chips (MAX98396, AK5704,
+        ES7210) work on 4.9 and would have no sound or no microphones after the move, so they are refused."""
+        rc, out = self.sh_rc(CHIPS_PROBE)
+        if rc != 0 or out.decode().split() != ['CHIPS', 'tas5805m', 'tlv320adc5140']:
+            fail('this Dot 4 does not have the audio chips the 6.18 system supports (it needs the TAS5805M amplifier and the '
+                 'TLV320ADC5140 microphone converter; the unit answered %r). It stays on 4.9; nothing was changed'
+                 % out.decode('utf-8', 'replace').strip())
 
     def config_ok(self):
         """The stored Wi-Fi modules, firmware, the DSP firmware and the SSH config a 4.9 boot needs (design 2.3)."""
@@ -2080,7 +2092,11 @@ class Install(ReturnFront, UsbRoute):
         if self.exists(PHASE):
             fail('a return phase file exists on the unit; a return is in progress')
         if rec['active'] != 'a\n' or rec['slots/a.state'] != 'good\n':
-            fail('the store is not "active a, a good" (techo5-only, a trial or a failed slot are refused)')
+            if rec['active'] == 'b\n' and rec['slots/b.state'] == 'good\n':
+                # an update from Home Assistant can leave the unit on slot b; TODO(M1): bring it back to slot a alone
+                fail('this unit runs its second slot, as it can after an update from Home Assistant. This installer cannot move '
+                     'it from there yet; nothing was changed')
+            fail('the store is not "active a, a good" (a trial or a failed slot is refused)')
         if (rec['tries'] or '').strip() not in HEALTHY_TRIES:
             fail('tries reads %r, not "0 healthy": the last boot did not commit' % rec['tries'])
         chose = self.exists(CHOSE_49)
@@ -2138,6 +2154,7 @@ class Install(ReturnFront, UsbRoute):
         if rc != 0 or out.decode().strip() != 'a':
             fail('the unit did not boot TECHO5 slot a (/run/techo5/slot reads %r)' % out.decode().strip())
         self.release_ok()
+        self.chips_ok()
         patched_misc_ok(self.read_misc())
         rec = self.read_records()
         kind = self.decide_kind(rec)

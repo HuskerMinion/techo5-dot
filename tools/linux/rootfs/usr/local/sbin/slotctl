@@ -65,8 +65,11 @@ die() { echo "slotctl: $*" >&2; exit 1; }
 
 check() { [ -e "$STORE/.techo5-store" ] || die "$STORE is not a store"; }
 
-# Image mode: the store has the 6.18 marker.
-mode618() { [ -e "$STORE/slot-volumes-618" ]; }
+# Image mode: the store has the 6.18 marker and this is not Amazon's 4.9 kernel. The marker outlives the 6.18 kernel
+# for a while: a unit on its way back to 4.9 (or cut while moving to 6.18) boots 4.9 with it still there, and that boot
+# must choose the 4.9 tree in slot a as a tree.
+KERNEL=$(cat "${OSRELEASE_FILE:-/proc/sys/kernel/osrelease}" 2>/dev/null)
+mode618() { case "$KERNEL" in 4.*) return 1;; esac; [ -e "$STORE/slot-volumes-618" ]; }
 
 # atomic one-line file write (image mode: aside file *.new, which a cut leaves behind and echod removes)
 put() { if mode618; then printf '%s\n' "$2" > "$1.new" && mv -f "$1.new" "$1"; else printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; fi; }

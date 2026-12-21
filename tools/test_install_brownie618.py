@@ -122,7 +122,7 @@ class FakeUnit:
         self.fs = {S + '/active': b'a\n', S + '/tries': b'0 healthy\n', S + '/slots/a.state': b'good\n',
                    S + '/slots/a/sbin/init': b'init', S + '/slots/a/etc/techo5/boot.sh': b'#!/bin/sh\n',
                    S + '/slots/a/etc/techo5-release': b'4.9\n', S + '/audio-algorithms/AFE.cfg': b'afe',
-                   '/etc/techo5-release': b'1.2.3\n'}
+                   '/etc/techo5-release': b'techo5-brownie v1.2.3 (17b122e)\n'}
         if returned:
             self.fs[S + '/chose-4.9'] = b'yes\n'
             self.fs[inst.WAYBACK + '/boot_b.img'] = BOOT49
@@ -149,6 +149,7 @@ class FakeUnit:
         self.avail_kb = 110000
         self.s49_kb = 40000
         self.config_ok = True
+        self.chips = 'CHIPS tas5805m tlv320adc5140\n'
         self.hold = False
         self.mounted = False
         self.lock_busy = False
@@ -441,6 +442,8 @@ class FakeUnit:
             return self.afe if self.has(S + '/audio-algorithms/AFE.cfg') else 'AFE_MISSING'
         if cmd == 'cat /run/techo5/slot':
             return 'a' if self.running == '49' else 'b'
+        if cmd == inst.CHIPS_PROBE:
+            return self.chips
         if cmd.startswith('S=%s; ok=1;' % S):
             return 'CONFIG_1' if self.config_ok else 'CONFIG_0'
         if cmd.startswith('[ -x %s/slots/a/sbin/init' % S):
@@ -939,8 +942,25 @@ class PreflightRefusals(Base):
         inst.GATE_RELEASE_MIN = None
         self.check(lambda u: None, 'honors the update lock')
         inst.GATE_RELEASE_MIN = (1, 0, 0)
-        self.check(lambda u: u.fs.__setitem__('/etc/techo5-release', b'0.9.9\n'), 'older')
+        self.check(lambda u: u.fs.__setitem__('/etc/techo5-release', b'techo5-brownie v0.9.9 (17b122e)\n'), 'older')
         self.check(lambda u: u.fs.__setitem__('/etc/techo5-release', b'garbage\n'), 'older')
+
+    def test_release_line_is_the_real_one(self):
+        # build-dot-rootfs.py's line, as a unit shows it
+        src = open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8').read()
+        self.assertIn("'--release', '%s %s (%s)' % (", src)
+        inst.GATE_RELEASE_MIN = (1, 0, 109)
+        self.check(lambda u: u.fs.__setitem__('/etc/techo5-release', b'techo5-brownie v1.0.108 (17b122e)\n'), 'older')
+        self.check(lambda u: u.fs.__setitem__('/etc/techo5-release', b'techo5-cannoli v1.0.109 (17b122e)\n'), 'older')
+        # a new enough one passes this check and stops at the next
+        def new(u):
+            u.fs['/etc/techo5-release'] = b'techo5-brownie v1.0.109 (17b122e)\n'
+            u.chips = 'CHIPS\n'
+        self.check(new, 'audio chips')
+
+    def test_other_audio_chips_stay_on_49(self):
+        for chips in ('CHIPS max98396 tlv320adc5140', 'CHIPS tas5805m', 'CHIPS tas5805m es7210', 'CHIPS', ''):
+            self.check(lambda u: setattr(u, 'chips', chips), 'audio chips')
 
     def test_layout_checks(self):
         self.check(lambda u: u.set_vol('boot_b', b'junk' * 100), 'boot_b')
@@ -2144,7 +2164,7 @@ class ShellHealth(unittest.TestCase):
 
     SELF = '[   48.712345] ubi0 error: 0xffff80008049f968: cannot open device 0, volume 2, error -30'
     ERR = '[    1.000000] ubifs error: bad thing'
-    SHELLS = [['dash', '-c'], [os.path.join('/srv/', 'dev/repos/.mt8512-kbuild-k3b/ramdisk-techo5/bin/busybox'), 'sh', '-c']]
+    SHELLS = [['dash', '-c'], [os.environ.get('TECHO5_BUSYBOX', ''), 'sh', '-c']]
 
     def count(self, shell, running, dm, tolerate=False):
         import subprocess

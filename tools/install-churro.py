@@ -1595,7 +1595,9 @@ class AdbRoot:
     def push(self, local, remote, timeout=300):
         r = self._adb(['push', local, remote], timeout)
         if r.returncode != 0:
-            fail('adb push to %s failed: %s' % (remote, (r.stderr or b'').decode('utf-8', 'replace').strip()[-200:]))
+            # adb names the unit (-s <serial>) in its own errors: masked as in run() and run_plain()
+            fail('adb push to %s failed: %s' % (remote, mask_serial((r.stderr or b'').decode('utf-8', 'replace').strip(),
+                                                                    self.serial)[-200:]))
 
 
 def _adb_out(exe, args, timeout=20):

@@ -100,6 +100,29 @@ DROP_UNUSED = (
     ('usr/sbin/mkfs.ubifs', ()),
     # BlueZ's HCI tracer (packages-bt.txt, for the rescue Bluetooth payload); nothing on the board runs it.
     ('usr/bin/btmon', ()),
+    # BlueZ's Bluetooth mesh daemon and its tools, and json-c, which only they need: the Dots do no mesh.
+    ('usr/lib/bluetooth/bluetooth-meshd', ()),
+    ('usr/bin/mesh-cfg*', ()),
+    ('usr/share/dbus-1/system-services/org.bluez.mesh.service', ()),
+    ('usr/share/dbus-1/system.d/bluetooth-mesh.conf', ()),
+    ('etc/bluetooth/mesh-main.conf', ()),
+    ('usr/lib/libjson-c.so*', ('libjson-c.so',)),
+    # BlueZ's socket testers and its MPRIS bridge (echod answers AVRCP itself), scanelf, a developer's ELF
+    # reader, and libgpg-error's error-code printer.
+    ('usr/bin/isotest', ()),
+    ('usr/bin/l2test', ()),
+    ('usr/bin/rctest', ()),
+    ('usr/bin/bluemoon', ()),
+    ('usr/bin/mpris-proxy', ()),
+    ('etc/xdg/autostart/mpris-proxy.desktop', ()),
+    ('usr/bin/scanelf', ()),
+    ('usr/bin/gpg-error', ()),
+    # GLib's own command-line tools: programs use the library, and no settings schemas are in the image.
+    ('usr/bin/gio', ()),
+    ('usr/bin/gdbus', ()),
+    ('usr/bin/gsettings', ()),
+    ('usr/bin/gapplication', ()),
+    ('usr/bin/glib-compile-schemas', ()),
     # GObject introspection: the typelibs and their tools are for language bindings (Python, GJS), and
     # the image has none; libgirepository is needed only by the gi-* tools.
     ('usr/bin/gi-*', ()),

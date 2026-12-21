@@ -164,6 +164,36 @@ class Keeper(Base):
         self.assertIn('-p 192.0.2.1 ', starts[1] + ' ')
 
 
+    def test_a_page_file_of_blanks_still_follows_the_dhcp_list(self):
+        # t5_ntp_peers ignores a server file holding only blanks, so the keeper must too, or a new DHCP list
+        # would never reach ntpd
+        stub = os.path.join(self.tmp.name, 'bin')
+        os.makedirs(stub)
+        log = os.path.join(self.tmp.name, 'starts')
+        with open(os.path.join(stub, 'ntpd'), 'w') as f:
+            f.write('#!/bin/sh\necho "$*" >> "%s"\nexec sleep 60\n' % log)
+        os.chmod(os.path.join(stub, 'ntpd'), 0o755)
+        with open(self.own, 'w') as f:
+            f.write('   \n')
+        driver = ('BB=; gw=; PATH="%s:$PATH"; . "%s"; t5_ntp_keep & k=$!; sleep 2; '
+                  'echo 192.0.2.1 > "$T5_RUN/ntp-dhcp"; sleep 4; true') % (stub, NTP)
+        e = dict(os.environ, T5_RUN=self.run_dir, T5_NTP_OWN=self.own, T5_NTP_POLL='1', T5_NTP_RESTART='1')
+        p = subprocess.Popen(['sh', '-c', driver], env=e, start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            p.wait(timeout=30)
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+        with open(log) as f:
+            starts = f.read().splitlines()
+        self.assertEqual(len(starts), 2, starts)
+        self.assertIn('-p 192.0.2.1 ', starts[1] + ' ')
+
+
 class EventScript(Base):
     @staticmethod
     def slurp(p):

@@ -1372,6 +1372,60 @@ class Dispatch(unittest.TestCase):
             finally:
                 sys.argv = old
 
+    def test_ganache_is_never_given_brownies_boot_b(self):
+        # The Echo Dot 4th gen with clock runs brownie's root filesystem, so /etc/techo5-release says
+        # techo5-brownie; known by its type id, or by its device tree when the id is not one we know, it
+        # may stage a root filesystem but never has the Echo Dot 4th gen's boot_b built for it.
+        mod = self._load_dispatcher()
+        for reply in (b'type=A2H4LV5GIZ1JFT\nslot=\nrelease=4.9.77+\ntecho5=techo5-brownie v1.0\ncompatible=\n',
+                      b'type=AUNKNOWNID\nslot=\nrelease=4.9.77+\ntecho5=techo5-brownie v1.0\n'
+                      b'compatible=amzn,ganache-mt8512-nand-dvt amzn,ganache-mt8512-nand-pvt mediatek,mt8512 \n'):
+            def fake_ssh(args, **kwargs):
+                return subprocess.CompletedProcess(args, 0, stdout=reply)
+
+            updated, staged = [], []
+            with tempfile.TemporaryDirectory() as tmp:
+                old = sys.argv
+                try:
+                    base = ['update-boot.py', '--serial', 'G0G', '--address', '198.51.100.8',
+                            '--backups', tmp, '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable]
+                    for extra in (['--dry-run'], []):
+                        sys.argv = base + extra
+                        with mock.patch.object(mod.subprocess, 'run', side_effect=fake_ssh), \
+                                mock.patch.object(ubb, 'update', lambda a, ssh, remote, root: updated.append(a.serial)):
+                            with self.assertRaises(techo5lib.Fail) as cm:
+                                mod.main()
+                        self.assertIn('install-ganache.py', str(cm.exception))
+                    sys.argv = base + ['--stage-only', '--stage', 'r.tar.gz', '--dry-run']
+                    with mock.patch.object(mod.subprocess, 'run', side_effect=fake_ssh), \
+                            mock.patch.object(ubb, 'stage_only', lambda a, ssh, remote, root: staged.append(a.stage)):
+                        mod.main()
+                finally:
+                    sys.argv = old
+            self.assertEqual(updated, [])
+            self.assertEqual(staged, ['r.tar.gz'])
+
+        # An Echo Dot 4th gen still gets its boot_b, whatever its device tree says or a shell without one prints.
+        for reply in (b'type=A2U21SRK4QGSE1\nslot=\nrelease=4.9.77+\ntecho5=techo5-brownie v1.0\n'
+                      b'compatible=amzn,brownie-mt8512-nand-pvt mediatek,mt8512 \n',
+                      b'type=A2U21SRK4QGSE1\nslot=\nrelease=4.9.77+\ntecho5=techo5-brownie v1.0\n'
+                      b'sh: /proc/device-tree/compatible: No such file or directory\ncompatible=\n'):
+            def fake_ssh(args, **kwargs):
+                return subprocess.CompletedProcess(args, 0, stdout=reply)
+
+            updated = []
+            with tempfile.TemporaryDirectory() as tmp:
+                old = sys.argv
+                try:
+                    sys.argv = ['update-boot.py', '--serial', 'G0B', '--address', '198.51.100.8', '--backups', tmp,
+                                '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable, '--dry-run']
+                    with mock.patch.object(mod.subprocess, 'run', side_effect=fake_ssh), \
+                            mock.patch.object(ubb, 'update', lambda a, ssh, remote, root: updated.append(a.serial)):
+                        mod.main()
+                finally:
+                    sys.argv = old
+            self.assertEqual(updated, ['G0B'])
+
     def test_known_emmc_board_is_never_routed_to_brownie(self):
         mod = self._load_dispatcher()
 

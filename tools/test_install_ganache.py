@@ -315,3 +315,33 @@ class GanacheNotBrownie(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class KeptKeyIsRead(unittest.TestCase):
+    """dot#153, as on the Echo Dot 4th gen: the psk has no newline, so the console read must end its line."""
+
+    def test_the_psk_read_ends_its_line(self):
+        import subprocess
+        import tempfile
+        seen = []
+
+        class Stop(Exception):
+            pass
+
+        class FakeConsole:
+            def run(self, command, wait=8):
+                seen.append(command)
+                raise Stop()
+
+        a = SimpleNamespace(key_file=None, work=tempfile.gettempdir())
+        with mock.patch.object(ig, 'wait_rescue', lambda c: None):
+            with self.assertRaises(Stop):
+                ig.rescue_setup(a, 'SER', FakeConsole(), ED25519, 'Kitchen')
+        cmd = seen[0]
+        self.assertIn('/psk', cmd)
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'psk'), 'w') as f:
+                f.write('B' * 43 + '=')
+            out = subprocess.run(['sh', '-c', cmd.replace(ig.STATE, d)], capture_output=True, text=True).stdout
+        self.assertTrue(out.endswith('\n'), repr(out))
+        self.assertEqual(out.strip(), 'B' * 43 + '=')

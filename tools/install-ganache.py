@@ -498,7 +498,9 @@ def rescue_setup(a, serial, console, pub, name):
     the address, the key and a known_hosts file holding the rescue's host key."""
     wait_rescue(console)
     keep = a.key_file or os.path.join(a.work, 'techo5-%s-assistant.key' % serial)
-    on_unit = (console.run('cat %s/psk 2>/dev/null' % STATE, 10) or '').strip()
+    # psk is written with printf %s, so it has no newline at its end: the echo ends the line, or the console's
+    # end marker would land on the key's line, the read time out, and a new key be made (dot#153)
+    on_unit = (console.run('cat %s/psk 2>/dev/null; echo' % STATE, 10) or '').strip()
     if a.key_file and os.path.exists(a.key_file):
         with open(a.key_file) as f:
             key = f.read().strip()

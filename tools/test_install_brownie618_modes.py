@@ -7,13 +7,17 @@ They run on the FakeUnit of test_install_brownie618.py, extended here with the r
 4.9 side with and without the unit's own hook, and a rescue. The USB side is a fake transport; fastboot, ssh and the network are
 never called (a PATH guard fails the run if one is). Every address is nohost.invalid.
 """
+import base64
 import contextlib
+import hashlib
 import io
+import json
 import os
 import re
 import shlex
 import stat
 import sys
+import tarfile
 import unittest
 
 import test_install_brownie618 as T
@@ -35,6 +39,29 @@ class Sized(bytes):
 
     def __len__(self):
         return self.size
+
+
+lib = sys.modules['techo5lib']
+
+
+def sign(msg):
+    """An ed25519 signature (RFC 8032, 5.1.6) with a key made up here, and that key's public half, in base64."""
+    h = hashlib.sha512(hashlib.sha256(b'made up for the tests').digest()).digest()
+    a = int.from_bytes(h[:32], 'little') & ((1 << 254) - 8) | (1 << 254)
+
+    def enc(p):
+        z = pow(p[2], lib._P - 2, lib._P)
+        return (p[1] * z % lib._P | (p[0] * z % lib._P & 1) << 255).to_bytes(32, 'little')
+
+    def num(*parts):
+        return int.from_bytes(hashlib.sha512(b''.join(parts)).digest(), 'little') % lib._L
+    pub = enc(lib._point_mul(a, lib._G))
+    n = num(h[32:], msg)
+    r = enc(lib._point_mul(n, lib._G))
+    return base64.b64encode(r + ((n + num(r, pub, msg) * a) % lib._L).to_bytes(32, 'little')), base64.b64encode(pub).decode()
+
+
+NEW_TREE = {'sbin/init': b'init2', 'etc/techo5/boot.sh': b'#!/bin/sh\n#2\n', 'etc/techo5-release': b'4.9 new\n'}
 
 
 def first_word(b):
@@ -216,12 +243,26 @@ class RUnit(T.FakeUnit):
             return                                  # no installer answered the hello (U31): booting normally, phase armed
         base = S + '/slots/a/'
         listing = ''.join('%s  %s\n' % (sha(v), k[len(base):]) for k, v in sorted(self.fs.items()) if k.startswith(base)).encode()
-        if listing != self.fs.get(inst.RETURN_TREE_LIST):
+        reuse = 'verified'
+        if auth.get('kind') == 'manifest':          # what t5-sigverify and rp_install_tree do, on the staged files
+            raw, tar = self.fs.get(inst.RETURN_MANIFEST, b''), self.fs.get(inst.RETURN_TREE_TAR, b'')
+            lib.verify_manifest(raw, self.fs.get(inst.RETURN_SIG, b''))
+            e = json.loads(raw)['rootfs']['arm-brownie']
+            if sha(raw) != auth.get('manifest_sha256') or sha(tar) != e['sha256'] or 'sig_verifier' not in self.return_tools:
+                return self.cancel_ramdisk()
+            self.drop(S + '/slots/a')
+            self.drop(S + '/slots/a.img')
+            with tarfile.open(fileobj=io.BytesIO(tar)) as t:
+                for m in t:
+                    if m.isfile():
+                        self.fs[base + m.name[2:]] = t.extractfile(m).read()
+            reuse = 'replacement'
+        elif listing != self.fs.get(inst.RETURN_TREE_LIST):
             return self.cancel_ramdisk()
         self.fs[S + '/active'] = b'a\n'
         self.fs[S + '/slots/a.state'] = b'good\n'
         self.fs[S + '/tries'] = b'0 back49\n'
-        self.fs[inst.PHASE] = ('%s id=%s entry=%s reuse=verified\n' % (self.ramdisk_phase, fields.get('id', ''), entry)).encode()
+        self.fs[inst.PHASE] = ('%s id=%s entry=%s reuse=%s\n' % (self.ramdisk_phase, fields.get('id', ''), entry, reuse)).encode()
         self.vols['boot_b'][:] = bytes(fit).ljust(T.SIZES['boot_b'], b'\xff')
 
     def run_hook(self):
@@ -483,18 +524,18 @@ class WayBackModes(Modes):
         self.assertEqual(u.gate_log[-3:], ['staging', 'active', 'cancelling'])
         self.assertTrue(u.has(inst.RETURN_MODE))                     # a cancel leaves the mode as it was
 
-    def test_wireless_without_a_reusable_tree_needs_the_download(self):
+    def test_without_a_reusable_tree_an_older_ramdisk_is_refused(self):
         u = self.moved()
         u.drop(S + '/slots/a')
         u.fs[S + '/slots/a.img'] = Sized(b'img', 51000000)
         n0 = len(u.writes)
-        self.back_refused(u, 'TODO(U40)')
+        self.back_refused(u, 'cannot check one')
         self.assertEqual(len(u.writes), n0)
 
     def test_a_tree_that_changed_is_not_reused(self):
         u = self.moved()
         u.fs[S + '/slots/a/etc/extra'] = b'new'
-        self.back_refused(u, 'TODO(U40)')
+        self.back_refused(u, 'cannot check one')
 
     def test_flags_that_do_not_go_with_way_back(self):
         for flag in ('abort', 'release_gate', 'choose_618', 'usb_reinstall'):
@@ -503,6 +544,175 @@ class WayBackModes(Modes):
             n0 = len(u.writes)
             err = self.refused(u, 'different runs' if flag == 'usb_reinstall' else 'does not go with', way_back=True, **kw)
             self.assertEqual(len(u.writes), n0)
+
+
+class WayBackDownload(Modes):
+    def setUp(self):
+        super().setUp()
+        t = self
+        self.version, self.expires, self.flash, self.key, self.asked = 'v1.0.113', '2030-01-01T00:00:00Z', 20000000, 'arm-brownie', []
+        saved = lib.RELEASE_KEY, inst.Install.RELEASE, inst.GATE_RELEASE_MIN
+        self.addCleanup(lambda: (setattr(lib, 'RELEASE_KEY', saved[0]), setattr(inst.Install, 'RELEASE', saved[1])))
+        lib.RELEASE_KEY = sign(b'')[1]
+        self.tar = os.path.join(self.tmp, 'rootfs.tar.gz')
+        with tarfile.open(self.tar, 'w:gz') as f:
+            made = set()
+            for name, data in sorted(NEW_TREE.items()):
+                parts = name.split('/')[:-1]
+                for i in range(len(parts)):
+                    d = './' + '/'.join(parts[:i + 1])
+                    if d not in made:
+                        made.add(d)
+                        m = tarfile.TarInfo(d)
+                        m.type, m.mode = tarfile.DIRTYPE, 0o755
+                        f.addfile(m)
+                m = tarfile.TarInfo('./' + name)
+                m.size = len(data)
+                f.addfile(m, io.BytesIO(data))
+
+        class Fake:
+            def __init__(self, repo, tag, work):
+                t.asked.append((repo, tag))
+                data = T.rb(t.tar)
+                self.manifest = {'version': t.version, 'expires': t.expires, 'rootfs': {t.key: {
+                    'url': 'x', 'sha256': sha(data), 'size': len(data), 'tree_flash_bytes': t.flash}}}
+                self.raw, self.version = json.dumps(self.manifest).encode(), t.version
+                self.sig = sign(self.raw)[0] + b'\n'
+
+            def rootfs(self, arch):
+                t.assertEqual(arch, 'arm-brownie')
+                return t.tar
+        inst.Install.RELEASE = Fake
+
+    def updated(self, **kw):
+        """A moved unit after a 6.18 update: slot a is an image and its 4.9 tree is gone."""
+        u = self.moved()
+        u.return_tools = ['boot_b_writer', 'sig_verifier']
+        u.drop(S + '/slots/a')
+        u.fs[S + '/slots/a.img'] = Sized(b'img', 35000000)
+        for k, v in kw.items():
+            setattr(u, k, v)
+        return u
+
+    def test_the_way_back_with_a_download(self):
+        for hook in (False, True):
+            u = self.updated(hook=hook)
+            n0 = len(u.writes)
+            self.back_ok(u, release='dot-v1.0.113')
+            self.returned_state(u)
+            self.assertEqual({k: u.fs['%s/slots/a/%s' % (S, k)] for k in NEW_TREE}, NEW_TREE)
+            self.assertFalse(u.has(S + '/slots/a.img'))
+            self.assertEqual(self.asked[-1], (inst.REPO, 'dot-v1.0.113'))
+            order = [w[1] for w in u.writes[n0:] if w[0] == 'store'][:8]
+            self.assertEqual(order, [inst.GATE, inst.RETURN_FIT, inst.RETURN_TREE_LIST, inst.RETURN_TREE_TAR, inst.RETURN_MANIFEST,
+                                     inst.RETURN_SIG, inst.RETURN_AUTH, inst.GATE])
+            auth = kv_of(u.auth_seen[-1])
+            self.assertEqual((auth['kind'], auth['entry']), ('manifest', 'wireless'))
+            self.assertNotIn('tar_sha256', auth)            # the signed manifest says it, nothing else
+            self.backups = os.path.join(self.tmp, 'second')
+
+    def test_a_changed_tree_is_replaced(self):
+        u = self.moved()
+        u.return_tools = ['boot_b_writer', 'sig_verifier']
+        u.avail_kb = 90000
+        u.fs[S + '/slots/a/etc/extra'] = b'new'
+        self.back_ok(u)
+        self.returned_state(u)
+        self.assertFalse(u.has(S + '/slots/a/etc/extra'))
+
+    def test_a_kept_tree_needs_no_download(self):
+        u = self.moved()
+        u.return_tools = ['boot_b_writer', 'sig_verifier']
+        self.back_ok(u)
+        self.returned_state(u)
+        self.assertEqual(self.asked, [])
+
+    def test_releases_that_are_refused(self):
+        for field, value, text in (('version', 'v0.9.9', 'older than'), ('version', 'v1.0.113-rc1', 'older than'),
+                                   ('expires', '1970-01-01T00:00:00Z', 'expired'), ('expires', 'soon', 'cannot be read'),
+                                   ('flash', 0, 'how large'), ('key', 'arm-cannoli', 'how large')):
+            with self.subTest(value=value):
+                was = getattr(self, field)
+                setattr(self, field, value)
+                u = self.updated()
+                n0 = len(u.writes)
+                self.back_refused(u, text)
+                self.assertEqual(len(u.writes), n0)
+                self.assertFalse(u.has(inst.GATE))
+                setattr(self, field, was)
+                self.backups = os.path.join(self.tmp, 'r' + sha(str(value).encode())[:6])
+
+    def test_the_room_for_the_tarball_and_the_tree(self):
+        m = inst.MARGIN + inst.GROWTH_RESERVE + len(T.BOOT49)
+        os.truncate(self.tar, 1000000)          # gzip takes trailing zeros
+        for flash, img, kb, ok in ((20000000, 35000000, 25000, True),       # the image's room counts
+                                   (20000000, 0, 25000, False), (20000000, 0, 45000, True),
+                                   (60000000, 35000000, 40000, False), (1, 35000000, (m + 500000) // 1024, False)):
+            with self.subTest(flash=flash, img=img, kb=kb):
+                self.flash = flash
+                u = self.updated(avail_kb=kb)
+                u.fs[S + '/slots/a.img'] = Sized(b'img', img)
+                n0 = len(u.writes)
+                if ok:
+                    self.back_ok(u, dry_run=True)
+                else:
+                    self.back_refused(u, 'does not fit', dry_run=True)
+                self.assertEqual(len(u.writes), n0)
+                self.backups = os.path.join(self.tmp, 'm%d%d%d' % (flash, img, kb))
+
+    def test_every_cut_while_staging_and_arming_goes_on(self):
+        clean = self.updated()
+        n0 = clean.nwrites
+        self.back_ok(clean)
+        total = clean.nwrites - n0
+        for k in range(1, total + 1):
+            for how in ('before', 'after'):
+                self.backups = os.path.join(self.tmp, 'c%d%s' % (k, how))
+                u = self.updated()
+                u.cut = (u.nwrites + k, how)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(T.PowerCut):
+                        self.back(u)
+                u.cut = None
+                u.rebooted = False
+                u.power_cycle()
+                for _ in range(3):
+                    if u.running == '49' and not u.has(inst.GATE):
+                        break
+                    self.back_ok(u)
+                self.returned_state(u)
+                self.assertEqual(u.fs[S + '/slots/a/sbin/init'], b'init2', (k, how))
+
+    def test_staged_files_are_checked_again_before_a_resume_arms(self):
+        for path, text in ((inst.RETURN_TREE_TAR, 'not the one the release signed'), (inst.RETURN_MANIFEST, 'names'),
+                           (inst.RETURN_SIG, 'signature|NOT signed'), (inst.RETURN_TREE_LIST, 'names')):
+            u = self.updated()
+            i = self.make(u, way_back=True, expect_uboot_sha256=self.pins['uboot'])
+            i.request_and_arm = lambda entry: (_ for _ in ()).throw(KeyboardInterrupt())
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+                i.go()
+            u.fs[path] = (b'A' if u.fs[path][:1] != b'A' else b'B') + u.fs[path][1:]
+            n0 = len(u.writes)
+            err, _ = self.back_refused(u, None)
+            self.assertRegex(err, text)
+            self.assertEqual(len(u.writes), n0)
+            self.assertNotIn(inst.PHASE, u.fs)
+            self.backups = os.path.join(self.tmp, 's' + sha(path.encode())[:6])
+
+    def test_the_file_list_is_the_one_the_unit_makes(self):
+        tar = os.path.join(self.tmp, 'links.tar.gz')
+        with tarfile.open(tar, 'w:gz') as f:
+            for name, typ, data in (('./', tarfile.DIRTYPE, ''), ('./b', tarfile.REGTYPE, 'x'), ('./a', tarfile.LNKTYPE, './b'),
+                                    ('./c', tarfile.SYMTYPE, '../b'), ('./a-d', tarfile.REGTYPE, '')):
+                m = tarfile.TarInfo(name)
+                m.type = typ
+                if typ == tarfile.REGTYPE:
+                    m.size = len(data)
+                else:
+                    m.linkname = data
+                f.addfile(m, io.BytesIO(data.encode()) if typ == tarfile.REGTYPE else None)
+        x = sha(b'x')
+        self.assertEqual(inst.tree_list_from_tar(tar).decode(), '%s  a\n%s  a-d\n%s  b\nl  c  ../b\n' % (x, sha(b''), x))
 
 
 class WayBackAdmission(Modes):

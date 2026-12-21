@@ -52,6 +52,7 @@ docs/install-brownie.md, "Dot 4 on Linux 6.18") says how to get back to 4.9.
 """
 import argparse
 import contextlib
+import datetime
 import hashlib
 import importlib.util
 import io
@@ -70,7 +71,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from techo5lib import Fail, default_dir, fail, interactive, note, run_main, step  # noqa: E402
+from techo5lib import Fail, Release, default_dir, fail, interactive, note, run_main, step, verify_manifest  # noqa: E402
 
 REPO = 'HuskerMinion/techo5-dot'
 # TODO(release): the names the release publishes these files under. Mirror install-cronos618.py: the kernel FIT
@@ -78,6 +79,7 @@ REPO = 'HuskerMinion/techo5-dot'
 # manifest's rootfs entry. Until a release names them, pass --kernel-fit/--uboot/--rootfs and pin them.
 KERNEL_ASSET = 'techo5-boot-brownie618-%s.fit'      # TODO(release): final name
 UBOOT_ASSET = 'techo5-uboot-brownie618-%s.img'      # TODO(release): final name
+ROOTFS_KEY_49 = 'arm-brownie'                        # the 4.9 system's key in the release manifest
 ROOTFS_KEY = 'arm64-brownie618'                     # TODO(release): final manifest rootfs key
 PINS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'brownie618-pins.txt')
 PIN_KINDS = ('uboot', 'fit', 'rootfs')
@@ -600,6 +602,8 @@ RETURN_FIT = RETURN_DIR + '/fit.img'
 RETURN_TREE_LIST = RETURN_DIR + '/tree.list'
 RETURN_TREE_TAR = RETURN_DIR + '/tree.tar'
 RETURN_AUTH = RETURN_DIR + '/auth'
+RETURN_MANIFEST = RETURN_DIR + '/manifest.json'
+RETURN_SIG = RETURN_DIR + '/manifest.json.sig'
 RETURN_ATTEMPTS = RETURN_DIR + '/attempts'
 RETURN_PAYLOAD_WRITE = RETURN_DIR + '/payload-write'
 RETURN_TOOLS = '/run/techo5/return-tools'
@@ -674,6 +678,30 @@ def tree_drift(recorded, now):
     a, b = parse(recorded), parse(now)
     ok = lambda p: p in TREE_REWRITTEN or p.startswith(TREE_VOLATILE)
     return sorted(p for p in set(a) | set(b) if a.get(p) != b.get(p) and not ok(p))
+
+
+def tree_list_from_tar(path):
+    """The file list the boot ramdisk makes of an unpacked 4.9 tree (tree_listing's format), from the tarball itself. The ramdisk's
+    t5-sigverify makes its own and refuses the return when the two differ."""
+    rows = {}
+    with tarfile.open(path, 'r:gz') as t:
+        for m in t:
+            name = m.name[2:] if m.name.startswith('./') else m.name
+            if name in ('', '.') or m.isdir():
+                continue
+            if m.issym():
+                rows[name] = 'l  %s  %s' % (name, m.linkname)
+            elif m.islnk():
+                rows[name] = rows[m.linkname[2:] if m.linkname.startswith('./') else m.linkname][:64] + '  ' + name
+            elif m.isfile():
+                h = hashlib.sha256()
+                f = t.extractfile(m)
+                for b in iter(lambda: f.read(1 << 20), b''):
+                    h.update(b)
+                rows[name] = h.hexdigest() + '  ' + name
+            else:
+                fail('%s in the 4.9 system is neither a file nor a link' % name)
+    return ''.join(rows[n] + '\n' for n in sorted(rows, key=lambda n: ('./' + n).encode())).encode()
 
 
 def mb(n):
@@ -875,11 +903,14 @@ class ReturnFront:
         reuse = problem is None
         if mode is None:
             entry = 'wireless'
-            if not reuse:
-                fail('the wireless way back from this state needs the signed 4.9 download (TODO(U40), TODO(U27)): %s. Nothing was '
-                     'changed' % problem)
-            if 'boot_b_writer' not in self.return_tools():
+            tools = self.return_tools()
+            if 'boot_b_writer' not in tools:
                 fail('this unit\'s boot ramdisk has no boot_b writer yet; the way back is not available. Nothing was changed')
+            if not reuse:
+                if 'sig_verifier' not in tools:
+                    fail('%s, so the way back needs a downloaded 4.9 system, and this unit\'s boot ramdisk cannot check one. Update '
+                         'its 6.18 kernel first. Nothing was changed' % problem)
+                self.download_49()
         else:
             entry = 'streamed'
         self.admission(entry, state, reuse, reclaim, len(fit))
@@ -917,9 +948,58 @@ class ReturnFront:
                 fail('not enough room for the 4.9 tree after the old slot a is gone (check P2): %s free plus %s the %s step '
                      'gives back, %s needed, %s short. Nothing was changed' % (mb(a_now), mb(rc), state, mb(need),
                                                                               mb(need - a_now - rc)))
+        if entry == 'wireless' and not reuse:
+            # The tarball stays on the unit until 4.9 runs, beside the unpacked tree. The second check is the ramdisk's own
+            # (rp_space_ok): only a finished slot image gives its room back.
+            tar, m = os.path.getsize(self.dl['tar']), MARGIN + GROWTH_RESERVE
+            after = a_now - f_bytes - tar + (rc if state == 'S3' else 0)
+            need = self.dl['entry']['tree_flash_bytes'] + m
+            short = max(f_bytes + tar + m - a_now, need - after)
+            if short > 0:
+                fail('%s The 4.9 system does not fit: %s short. Nothing was changed' % (NO_ROOM_TEXT, mb(short)))
+
+    def download_49(self):
+        """The signed 4.9 release (--release), its tarball and the file list, checked here before anything goes to the unit. The unit's
+        boot ramdisk checks all of it again (t5-sigverify) except the expiry: it has no clock."""
+        if GATE_RELEASE_MIN is None:
+            fail('no 4.9 release is known yet that can finish the way back (TODO U10); nothing was changed')
+        self.say('getting the 4.9 system')
+        rel = self.RELEASE(REPO, self.a.release, self.a.work)
+        self.manifest_fresh(rel.manifest)
+        entry = self.signed_49(rel.manifest)
+        path = rel.rootfs(ROOTFS_KEY_49)
+        if os.path.getsize(path) != entry['size']:
+            fail('the 4.9 system of %s is not the size its signed manifest says; nothing was changed' % rel.version)
+        self.dl = {'raw': rel.raw, 'sig': rel.sig, 'entry': entry, 'tar': path, 'list': tree_list_from_tar(path), 'version': rel.version}
+        note('TECHO5 %s on Linux 4.9: %s to send' % (rel.version, mb(entry['size'])))
+
+    def manifest_fresh(self, manifest):
+        t = manifest.get('expires')
+        if not t:
+            return
+        try:
+            end = datetime.datetime.strptime(t, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc).timestamp()
+        except (TypeError, ValueError):
+            fail('the release manifest has an expiry that cannot be read (%r)' % t)
+        if self.wallclock() >= end:
+            fail('the signed manifest of %s expired on %s. Check this computer\'s clock, or try again later' % (manifest.get('version'), t))
+
+    @staticmethod
+    def signed_49(manifest):
+        """The Dot 4's 4.9 entry of a signed manifest, once the release is new enough and the entry is whole (the ramdisk's rules)."""
+        v = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)', str(manifest.get('version')))
+        if not v or tuple(int(x) for x in v.groups()) < tuple(GATE_RELEASE_MIN):
+            fail('release %s is older than the first 4.9 release that can finish the way back (%s)'
+                 % (manifest.get('version'), '.'.join(str(x) for x in GATE_RELEASE_MIN)))
+        e = (manifest.get('rootfs') or {}).get(ROOTFS_KEY_49) or {}
+        if not re.fullmatch(r'[0-9a-f]{64}', str(e.get('sha256'))) or \
+                not all(isinstance(e.get(k), int) and e[k] > 0 for k in ('size', 'tree_flash_bytes')):
+            fail('release %s does not say how large its Dot 4 system is, so it cannot be put back' % manifest.get('version'))
+        return e
 
     def confirm_return(self, entry, state):
-        lines = ['This takes unit %s back to TECHO5 on Linux 4.9 (%s way back, slot a was %s).' % (self.unit_id, entry, state),
+        lines = ['This takes unit %s back to TECHO5 on Linux 4.9%s (%s way back, slot a was %s).'
+                 % (self.unit_id, ', release ' + self.dl['version'] if self.dl else '', entry, state),
                  'It puts the 4.9 boot image in boot_b and the 4.9 rescue payload in system_b, and reboots the unit. Slot A '
                  '(Fire OS) and misc are not touched.',
                  'Keep the Dot plugged in until it says done. Your backup folder is %s.' % os.path.join(self.a.backups, self.unit_id)]
@@ -927,11 +1007,16 @@ class ReturnFront:
 
     def auth_text(self, entry, reuse, fit, tree_list):
         payload = self.wb['system_b-payload.sqfs']
-        d = {'id': self.mid, 'board': 'brownie', 'entry': entry, 'kind': 'local' if reuse else 'streamed',
+        kind = 'local' if reuse else 'manifest' if entry == 'wireless' else 'streamed'
+        d = {'id': self.mid, 'board': 'brownie', 'entry': entry, 'kind': kind,
              'unit': self.unit_id, 'nonce': secrets.token_hex(8), 'authorized_at': int(self.wallclock()),
              'fit_sha256': sha256_bytes(fit), 'fit_size': len(fit), 'tree_list_sha256': sha256_bytes(tree_list),
              'payload_sha256': sha256_bytes(payload), 'payload_size': len(payload)}
-        # need_bytes: what must still be free after the FIT is staged, for the tree of a replaced slot a (rp_space_ok);
+        if kind == 'manifest':
+            # the names of what was staged; what the tarball must be, the ramdisk takes from the signed manifest itself
+            d.update(manifest_sha256=sha256_bytes(self.dl['raw']), release=self.dl['version'])
+            return kv_text(d)
+        # need_bytes: what must still be free after the FIT is staged, for the tree of a replaced slot a;
         # a reused tree needs nothing more
         d['need_bytes'] = 0 if reuse else (self.a.s49_new_bound or 0) + MARGIN + GROWTH_RESERVE
         if self.a.s49_new_bound is not None:
@@ -946,9 +1031,14 @@ class ReturnFront:
         self.put(GATE, self.rgate_text('staging'), None, 'the gate (staging)', guard=self.rguard(absent=True))
         self.rstate = 'staging'
         try:
-            tree_list = self.wb['tree.list']
-            for path, data, what in ((RETURN_FIT, fit, 'the staged boot image'), (RETURN_TREE_LIST, tree_list, 'the staged tree list'),
-                                     (RETURN_AUTH, self.auth_text(entry, reuse, fit, tree_list), 'the return authorization')):
+            tree_list = self.dl['list'] if self.dl else self.wb['tree.list']
+            files = [(RETURN_FIT, fit, 'the staged boot image'), (RETURN_TREE_LIST, tree_list, 'the staged tree list')]
+            if self.dl:
+                with open(self.dl['tar'], 'rb') as f:
+                    files += [(RETURN_TREE_TAR, f.read(), 'the staged 4.9 system'), (RETURN_MANIFEST, self.dl['raw'], 'the release manifest'),
+                              (RETURN_SIG, self.dl['sig'], 'the release signature')]
+            files.append((RETURN_AUTH, self.auth_text(entry, reuse, fit, tree_list), 'the return authorization'))
+            for path, data, what in files:
                 self.rput(path, data, ('staging',), None, what)
             self.rset_gate('active', ('staging',), None)
         except Fail:
@@ -1091,6 +1181,13 @@ class ReturnFront:
                 fail('%s is missing or not the one the return authorization names; nothing was changed' % path)
         if auth.get('fit_sha256') != sha256_bytes(self.wb['boot_b.img']):
             fail('the staged boot image is not the one in your backup folder; nothing was changed')
+        if auth.get('kind') == 'manifest':
+            raw, sig = (self.rd(RETURN_MANIFEST) or '').encode(), (self.rd(RETURN_SIG) or '').encode()
+            if sha256_bytes(raw) != auth.get('manifest_sha256'):
+                fail('the staged release manifest is not the one the return authorization names; nothing was changed')
+            verify_manifest(raw, sig)
+            if GATE_RELEASE_MIN is None or self.file_sha(RETURN_TREE_TAR) != self.signed_49(json.loads(raw.decode('utf-8')))['sha256']:
+                fail('the staged 4.9 system is not the one the release signed; nothing was changed')
 
     # --- 4.9 side (design 9.2); TODO(U16): the unit's own resume hook is not built, the installer does what it would
     def verify_49(self, auth):
@@ -1105,10 +1202,13 @@ class ReturnFront:
             freeze('the staged 4.9 image is not the one in your backup folder')
         if not self.uboot_pinned_ok():
             freeze('uboot_b is not the pinned 6.18 loader')
-        staged = self.file_sha(RETURN_TREE_LIST)
-        if staged != auth.get('tree_list_sha256') or staged != sha256_bytes(self.wb['tree.list']):
+        want = (self.rd(RETURN_TREE_LIST) or '').encode()
+        if not want or sha256_bytes(want) != auth.get('tree_list_sha256'):
+            freeze('the staged tree list is not the one the return authorization names')
+        # a downloaded tree has no list in the backup folder: the ramdisk wrote this one from the signed tarball
+        if auth.get('kind') != 'manifest' and want != self.wb['tree.list']:
             freeze('the staged tree list is not the one in your backup folder')
-        bad = tree_drift(self.wb['tree.list'], self.tree_listing())
+        bad = tree_drift(want, self.tree_listing())
         if bad:
             freeze('the 4.9 tree in slot a differs from the recorded one beyond what a 4.9 boot rewrites: %s' % ', '.join(bad[:5]))
 
@@ -1625,6 +1725,7 @@ class UsbRoute:
 class Install(ReturnFront, UsbRoute):
     # the banner the test-only module prints on every screen; empty in the shipped installer
     BANNER = ''
+    RELEASE = Release           # where a downloaded 4.9 system comes from; a stand-in in the tests
 
     def __init__(self, a, unit, sleep=time.sleep, clock=time.monotonic, wallclock=time.time):
         self.a, self.unit, self.sleep, self.clock, self.wallclock = a, unit, sleep, clock, wallclock
@@ -1642,6 +1743,7 @@ class Install(ReturnFront, UsbRoute):
         self._lost = False
         self.pending = set()
         self.faults = {}
+        self.dl = None              # the downloaded 4.9 system of a wireless way back that needs one
         self.owns_gate = False      # this run opened the gate or took it over; only then may its clean-up remove it
         self.keep_trial = False     # the gate was taken over from another run, or this run put slot a on trial
         self.slot_need = None       # None, 'drop-b' or 'move-to-a': what one_slot() has to do before the move
@@ -1910,11 +2012,12 @@ class Install(ReturnFront, UsbRoute):
     def locked(self, script, what, data=None, states=None, absent=False, guard=None):
         """One write to the unit's store under the shared update lock, shielded, behind the gate guard. Returns the
         status; a lost reply is returned as 255 for the caller to settle by reading back."""
-        # The script says T5LOCK once it holds the lock: busybox's flock has no option to give a lock failure its own exit
+        # The descriptor is read only: a restart holds it until the unit is down, and an open writable file keeps the store from a
+        # clean unmount. The script says T5LOCK once it holds the lock: busybox's flock has no option to give a lock failure its own exit
         # status, and a script's own status 1 must not be mistaken for it. The unit's flock applet has no -w either, so
         # the bounded wait is a loop of flock -n, once a second, on a descriptor held for the whole script.
         g = guard if guard is not None else self.guard(states, absent)
-        pre = ('(umask 077; : >>%s) && exec 7>>%s || exit 3; t=0; while ! flock -x -n 7; do t=$((t+1)); [ $t -le %d ] || exit 3; sleep 1; done; export T5_LOCK_FD=7; '
+        pre = ('(umask 077; : >>%s) && exec 7< %s || exit 3; t=0; while ! flock -x -n 7; do t=$((t+1)); [ $t -le %d ] || exit 3; sleep 1; done; export T5_LOCK_FD=7; '
                'printf T5LOCK; ' % (sq(self.lock_path), sq(self.lock_path), LOCK_WAIT))
         cmd = 'sh -c %s' % sq(pre + g + script)
         rc, out = self.sh_rc(cmd, data=data, shield=True)
@@ -3507,7 +3610,7 @@ def parse_args(argv=None):
     ap.add_argument('--expect-fit-sha256')
     ap.add_argument('--expect-uboot-sha256')
     ap.add_argument('--expect-rootfs-sha256')
-    ap.add_argument('--release', default='latest', help='a release tag, or latest (the download is not wired up yet)')
+    ap.add_argument('--release', default='latest', help='--way-back: the 4.9 release to put back when the unit no longer has its own (a tag, or latest)')
     ap.add_argument('--expect-kernel', default=EXPECT_KERNEL, help='the kernel release string expected after the move')
     ap.add_argument('--t49-bytes', type=int, help='size of the signed 4.9 tree asset (design 12.3; TODO U40)')
     ap.add_argument('--s49-new-bound', type=int, help='upper bound of the new 4.9 tree in bytes on flash, not its du size (12.3; TODO U40)')

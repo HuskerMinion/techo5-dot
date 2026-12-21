@@ -32,7 +32,7 @@ Freeze = inst.Freeze
 
 HOST = 'nohost.invalid'
 LOCK_CMD = 'sh -c '
-LOCK_PRE = ('(umask 077; : >>%s) && exec 7>>%s || exit 3; t=0; while ! flock -x -n 7; do t=$((t+1)); [ $t -le %d ] || exit 3; sleep 1; done; export T5_LOCK_FD=7; '
+LOCK_PRE = ('(umask 077; : >>%s) && exec 7< %s || exit 3; t=0; while ! flock -x -n 7; do t=$((t+1)); [ $t -le %d ] || exit 3; sleep 1; done; export T5_LOCK_FD=7; '
             'printf T5LOCK; ' % (inst.sq(inst.LOCK), inst.sq(inst.LOCK), inst.LOCK_WAIT))
 S = inst.STORE
 SIZES = {'uboot_a': 4096, 'uboot_b': 8192, 'tee1': 4096, 'tee2': 4096, 'idme_nand': 4096, 'persist': 4096,

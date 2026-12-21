@@ -55,7 +55,9 @@ t5_ntp_keep() {
 		_t5_pid=$!
 		while kill -0 $_t5_pid 2>/dev/null; do
 			$BB sleep ${T5_NTP_POLL:-30}
-			[ -s "${T5_NTP_OWN:-/data/misc/echolocal/ntp-server}" ] && continue
+			# the page's server counts as t5_ntp_peers reads it (its first line, name characters only), so a
+			# file of blanks does not stop the DHCP list from being followed
+			[ -n "$($BB head -n 1 "${T5_NTP_OWN:-/data/misc/echolocal/ntp-server}" 2>/dev/null | $BB tr -cd 'A-Za-z0-9.:-')" ] && continue
 			[ "$($BB cat "${T5_RUN:-/run/techo5}/ntp-dhcp" 2>/dev/null)" = "$_t5_sig" ] || { kill $_t5_pid 2>/dev/null; break; }
 		done
 		wait $_t5_pid 2>/dev/null

@@ -542,12 +542,13 @@ class InPlace(unittest.TestCase):
 
 BOOT = os.path.join(HERE, 'linux', 'rootfs-cannoli', 'etc', 'techo5', 'boot.sh')
 BOOT_BROWNIE = os.path.join(HERE, 'linux', 'rootfs-brownie', 'etc', 'techo5', 'boot.sh')
+BOOT_LASER = os.path.join(HERE, 'linux', 'rootfs-laser', 'etc', 'techo5', 'boot.sh')
 INIT_BROWNIE = os.path.join(HERE, 'linux', 'init-brownie')
 
 
 class Ramdisk(unittest.TestCase):
     def test_boot_sh_carries_the_inplace_flag_over_the_run_tmpfs(self):
-        for path in (BOOT, BOOT_BROWNIE):
+        for path in (BOOT, BOOT_BROWNIE, BOOT_LASER):
             s = open(path).read()
             read = s.index('cat /run/techo5/inplace')
             mount = s.index('mount -t tmpfs -o mode=0755 tmpfs /run')

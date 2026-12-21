@@ -38,6 +38,12 @@ CANNOLI_TYPE_ID = 'A4ZXE0RM7LQ7A'
 # update-boot.py hands it to update_boot_brownie.py. Its /proc/idme/device_type_id was read off a unit
 # (2026-12-14); a unit reporting another id is still recognized by /etc/techo5-release.
 BROWNIE_TYPE_IDS = ('A2U21SRK4QGSE1',)
+# The Echo Dot 4th gen with clock (ganache) runs the Echo Dot 4th gen's root filesystem, so its
+# /etc/techo5-release names brownie too, but its boot_b is built from its own OTA by install-ganache.py:
+# update-boot.py stages a root filesystem on it and refuses to build its boot_b. Its
+# /proc/idme/device_type_id was read off a unit (2026-12-21); a unit reporting another id is still
+# recognized by its device tree (amzn,ganache-mt8512-nand-pvt).
+GANACHE_TYPE_IDS = ('A2H4LV5GIZ1JFT',)
 # What each board is called in what the tools say.
 BOARD_NAMES = {
     'biscuit': 'Echo Dot 2nd gen (biscuit)',

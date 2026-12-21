@@ -168,5 +168,36 @@ class ConsoleLineLength(unittest.TestCase):
         self.assertIn('/data/techo5-linux/authorized_keys', cmd)
 
 
+
+
+class KeptKeyIsRead(unittest.TestCase):
+    """dot#153: the unit's psk is written with printf %s (no newline). The console matches its end marker as a
+    whole line, so the read must end the key's line itself, or it times out and a rerun makes a new key."""
+
+    def test_the_psk_read_ends_its_line(self):
+        import subprocess
+        seen = []
+
+        class Stop(Exception):
+            pass
+
+        class FakeConsole:
+            def run(self, command, wait=8):
+                seen.append(command)
+                raise Stop()
+
+        a = SimpleNamespace(key_file=None, work=tempfile.gettempdir())
+        with mock.patch.object(ib, 'wait_rescue', lambda *a, **k: None):
+            with self.assertRaises(Stop):
+                ib.rescue_setup(a, 'SER', FakeConsole(), ED25519, 'Kitchen')
+        cmd = seen[0]
+        self.assertIn('/psk', cmd)
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'psk'), 'w') as f:
+                f.write('A' * 43 + '=')  # as printf %s leaves it: no newline
+            out = subprocess.run(['sh', '-c', cmd.replace(ib.STATE, d)], capture_output=True, text=True).stdout
+        self.assertTrue(out.endswith('\n'), repr(out))
+        self.assertEqual(out.strip(), 'A' * 43 + '=')
+
 if __name__ == '__main__':
     unittest.main()

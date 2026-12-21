@@ -25,3 +25,7 @@ jobs:
           python3 tools/test_ipv6_private.py
           python3 tools/test_boot_trial.py
           python3 tools/test_repack_rootfs.py
+          python3 tools/test_install_brownie.py
+          python3 tools/test_laser_image.py
+          python3 tools/test_install_laser.py
+          python3 tools/test_install_ganache.py

@@ -1,0 +1,6 @@
+{
+  "what": "The Echo 4th gen's misc, every byte of it that is not zero (offset: bytes in hex). b was read from /dev/mmcblk0p8 of a unit while TECHO5 ran from slot B; a is the block written to that unit to return it to Fire OS, which then booted from slot A.",
+  "size": 524288,
+  "a": {"0x361": "41424201bfbe"},
+  "b": {"0x0": "626f6f742d7265636f76657279", "0x361": "41424201bebf"}
+}

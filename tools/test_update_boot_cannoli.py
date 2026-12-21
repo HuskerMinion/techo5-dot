@@ -122,6 +122,8 @@ class FakeUnit:
     def remote(self, cmd):
         cmd = unique_names(cmd.replace(ubc.ubi.LOCKED, '', 1))
         self.sent.append(cmd)
+        if cmd.startswith(': t5sweep'):
+            return 0, ''
         if "grep -c '[b]oot_b-write.sh'" in cmd:
             return 0, ('1' if self.running else '0') + ('\nheld' if self.locked else '')
         if cmd.endswith('mkdir ' + ubc.LOCK):

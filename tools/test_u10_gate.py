@@ -570,6 +570,55 @@ class UbiCleanupLock(unittest.TestCase):
         # the first attempt's own file is gone; a pre-existing fixed-name file and the second attempt's stay
         self.assertEqual(sorted(left), ['techo5-stage.tar.gz', 'techo5-stage.tar.gz.999.abcdefabcdef'])
 
+    def sweep_setup(self):
+        inc = os.path.join(self.store, 'incoming')
+        hx = 'abcdef012345'
+        names = {'old': 'techo5-stage.tar.gz.123.' + hx, 'oldfixed': 'techo5-stage.tar.gz', 'fresh': 'techo5-stage.tar.gz.77.' + hx,
+                 'odd': 'techo5-stage.tar.gz.12.zzzz', 'other': 'unrelated.bin', 'own': 'techo5-stage.tar.gz.5.' + hx}
+        paths = {k: os.path.join(inc, v) for k, v in names.items()}
+        for k, p in paths.items():
+            open(p, 'w').write('x')
+        old = time.time() - 2 * 3600
+        for k in ('old', 'oldfixed', 'odd', 'other', 'own'):
+            os.utime(paths[k], (old, old))
+        prev_old = self.PREV + '.tmp.9.' + hx
+        prev_new = self.PREV + '.tmp.8.' + hx
+        for p in (prev_old, prev_new):
+            open(p, 'w').write('x')
+        os.utime(prev_old, (old, old))
+        return paths, prev_old, prev_new
+
+    def run_sweeps(self, paths):
+        u = self.ubi
+        a = u.sweep_stale(self.remote, u.INCOMING_DIR, r'^techo5-stage\.tar\.gz(\.[0-9]+\.[0-9a-f]{12})?$',
+                          paths['own'].replace(self.store, u.STORE))
+        b = u.sweep_stale(self.remote, u.STORE, r'^boot_b-prev\.img\.tmp\.[0-9]+\.[0-9a-f]{12}$', 'none')
+        return a and b
+
+    def test_sweep_removes_only_old_matching_attempt_files(self):
+        paths, prev_old, prev_new = self.sweep_setup()
+        self.assertTrue(self.run_sweeps(paths))
+        self.assertFalse(os.path.exists(paths['old']))
+        self.assertFalse(os.path.exists(paths['oldfixed']))
+        self.assertFalse(os.path.exists(prev_old))
+        for k in ('fresh', 'odd', 'other', 'own'):
+            self.assertTrue(os.path.exists(paths[k]), k)
+        self.assertTrue(os.path.exists(prev_new))
+        for p in (self.INPLACE_TAR, self.INPLACE_MARK, self.PREV):
+            self.assertTrue(os.path.exists(p), p)
+
+    def test_sweep_skipped_under_the_gate_or_a_held_lock(self):
+        paths, prev_old, prev_new = self.sweep_setup()
+        open(self.gate, 'w').close()
+        self.assertFalse(self.run_sweeps(paths))
+        os.unlink(self.gate)
+        f = open(self.ul, 'a+')
+        self.addCleanup(f.close)
+        fcntl.flock(f, fcntl.LOCK_EX)
+        self.assertFalse(self.run_sweeps(paths))
+        for p in list(paths.values()) + [prev_old, prev_new]:
+            self.assertTrue(os.path.exists(p), p)
+
     def test_a_refused_staging_write_reports_the_reason(self):
         ubi = self.ubi
         open(self.gate, 'w').close()

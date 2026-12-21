@@ -64,6 +64,26 @@ def refusal(r, default):
     return default
 
 
+STALE_MIN = 60
+_SWEEP = (": t5sweep; now=$(date +%%s); for f in %(dir)s/*; do [ -f \"$f\" ] || continue; "
+          "[ \"$f\" = %(own)s ] && continue; "
+          "echo \"${f##*/}\" | grep -Eq '%(rx)s' || continue; "
+          "m=$(stat -c %%Y \"$f\" 2>/dev/null) || continue; "
+          "[ $((now - m)) -gt %(secs)d ] && rm -f \"$f\"; done; true")
+
+
+def sweep_stale(remote, directory, regex, own):
+    """Remove attempt files left by cut-off or failed runs: names matching regex exactly and older than STALE_MIN
+    minutes, never the current attempt's own file. Under the update lock with the gate looked at again; if that
+    refuses, the sweep is skipped and the update goes on. mtimes by stat -c %Y and date +%s (busybox has both)."""
+    cmd = _SWEEP % {'dir': directory, 'own': own, 'rx': regex, 'secs': STALE_MIN * 60}
+    rc, out = remote(locked(cmd.replace('\\"', '"')))
+    if rc != 0:
+        note('stale staging files in %s were not swept: %s' % (directory, out.strip() or 'exit %d' % rc))
+        return False
+    return True
+
+
 def cleanup(remote, paths):
     """Remove files THIS attempt wrote into the store (never slotctl's staged inplace files), under the update
     lock with the gate looked at again. If the lock or gate refuses, nothing is removed and the files are named.
@@ -958,6 +978,8 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
             fail('%s; %s' % (err, tail))
 
     rc, out = remote(locked('mkdir -p %s' % INCOMING_DIR))
+    if rc == 0:
+        sweep_stale(remote, INCOMING_DIR, r'^techo5-stage\.tar\.gz(\.[0-9]+\.[0-9a-f]{12})?$', stage_tar)
     if rc != 0:
         fail('could not prepare %s on the unit (%s); %s' % (INCOMING_DIR, out or 'no output', tail))
 
@@ -1231,6 +1253,7 @@ def _stage_and_write(a, ssh, remote, dev, writer_cmd, cur, new, want, image, pre
     rc, out = remote("df -Pk %s | tail -n 1 | awk '{print $4}'" % STORE)
     if rc != 0 or not out.strip().isdigit() or int(out.strip()) * 1024 < len(cur) + MARGIN:
         fail('the store has no room for a copy of the old image (%s KB free); nothing was written' % out.strip())
+    sweep_stale(remote, STORE, r'^boot_b-prev\.img\.tmp\.[0-9]+\.[0-9a-f]{12}$', prev_tmp)
     with open(prev_local, 'rb') as f:
         r = subprocess.run(ssh + [locked('cat > %s' % prev_tmp)], stdin=f, stderr=subprocess.PIPE)
         if r.returncode != 0:

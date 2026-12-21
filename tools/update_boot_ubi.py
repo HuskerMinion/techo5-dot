@@ -1036,7 +1036,7 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
             remote('rm -f %s' % STAGE_SLOTCTL)
             if cleanup(remote, [INCOMING_TAR]):
                 cleaned = True
-                fail('the in-place marker (%s) did not verify (%s); staged files removed; %s'
+                fail('the in-place marker (%s) did not verify (%s); the marker was left: check slotctl status, and slotctl inplace-cancel drops it; %s'
                      % (INPLACE_MARK, mark_out.replace('\n', '; ') or 'empty', tail))
             fail('the in-place marker (%s) did not verify (%s); cleanup could not be confirmed'
                  % (INPLACE_MARK, mark_out.replace('\n', '; ') or 'empty'))

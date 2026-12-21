@@ -168,8 +168,6 @@ class ConsoleLineLength(unittest.TestCase):
         self.assertIn('/data/techo5-linux/authorized_keys', cmd)
 
 
-if __name__ == '__main__':
-    unittest.main()
 
 
 class KeptKeyIsRead(unittest.TestCase):
@@ -189,7 +187,7 @@ class KeptKeyIsRead(unittest.TestCase):
                 raise Stop()
 
         a = SimpleNamespace(key_file=None, work=tempfile.gettempdir())
-        with mock.patch.object(ib, 'wait_rescue', lambda c: None):
+        with mock.patch.object(ib, 'wait_rescue', lambda *a, **k: None):
             with self.assertRaises(Stop):
                 ib.rescue_setup(a, 'SER', FakeConsole(), ED25519, 'Kitchen')
         cmd = seen[0]
@@ -200,3 +198,6 @@ class KeptKeyIsRead(unittest.TestCase):
             out = subprocess.run(['sh', '-c', cmd.replace(ib.STATE, d)], capture_output=True, text=True).stdout
         self.assertTrue(out.endswith('\n'), repr(out))
         self.assertEqual(out.strip(), 'A' * 43 + '=')
+
+if __name__ == '__main__':
+    unittest.main()

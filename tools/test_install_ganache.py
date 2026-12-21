@@ -313,8 +313,6 @@ class GanacheNotBrownie(unittest.TestCase):
         self.window.assert_not_called()
 
 
-if __name__ == '__main__':
-    unittest.main()
 
 
 class KeptKeyIsRead(unittest.TestCase):
@@ -334,7 +332,7 @@ class KeptKeyIsRead(unittest.TestCase):
                 raise Stop()
 
         a = SimpleNamespace(key_file=None, work=tempfile.gettempdir())
-        with mock.patch.object(ig, 'wait_rescue', lambda c: None):
+        with mock.patch.object(ig, 'wait_rescue', lambda *a, **k: None):
             with self.assertRaises(Stop):
                 ig.rescue_setup(a, 'SER', FakeConsole(), ED25519, 'Kitchen')
         cmd = seen[0]
@@ -345,3 +343,6 @@ class KeptKeyIsRead(unittest.TestCase):
             out = subprocess.run(['sh', '-c', cmd.replace(ig.STATE, d)], capture_output=True, text=True).stdout
         self.assertTrue(out.endswith('\n'), repr(out))
         self.assertEqual(out.strip(), 'B' * 43 + '=')
+
+if __name__ == '__main__':
+    unittest.main()

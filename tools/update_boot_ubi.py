@@ -32,10 +32,25 @@ RESULT = STAGE + '/boot_b-write.result'
 LOCK = STAGE + '/boot_b-write.lock'
 # Design U10: a move to Linux 6.18 holds the update lock and writes the gate file first. This tool refuses
 # while the gate is there, and the detached write script takes the update lock (bounded wait) before it
-# writes, then looks at the gate again. Order: update lock, then LOCK (the boot_b write lock).
+# writes, then looks at the gate again. Order everywhere: update lock first (every store write, and the
+# taking of LOCK, runs behind locked()), then LOCK (the boot_b write lock).
 GATE = STORE + '/migrating-618'
 UPDATE_LOCK = STORE + '/.update.lock'
 LOCK_WAIT = 30
+# Every step that writes into the store (the saved old image, the incoming tarball) runs behind this prefix: the
+# update lock first (bounded wait, flock -n loop: busybox flock has no -w), then the gate looked at again under it.
+# Nothing persistent is written without both. The private write lock (LOCK) comes after.
+LOCKED = ('refuse() { echo "REFUSED: $1; nothing was written"; exit 1; }; '
+          '( umask 077; : >> %(ul)s ) || refuse "cannot create the update lock"; exec 7>> %(ul)s; t=0; '
+          'while ! flock -x -n 7; do t=$((t+1)); [ $t -le %(w)d ] || '
+          'refuse "the update lock is held by another update or flock is missing"; sleep 1; done; '
+          '{ [ -e %(g)s ] || [ -L %(g)s ]; } && refuse "a move to Linux 6.18 is in progress (migrating-618)"; '
+          % {'ul': UPDATE_LOCK, 'w': LOCK_WAIT, 'g': GATE})
+
+
+def locked(cmd):
+    """cmd, run on the unit with the update lock held and the gate clear."""
+    return LOCKED + cmd
 SCRIPT = STAGE + '/boot_b-write.sh'
 MARGIN = 4 << 20
 
@@ -916,7 +931,7 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
         if err:
             fail('%s; %s' % (err, tail))
 
-    rc, out = remote('mkdir -p %s && rm -f %s' % (INCOMING_DIR, INCOMING_TAR))
+    rc, out = remote(locked('mkdir -p %s && rm -f %s' % (INCOMING_DIR, INCOMING_TAR)))
     if rc != 0:
         fail('could not prepare %s on the unit (%s); %s' % (INCOMING_DIR, out or 'no output', tail))
 
@@ -924,7 +939,7 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
     inplace_sent = False
     try:
         with open(tar_info['path'], 'rb') as f:
-            r = subprocess.run(ssh + ['cat > %s' % INCOMING_TAR], stdin=f)
+            r = subprocess.run(ssh + [locked('cat > %s' % INCOMING_TAR)], stdin=f)
         if r.returncode != 0:
             remote('rm -f %s' % INCOMING_TAR)
             cleaned = True
@@ -1166,7 +1181,10 @@ def finish_dry_run(a, cur, new, want, old_idx, new_idx, limits_note, scratch, ex
 def lock_and_write(a, ssh, remote, dev, writer_cmd, cur, new, want, image, prev_local,
                    sync_after_write=False, quiet_done=False):
     """Acquire the unit's write lock, stage both images, run the detached UBI write and verify readback."""
-    rc, out = remote('mkdir -p -m 700 %s; mkdir %s' % (STAGE, LOCK))
+    # Fixed order: the update lock (and the gate under it) first, then LOCK, the boot_b write lock.
+    rc, out = remote(locked('mkdir -p -m 700 %s; mkdir %s' % (STAGE, LOCK)))
+    if 'REFUSED:' in out:
+        fail(out.strip())
     if rc != 0:
         fail('the unit holds %s: another boot_b write is running (or was cut off); nothing was written' % LOCK)
     launched = []
@@ -1185,14 +1203,14 @@ def _stage_and_write(a, ssh, remote, dev, writer_cmd, cur, new, want, image, pre
     if rc != 0 or not out.strip().isdigit() or int(out.strip()) * 1024 < len(cur) + MARGIN:
         fail('the store has no room for a copy of the old image (%s KB free); nothing was written' % out.strip())
     with open(prev_local, 'rb') as f:
-        if subprocess.run(ssh + ['cat > %s.tmp' % PREV], stdin=f).returncode != 0:
+        if subprocess.run(ssh + [locked('cat > %s.tmp' % PREV)], stdin=f).returncode != 0:
             remote('rm -f %s.tmp' % PREV)
             fail('sending the old image to the store failed; nothing was written')
     rc, out = remote('sha256sum < %s.tmp' % PREV)
     if rc != 0 or out.split()[:1] != [hashlib.sha256(cur).hexdigest()]:
         remote('rm -f %s.tmp' % PREV)
         fail('the old image in the store does not match; nothing was written')
-    rc, out = remote('mv -f %s.tmp %s && sync' % (PREV, PREV))
+    rc, out = remote(locked('mv -f %s.tmp %s && sync' % (PREV, PREV)))
     if rc != 0:
         remote('rm -f %s.tmp' % PREV)
         fail('moving the old image into place failed; nothing was written')
@@ -1260,6 +1278,9 @@ def _stage_and_write(a, ssh, remote, dev, writer_cmd, cur, new, want, image, pre
              'this tool or reboot until %s appears on the unit (cat it); the previous image is %s there and %s here.'
              % (LOCK, RESULT, PREV, prev_local))
     remote('rm -f %s' % sh_path)
+    if result.startswith('REFUSED:'):
+        fail('the unit refused the write: %s. boot_b was not touched and is as it was; the previous image is %s on '
+             'the unit and %s here.' % (result[len('REFUSED:'):].strip(), PREV, prev_local))
     if result != 'ok ' + want:
         fail('boot_b was NOT updated cleanly: %s\n   Do not reboot until this is sorted out. The previous image is at %s '
              'on the unit and %s here; the volume is %s.' % (result or 'no answer from the unit within 3 minutes',

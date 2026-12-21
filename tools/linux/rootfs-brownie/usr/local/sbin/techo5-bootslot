@@ -37,6 +37,7 @@ die() { echo "techo5-bootslot: $*" >&2; exit 1; }
 # The update lock and the move gate (design U10; see slotctl). Taken before anything is written. fds 7 and 8
 # are kept clear of 9 (this script's own misc lock). T5_LOCK_FD names an inherited descriptor of the lock.
 LOCK_WAIT=${T5_LOCK_WAIT:-30}
+BOOT_WAIT=${T5_BOOT_LOCK_WAIT:-3}
 gate_check() {
 	if [ -e "$S/migrating-618" ] || [ -L "$S/migrating-618" ]; then
 		die "a move to Linux 6.18 is in progress (migrating-618); nothing was changed"
@@ -71,6 +72,8 @@ take_update_lock() {
 		case "$T5_LOCK_FD" in *[!0-9]*) die "T5_LOCK_FD is not a descriptor number; nothing was changed" ;; esac
 		[ -e "$S/.update.lock" ] && same_file "$S/.update.lock" "$T5_LOCK_FD" ||
 			die "T5_LOCK_FD does not refer to $S/.update.lock; nothing was changed"
+		# Must be the holder's own open description (a lock try succeeds at once there), not an unlocked one.
+		flock_try "$T5_LOCK_FD" || die "T5_LOCK_FD is not a held update lock; nothing was changed"
 	else
 		( umask 077; : >> "$S/.update.lock" ) 2> /dev/null || die "cannot create $S/.update.lock; nothing was changed"
 		exec 7>> "$S/.update.lock"
@@ -89,10 +92,10 @@ take_boot_lock() {
 	local rc=0
 	( umask 077; : >> "$S/.update.lock.boot" ) 2> /dev/null || return 0
 	exec 8>> "$S/.update.lock.boot"
-	flock_fd 8 "$LOCK_WAIT" || rc=$?
+	flock_fd 8 "$BOOT_WAIT" || rc=$?
 	case $rc in
 	0 | 127) ;;
-	*) die "the boot lock is held by another process; waited $LOCK_WAIT seconds; nothing was changed" ;;
+	*) echo "$(basename "$0"): warning: the boot lock is held by another process; waited $BOOT_WAIT seconds; going on without it" >&2 ;;
 	esac
 }
 

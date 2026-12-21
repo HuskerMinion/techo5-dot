@@ -64,6 +64,7 @@ valid_slot() { case "$1" in a|b) return 0;; esac; return 1; }
 # are needed: update lock first, then the boot lock. Descriptors 7 (update) and 8 (boot) are kept clear of
 # 9, which techo5-bootslot uses for its own lock. T5_LOCK_FD names an inherited descriptor of the update lock.
 LOCK_WAIT=${T5_LOCK_WAIT:-30}
+BOOT_WAIT=${T5_BOOT_LOCK_WAIT:-3}
 
 gate_check() {
 	if [ -e "$STORE/migrating-618" ] || [ -L "$STORE/migrating-618" ]; then
@@ -103,6 +104,9 @@ take_update_lock() {
 		case "$T5_LOCK_FD" in *[!0-9]*) die "T5_LOCK_FD is not a descriptor number; nothing was changed";; esac
 		[ -e "$STORE/.update.lock" ] && same_file "$STORE/.update.lock" "$T5_LOCK_FD" ||
 			die "T5_LOCK_FD does not refer to $STORE/.update.lock; nothing was changed"
+		# The descriptor must be the holder's own open description: a lock try on it succeeds at once there,
+		# and fails on a separate, unlocked description while someone else holds the lock.
+		flock_try "$T5_LOCK_FD" || die "T5_LOCK_FD is not a held update lock; nothing was changed"
 	else
 		( umask 077; : >> "$STORE/.update.lock" ) 2>/dev/null || die "cannot create $STORE/.update.lock; nothing was changed"
 		exec 7>> "$STORE/.update.lock"
@@ -122,11 +126,11 @@ take_update_lock() {
 take_boot_lock() {
 	( umask 077; : >> "$STORE/.update.lock.boot" ) 2>/dev/null || { echo "slotctl: warning: no boot lock file; going on without it" >&2; return 0; }
 	exec 8>> "$STORE/.update.lock.boot"
-	flock_fd 8 "$LOCK_WAIT"
+	flock_fd 8 "$BOOT_WAIT"
 	case $? in
 	0) ;;
 	127) echo "slotctl: warning: no flock on this system; the boot lock is skipped" >&2;;
-	*) die "the boot lock is held by another process; waited $LOCK_WAIT seconds; nothing was changed";;
+	*) echo "slotctl: warning: the boot lock is held by another process; waited $BOOT_WAIT seconds; going on without it" >&2;;
 	esac
 }
 

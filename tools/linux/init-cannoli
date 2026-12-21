@@ -119,6 +119,27 @@ fi
 # switch; Wi-Fi and Bluetooth are left to the slot, which loads them from the store.
 STOREDIR=/data/techo5-store
 S=$STOREDIR/techo5
+# tries_set <text>: write the try counter under the short boot lock (the one slotctl next and commit take),
+# best effort: a lock held for 3 seconds, or no flock, only costs a warning. A boot is never held up.
+tries_set() {
+	(
+		if ( : >> $S/.update.lock.boot ) 2>/dev/null; then
+			exec 8>> $S/.update.lock.boot
+			_n=0
+			while :; do
+				$BB flock -x -n 8 2>/dev/null && break
+				_r=$?
+				_n=$((_n + 1))
+				if [ "$_r" -eq 127 ] || [ "$_n" -gt 3 ]; then
+					echo "tries: warning: the boot lock is not available; writing the counter without it" >&2
+					break
+				fi
+				$BB sleep 1
+			done
+		fi
+		echo "$1" > $S/tries.tmp && $BB mv -f $S/tries.tmp $S/tries
+	)
+}
 TRIES_MAX=5
 
 cat > /sbin/techo5-retry <<EOF
@@ -179,7 +200,7 @@ boot_slot() {
 		say "in-place update staged: $applied"
 		# A new slot starts with a clean count, only when one was installed: a refused or damaged tarball
 		# leaves the old slot and its count as they were; one that failed stays "installing" and is not booted.
-		case "$applied" in *"in-place install done"*) echo "0 inplace" > $S/tries;; esac
+		case "$applied" in *"in-place install done"*) tries_set "0 inplace";; esac
 	fi
 	if [ -e $S/rescue ]; then
 		$BB rm -f $S/rescue
@@ -194,7 +215,7 @@ boot_slot() {
 		say "$tries slot boots in a row never became healthy: staying in rescue (techo5-retry tries them again)"
 		return 1
 	fi
-	echo "$((tries + 1))" > $S/tries.tmp && $BB mv -f $S/tries.tmp $S/tries
+	tries_set "$((tries + 1))"
 	slot=$(STORE=$S /usr/local/sbin/slotctl next 2>/tmp/slotctl.err)
 	say "boot try $((tries + 1)) of $TRIES_MAX; slotctl: $($BB tr '\n' ' ' < /tmp/slotctl.err)-> ${slot:-none}"
 	[ -n "$slot" ] || return 1

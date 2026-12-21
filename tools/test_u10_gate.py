@@ -163,14 +163,18 @@ class Gate(unittest.TestCase):
         r = self.ctl('commit')
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_boot_class_waits_on_its_own_lock_and_refuses(self):
+    def test_boot_lock_held_never_fails_or_changes_the_boot_choice(self):
         f = open(self.lock + '.boot', 'a+')
         fcntl.flock(f, fcntl.LOCK_EX)
         self.addCleanup(f.close)
-        r = self.ctl('next')
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn('boot lock is held', r.stderr)
-        self.assertEqual(self.get('slots/a.state'), 'trial 2')
+        r = self.ctl('next', env={'T5_BOOT_LOCK_WAIT': '1'})
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, 'a'), r.stderr)
+        self.assertIn('warning', r.stderr)
+        self.assertIn('going on without it', r.stderr)
+        self.assertEqual(self.get('slots/a.state'), 'trial 1')
+        r = self.ctl('commit', env={'T5_BOOT_LOCK_WAIT': '1'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.get('slots/a.state'), 'good')
 
     def test_inherited_descriptor_runs_without_deadlock(self):
         f = self.hold()
@@ -188,6 +192,18 @@ class Gate(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, fd)
             self.assertIn('T5_LOCK_FD', r.stderr)
             self.assertEqual(snapshot(self.store), before)
+
+    def test_inherited_descriptor_of_an_unlocked_description_is_refused(self):
+        # same file, but a separate open description holds the lock: this one is not the lock
+        self.hold()
+        other = open(self.lock, 'a+')
+        self.addCleanup(other.close)
+        before = snapshot(self.store)
+        r = self.ctl('rescue', env={'T5_LOCK_FD': str(other.fileno())}, pass_fds=(other.fileno(),))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('T5_LOCK_FD', r.stderr)
+        self.assertEqual(snapshot(self.store), before)
+        self.assertFalse(os.path.exists(os.path.join(self.store, 'rescue')))
 
     def test_inherited_descriptor_is_rechecked_against_the_gate(self):
         f = self.hold()
@@ -289,6 +305,29 @@ class BootslotGate(unittest.TestCase):
         r = self.run_bs('select', 'b', env={'T5_LOCK_FD': str(f.fileno())})
         self.assertNotEqual(r.returncode, 0, 'a descriptor that was not passed on is not the lock')
 
+    def test_unlocked_inherited_descriptor_is_refused_by_bootslot_and_only(self):
+        lock = os.path.join(self.store, '.update.lock')
+        holder = open(lock, 'a+')
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        other = open(lock, 'a+')
+        self.addCleanup(other.close)
+        r = subprocess.run(['sh', '-c', 'flock -x -n %d' % other.fileno()], pass_fds=(other.fileno(),))
+        self.assertNotEqual(r.returncode, 0)
+        r = self.run_bs('select', 'b', env={'T5_LOCK_FD': str(other.fileno())})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(open(self.misc, 'rb').read(), self.initial)
+        for path in (BOOTSLOT, ONLY):
+            self.assertIn('flock_try "$T5_LOCK_FD" || die', open(path).read())
+
+    def test_boot_lock_held_does_not_stop_mark_good(self):
+        f = open(os.path.join(self.store, '.update.lock.boot'), 'a+')
+        self.addCleanup(f.close)
+        fcntl.flock(f, fcntl.LOCK_EX)
+        r = self.run_bs('mark-good', env={'T5_BOOT_LOCK_WAIT': '1'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(open(self.misc, 'rb').read()[0x365], 15 | (3 << 4) | 128)
+
     def test_without_a_store_nothing_changes(self):
         r = self.run_bs('select', 'b', env={'STORE': os.path.join(self.d.name, 'nostore')})
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -322,6 +361,96 @@ class UpdateBootUbiGate(unittest.TestCase):
         self.assertLess(i, src.index("'%(w)s %(dev)s %(next)s || rc=1"))
         self.assertLess(i, src.index('[ -e %(gate)s ]'))
         self.assertEqual(ubi_const('UPDATE_LOCK'), '/store/techo5/.update.lock')
+
+
+@unittest.skipUnless(os.name == 'posix' and shutil.which('flock') and shutil.which('sh'), 'flock required')
+class UbiStagingLock(unittest.TestCase):
+    """The prefix update_boot_ubi puts before every persistent store write, run in a real shell."""
+    def setUp(self):
+        import update_boot_ubi as ubi
+        self.ubi = ubi
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        self.ul = os.path.join(self.d.name, '.update.lock')
+        self.gate = os.path.join(self.d.name, 'migrating-618')
+        self.prefix = ubi.LOCKED.replace(ubi.UPDATE_LOCK, self.ul).replace(ubi.GATE, self.gate).replace(
+            'sleep 1', 'sleep 0.1').replace('-le %d' % ubi.LOCK_WAIT, '-le 3')
+        self.target = os.path.join(self.d.name, 'boot_b-prev.img')
+
+    def run_staged(self, cmd):
+        return subprocess.run(['sh', '-c', self.prefix + cmd], capture_output=True, text=True, timeout=20)
+
+    def test_writes_when_free(self):
+        r = self.run_staged('echo old > %s' % self.target)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(self.target))
+
+    def test_gate_raised_after_the_first_check_stops_the_saved_image(self):
+        open(self.gate, 'w').close()
+        r = self.run_staged('echo old > %s' % self.target)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('migrating-618', r.stdout)
+        self.assertFalse(os.path.exists(self.target))
+
+    def test_lock_held_elsewhere_stops_the_write(self):
+        f = open(self.ul, 'a+')
+        self.addCleanup(f.close)
+        fcntl.flock(f, fcntl.LOCK_EX)
+        r = self.run_staged('echo old > %s' % self.target)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('update lock is held', r.stdout)
+        self.assertFalse(os.path.exists(self.target))
+
+    def test_every_store_write_is_behind_the_prefix(self):
+        src = open(os.path.join(HERE, 'update_boot_ubi.py')).read()
+        for frag in ("locked('cat > %s.tmp' % PREV)", "locked('mv -f %s.tmp %s && sync' % (PREV, PREV))",
+                     "locked('cat > %s' % INCOMING_TAR)", "locked('mkdir -p %s && rm -f %s' % (INCOMING_DIR, INCOMING_TAR))"):
+            self.assertIn(frag, src)
+        self.assertLess(src.index("locked('cat > %s.tmp' % PREV)"), src.index("ssh + ['cat > %s' % NEXT]"))
+
+
+class UbiRefused(unittest.TestCase):
+    def test_a_refusal_from_the_unit_is_not_reported_as_a_broken_write(self):
+        import update_boot_ubi as ubi
+        from techo5lib import Fail
+        src = open(os.path.join(HERE, 'update_boot_ubi.py')).read()
+        self.assertLess(src.index("result.startswith('REFUSED:')"), src.index("if result != 'ok ' + want"))
+        self.assertIn("locked('mkdir -p %s; mkdir %s' % (STAGE, LOCK))", src.replace('-m 700 ', ''))
+        # run the real function against a fake unit whose script answers REFUSED
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        prev = os.path.join(d, 'boot_b-prev.img')
+        open(prev, 'wb').write(b'old')
+        img = os.path.join(d, 'new.img')
+        open(img, 'wb').write(b'new')
+        import hashlib
+        want = hashlib.sha256(b'new').hexdigest()
+
+        def remote(cmd):
+            if cmd.startswith('cat ') and ubi.RESULT in cmd:
+                return 0, 'REFUSED: a move to Linux 6.18 is in progress (migrating-618); nothing was written'
+            if 'sha256sum < ' + ubi.PREV in cmd:
+                return 0, hashlib.sha256(b'old').hexdigest()
+            if 'sha256sum < ' + ubi.NEXT in cmd:
+                return 0, want
+            if cmd.startswith('df'):
+                return 0, '999999'
+            if 'df -Pk' in cmd:
+                return 0, '999999'
+            return 0, ''
+        fake = subprocess.CompletedProcess([], 0)
+        orig = ubi.subprocess.run
+        ubi.subprocess.run = lambda *a, **k: fake
+        self.addCleanup(setattr, ubi.subprocess, 'run', orig)
+        self.addCleanup(setattr, ubi.time, 'sleep', ubi.time.sleep)
+        ubi.time.sleep = lambda s: None
+        with self.assertRaises(Fail) as cm:
+            ubi.lock_and_write(None, ['ssh', 'x'], remote, '/dev/ubi0_8', 'w', b'old', b'new', want, img, prev)
+        msg = str(cm.exception)
+        self.assertIn('refused the write', msg)
+        self.assertIn('migrating-618', msg)
+        self.assertNotIn('NOT updated', msg)
+        self.assertNotIn('Do not reboot', msg)
 
 
 def ubi_const(name):

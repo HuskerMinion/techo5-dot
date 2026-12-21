@@ -159,6 +159,7 @@ class FakeUnit:
         self.corrupt_bootslot = False
 
     def remote(self, cmd):
+        cmd = cmd.replace(ubb.ubi.LOCKED, '', 1)
         self.sent.append(cmd)
         if "grep -c '[b]oot_b-write.sh'" in cmd:
             return 0, ('1' if self.running else '0') + ('\nheld' if self.locked else '')
@@ -330,7 +331,7 @@ class FakeUnit:
         self.volume = image + b'\xff' * (self.room - len(image))
 
     def run(self, argv, **kw):
-        cmd = argv[-1]
+        cmd = argv[-1].replace(ubb.ubi.LOCKED, '', 1)
         self.sent.append(cmd)
         if 'stdout' in kw and hasattr(kw['stdout'], 'write') and cmd.startswith('head -c'):
             kw['stdout'].write(self.volume[:int(cmd.split()[2])])
@@ -674,7 +675,7 @@ class Update(unittest.TestCase):
     def test_a_failed_send_of_the_old_image_removes_its_temp_file(self):
         real = self.unit.run
         def run(argv, **kw):
-            if argv[-1].startswith('cat > ' + ubb.PREV):
+            if ('cat > ' + ubb.PREV) in argv[-1]:
                 return SimpleNamespace(returncode=1, stdout=b'', stderr=b'')
             return real(argv, **kw)
         self.unit.run = run

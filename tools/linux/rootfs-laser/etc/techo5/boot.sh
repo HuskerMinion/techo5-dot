@@ -18,6 +18,27 @@ export HOME=/root
 
 STOREDIR=/data/techo5-store
 S=/store/techo5
+# tries_set <text>: write the try counter under the short boot lock (the one slotctl next and commit take),
+# best effort: a lock held for 3 seconds, or no flock, only costs a warning. A boot is never held up.
+tries_set() {
+	(
+		if ( : >> $S/.update.lock.boot ) 2>/dev/null; then
+			exec 8>> $S/.update.lock.boot
+			_n=0
+			while :; do
+				$BB flock -x -n 8 2>/dev/null && break
+				_r=$?
+				_n=$((_n + 1))
+				if [ "$_r" -eq 127 ] || [ "$_n" -gt 3 ]; then
+					echo "tries: warning: the boot lock is not available; writing the counter without it" >&2
+					break
+				fi
+				$BB sleep 1
+			done
+		fi
+		echo "$1" > $S/tries.tmp && $BB mv -f $S/tries.tmp $S/tries
+	)
+}
 
 exec > /dev/kmsg 2>&1
 
@@ -508,7 +529,7 @@ say "ready at $($BB date)"
 	done
 	if [ -n "$healthy" ]; then
 		/usr/local/sbin/slotctl commit > /dev/kmsg 2>&1
-		echo "0 healthy" > $S/tries.tmp && $BB mv -f $S/tries.tmp $S/tries
+		tries_set "0 healthy"
 		$BB sync
 		# No boot slot to mark good: stock U-Boot boots slot B's recovery for as long as misc asks for
 		# it, with no try count of its own (build-dot-rootfs.py leaves the Echo Dot 4th gen's techo5-bootslot out).

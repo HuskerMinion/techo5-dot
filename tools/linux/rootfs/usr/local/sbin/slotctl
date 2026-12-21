@@ -72,10 +72,22 @@ gate_check() {
 }
 
 # flock_fd <fd> <seconds>: exclusive lock on an open descriptor, bounded. 127: no flock on this system.
-flock_fd() {
-	if command -v flock >/dev/null 2>&1; then flock -x -w "$2" "$1"
-	elif [ -x "$BBX" ]; then "$BBX" flock -x -w "$2" "$1"
+# The unit's busybox flock has no -w: try with -n and retry once a second until the wait is used up.
+flock_try() {
+	if command -v flock >/dev/null 2>&1; then flock -x -n "$1"
+	elif [ -x "$BBX" ]; then "$BBX" flock -x -n "$1"
 	else return 127; fi
+}
+flock_fd() {
+	flock_try "$1"; _r=$?
+	[ "$_r" -eq 127 ] && return 127
+	_t=0
+	while [ "$_r" -ne 0 ]; do
+		[ "$_t" -lt "$2" ] || return 1
+		sleep 1; _t=$((_t + 1))
+		flock_try "$1"; _r=$?
+	done
+	return 0
 }
 
 # same_file <path> <fd>: the descriptor refers to the same file (device and inode) as the path.

@@ -14,6 +14,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SLOTCTL = os.path.join(HERE, 'linux', 'rootfs', 'usr', 'local', 'sbin', 'slotctl')
 BOOTSLOT = os.path.join(HERE, 'linux', 'rootfs-brownie', 'usr', 'local', 'sbin', 'techo5-bootslot')
 ONLY = os.path.join(HERE, 'linux', 'rootfs-brownie', 'usr', 'local', 'sbin', 'techo5-only')
+
+# The unit's busybox flock has no -w: put a flock first on PATH that refuses it like the unit, else runs util-linux's.
+_REAL_FLOCK = shutil.which('flock')
+_WRAP = tempfile.mkdtemp(prefix='t5flock')
+if _REAL_FLOCK:
+    with open(os.path.join(_WRAP, 'flock'), 'w') as _f:
+        _f.write('#!/bin/sh\nfor a in "$@"; do case "$a" in -w|-w*|--timeout*) echo "flock: unrecognized option: w" >&2; exit 1;; esac; done\n'
+                 'exec %s "$@"\n' % _REAL_FLOCK)
+    os.chmod(os.path.join(_WRAP, 'flock'), 0o755)
+    os.environ['PATH'] = _WRAP + os.pathsep + os.environ['PATH']
+
 REQUIRED = ['sbin/init', 'usr/local/bin/echod', 'etc/techo5/boot.sh', 'etc/inittab']
 
 
@@ -307,7 +318,7 @@ class UpdateBootUbiGate(unittest.TestCase):
 
     def test_write_script_takes_the_lock_and_rechecks_the_gate_before_writing(self):
         src = open(os.path.join(HERE, 'update_boot_ubi.py')).read()
-        i = src.index("flock -x -w %(wait)d 7")
+        i = src.index("flock -x -n 7")
         self.assertLess(i, src.index("'%(w)s %(dev)s %(next)s || rc=1"))
         self.assertLess(i, src.index('[ -e %(gate)s ]'))
         self.assertEqual(ubi_const('UPDATE_LOCK'), '/store/techo5/.update.lock')

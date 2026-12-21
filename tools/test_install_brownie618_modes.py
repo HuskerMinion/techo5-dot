@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import stat
+import subprocess
 import sys
 import tarfile
 import unittest
@@ -257,6 +258,8 @@ class RUnit(T.FakeUnit):
                     if m.isfile():
                         self.fs[base + m.name[2:]] = t.extractfile(m).read()
             reuse = 'replacement'
+            self.fs[base + 'usr/sbin/slotctl'] = b'link'        # what the first 4.9 boot adds (WayBackDownload has the real script)
+            self.fs[base + 'etc/resolv.conf'] = b'nameserver 198.51.100.1\n'
         elif listing != self.fs.get(inst.RETURN_TREE_LIST):
             return self.cancel_ramdisk()
         self.fs[S + '/active'] = b'a\n'
@@ -546,11 +549,14 @@ class WayBackModes(Modes):
             self.assertEqual(len(u.writes), n0)
 
 
-class WayBackDownload(Modes):
+class Release(Modes):
+    """A signed release behind the installer, in place of GitHub."""
+
     def setUp(self):
         super().setUp()
         t = self
         self.version, self.expires, self.flash, self.key, self.asked = 'v1.0.113', '2030-01-01T00:00:00Z', 20000000, 'arm-brownie', []
+        self.abi, self.image = 1, T.IMAGE618
         saved = lib.RELEASE_KEY, inst.Install.RELEASE, inst.GATE_RELEASE_MIN
         self.addCleanup(lambda: (setattr(lib, 'RELEASE_KEY', saved[0]), setattr(inst.Install, 'RELEASE', saved[1])))
         lib.RELEASE_KEY = sign(b'')[1]
@@ -575,14 +581,160 @@ class WayBackDownload(Modes):
                 t.asked.append((repo, tag))
                 data = T.rb(t.tar)
                 self.manifest = {'version': t.version, 'expires': t.expires, 'rootfs': {t.key: {
-                    'url': 'x', 'sha256': sha(data), 'size': len(data), 'tree_flash_bytes': t.flash}}}
+                    'url': 'x', 'sha256': sha(data), 'size': len(data), 'tree_flash_bytes': t.flash},
+                    'arm64-brownie618': {'url': 'y', 'sha256': sha(t.image), 'size': len(t.image), 'min_kernel_abi': t.abi}},
+                    'assets': {'techo5-boot-brownie618-%s.fit' % t.version: {'url': 'z', 'sha256': t.pins['fit']}}}
                 self.raw, self.version = json.dumps(self.manifest).encode(), t.version
                 self.sig = sign(self.raw)[0] + b'\n'
 
             def rootfs(self, arch):
-                t.assertEqual(arch, 'arm-brownie')
-                return t.tar
+                if arch == 'arm-brownie':
+                    return t.tar
+                t.assertEqual(arch, 'arm64-brownie618')
+                p = os.path.join(t.tmp, 'image.sqfs')
+                with open(p, 'wb') as f:
+                    f.write(t.image)
+                return p
+
+            def signed(self, name):
+                return self.manifest['assets'].get(name)
+
+            def asset(self, name):
+                t.assertEqual(name, 'techo5-boot-brownie618-%s.fit' % self.version)
+                return t.paths['fit']
         inst.Install.RELEASE = Fake
+
+
+class MoveFromRelease(Release):
+    """The move with nothing but --host and --ssh-key: the files come from the release, the loader from the Dot."""
+
+    def setUp(self):
+        super().setUp()
+        real = inst.make_uboot_618
+        self.addCleanup(lambda: setattr(inst, 'make_uboot_618', real))
+        # the made-up loaders are not related the way the real ones are (Images.loader has a pair that is)
+        inst.make_uboot_618 = lambda raw: T.UBOOT618 if raw[:4096] in (T.UBOOT49, T.UBOOT618) else None
+
+    def move(self, u, **kw):
+        argv = ['--host', T.HOST, '--backups', self.backups, '--work', self.tmp, '--yes', '--wait-seconds', '30', '--healthy-seconds', '30']
+        for k, v in kw.items():
+            argv += ['--' + k.replace('_', '-')] + ([] if v is True else [v])
+        n = iter(range(1, 10 ** 7))
+        i = inst.Install(inst.parse_args(argv), u, sleep=lambda s: None, clock=lambda: next(n), wallclock=lambda: 1000000)
+        with contextlib.redirect_stdout(io.StringIO()):
+            i.go()
+        return i
+
+    def refuse(self, u, text, **kw):
+        with self.assertRaises(Fail) as cm:
+            self.move(u, **kw)
+        self.assertIn(text, str(cm.exception))
+
+    def test_the_whole_move_and_back(self):
+        u = RUnit()
+        u.avail_kb = 400000
+        self.move(u)
+        self.done_state(u)
+        self.assertEqual(kv_of(u.fs[S + '/slots/b.meta'].decode())['release'], 'v1.0.113')
+        self.assertEqual(self.asked, [(inst.REPO, 'latest')])
+        u.avail_kb = 90000
+        self.move(u, way_back=True, hook_seconds='3')
+        self.returned_state(u)
+        self.move(u, choose_618=True)
+        self.assertEqual(u.running, '618')
+
+    def test_a_dry_run_writes_nothing(self):
+        u = RUnit()
+        u.avail_kb = 400000
+        self.move(u, dry_run=True, release='dot-v1.0.113')
+        self.assertEqual((u.writes, self.asked[-1][1]), ([], 'dot-v1.0.113'))
+
+    def test_releases_that_are_refused_before_the_unit_is_asked(self):
+        for field, value, text in (('abi', 0, 'which kernel'), ('flash', 0, 'how large'), ('version', 'v0.9.9', 'older than'),
+                                   ('expires', '1970-01-01T00:00:00Z', 'expired'), ('image', b'not one', 'SquashFS')):
+            with self.subTest(field=field):
+                was = getattr(self, field)
+                setattr(self, field, value)
+                u = RUnit()
+                self.refuse(u, text)
+                self.assertEqual(u.cmds, [])
+                setattr(self, field, was)
+
+    def test_a_newer_kernel_than_the_image_needs_is_fine_and_an_older_one_is_not(self):
+        for abi, ok in (('2', True), ('1', True), ('0', False), ('', False)):
+            u = RUnit()
+            u.avail_kb, u.abi = 400000, abi
+            if ok:
+                self.move(u)
+                self.done_state(u)
+            else:
+                self.refuse(u, 'did not pass every check')
+            self.backups = os.path.join(self.tmp, 'abi' + abi)
+
+    def test_a_loader_it_does_not_know(self):
+        u = RUnit()
+        u.vols['uboot_b'][100] ^= 1
+        self.refuse(u, 'neither the 4.9 loader')
+        self.assertEqual(u.writes, [])
+
+    def test_every_cut_goes_on_also_when_the_loader_is_torn(self):
+        clean = RUnit()
+        clean.avail_kb = 400000
+        self.move(clean)
+        first = [i for i, w in enumerate(clean.writes, 1) if w[0] == 'vol'][0]        # before it, --release-gate is the way on
+        for k in range(first, clean.nwrites + 1):
+            for how in ('before', 'torn', 'after'):
+                self.backups = os.path.join(self.tmp, 'c%d%s' % (k, how))
+                u = RUnit()
+                u.avail_kb = 400000
+                u.cut = (k, how)
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(T.PowerCut):
+                    self.move(u)
+                u.cut = None
+                u.rebooted = False
+                if not u.has(inst.GATE):    # it was the very last write
+                    self.done_state(u)
+                    continue
+                if how != 'torn':           # torn: only the connection was lost (a power cut in the loader needs USB)
+                    u.power_cycle()
+                self.move(u)
+                self.done_state(u)
+
+    def test_a_torn_loader_is_taken_from_the_backup(self):
+        u = RUnit()
+        u.avail_kb = 400000
+        self.move(u)
+        i = inst.Install(inst.parse_args(['--host', T.HOST, '--backups', self.backups]), u)
+        i.unit_id = i.unit_identity()
+        u.torn.add('uboot_b')
+        with contextlib.redirect_stdout(io.StringIO()):
+            i.unit_loader()
+            self.assertEqual(i.uboot, T.UBOOT618)
+            i.uboot, i.a.backups = b'', os.path.join(self.tmp, 'none')
+            with self.assertRaises(Fail):
+                i.unit_loader()
+
+    def test_a_newer_release_in_the_middle_of_a_move(self):
+        clean = RUnit()
+        clean.avail_kb = 400000
+        self.move(clean)
+        n = [i for i, w in enumerate(clean.writes, 1) if w[0] == 'vol'][0] + 1
+        u = RUnit()
+        u.avail_kb = 400000
+        u.cut = (n, 'after')
+        self.backups = os.path.join(self.tmp, 'newer')
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(T.PowerCut):
+            self.move(u)
+        u.cut = None
+        u.power_cycle()
+        self.version, self.image = 'v1.0.114', T.sqfs(12000, 'newer')
+        self.refuse(u, 'Add --release dot-v1.0.113')
+        self.version, self.image = 'v1.0.113', T.IMAGE618
+        self.move(u, release='dot-v1.0.113')
+        self.done_state(u)
+
+
+class WayBackDownload(Release):
 
     def updated(self, **kw):
         """A moved unit after a 6.18 update: slot a is an image and its 4.9 tree is gone."""
@@ -698,6 +850,96 @@ class WayBackDownload(Modes):
             self.assertEqual(len(u.writes), n0)
             self.assertNotIn(inst.PHASE, u.fs)
             self.backups = os.path.join(self.tmp, 's' + sha(path.encode())[:6])
+
+    def test_what_the_real_boot_script_does_to_a_fresh_tree_is_no_drift(self):
+        text = T.rt(os.path.join(T.HERE, 'linux', 'rootfs-brownie', 'etc', 'techo5', 'boot.sh')).split('\n')
+
+        def block(first, last):
+            i = next(n for n, ln in enumerate(text) if first in ln)
+            return text[i:next(n for n in range(i, len(text)) if last in text[n]) + 1]
+        lines = (block('for t in slotctl wifi-set', 'done') + block('for l in /lib/firmware', '/system/vendor/firmware') +
+                 block('for v in /vendor /system/vendor', 'done') + block('[ -L /root/.ssh ]', '$HOSTKEYS /etc/dropbear'))
+        root = os.path.join(self.tmp, 'a')
+        for p in ('sbin/init', 'lib/firmware/x.bin', 'root/.ssh/known', 'etc/dropbear/k', 'etc/passwd', 'usr/sbin/tool', 'vendor/keep'):
+            os.makedirs(os.path.dirname(os.path.join(root, p)), exist_ok=True)
+            with open(os.path.join(root, p), 'w') as f:
+                f.write(p)
+
+        def listing():
+            rows = []
+            for d, dirs, files in os.walk(root):
+                for n in files + [x for x in dirs if os.path.islink(os.path.join(d, x))]:
+                    p = os.path.join(d, n)
+                    r = os.path.relpath(p, root)
+                    rows.append('l  %s  %s' % (r, os.readlink(p)) if os.path.islink(p) else '%s  %s' % (sha(T.rb(p)), r))
+            return ''.join(r + '\n' for r in sorted(rows)).encode()
+        before = listing()
+        script = '\n'.join(lines).replace('$BB ', '')
+        for top in ('usr/sbin', 'lib', 'etc', 'vendor', 'system', 'root'):
+            script = re.sub(r'(?<=[ ])/%s(?=[/ ;]|$)' % top, root + '/' + top, script, flags=re.M)
+        self.assertNotRegex(script.replace(root + '/', ''), r'(rm -rf|mkdir -p) /')      # nothing outside the test's folder
+        subprocess.run(['/bin/sh', '-ec', 'FW=/store/techo5/firmware AA=/store/techo5/audio KEYS=/data/k HOSTKEYS=/data/h\n' + script], check=True,
+                       env={'PATH': '/usr/bin:/bin'})
+        after = listing()
+        self.assertIn(b'l  etc/dropbear  /data/h', after)
+        self.assertIn(b'l  usr/sbin/slotctl  /usr/local/sbin/slotctl', after)
+        self.assertNotIn(b'known', after)
+        self.assertNotEqual(inst.tree_drift(before, after), [])
+        self.assertEqual(inst.tree_drift(before, after, fresh=True), [])
+        for p in ('sbin/init', 'usr/sbin/tool', 'vendor/keep'):
+            with open(os.path.join(root, p), 'a') as f:
+                f.write('changed')
+        os.unlink(os.path.join(root, 'usr/sbin/tool'))
+        self.assertEqual(inst.tree_drift(before, listing(), fresh=True), ['sbin/init', 'usr/sbin/tool', 'vendor/keep'])
+
+    def test_the_ramdisks_reason_is_shown(self):
+        u = self.updated()
+        u.dmesg618 += 'init-brownie: return mode: not enough room for the tree\n'
+        u.ramdisk_phase = None
+        i = self.make(u, way_back=True)
+        self.assertEqual(i.ramdisk_words(), '. It said: not enough room for the tree')
+        u.dmesg618 = ''
+        self.assertEqual(i.ramdisk_words(), '')
+
+    def test_a_release_that_expires_on_the_way_never_arms(self):
+        end = 1893456000                # 2030-01-01
+        for at in ('staged', 'armed', 'resume', 'resume requested', 'resume armed'):
+            with self.subTest(at=at):
+                self.backups = os.path.join(self.tmp, 'x' + at.replace(' ', ''))
+                u = self.updated()
+                i = self.make(u, way_back=True, hook_seconds=3)
+                now = [1000000]
+                i.wallclock = lambda: now[0]
+                if at == 'staged':
+                    real = i.stage_return
+                    i.stage_return = lambda *a: (real(*a), now.__setitem__(0, end))
+                elif at == 'armed':
+                    real = i.request_and_arm
+                    i.request_and_arm = lambda e: (real(e), now.__setitem__(0, end))
+                else:
+                    def stop(*a):
+                        raise KeyboardInterrupt
+                    if at == 'resume armed':
+                        i.follow_return = stop
+                    else:
+                        i.request_and_arm = stop
+                    with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+                        i.go()
+                    if at == 'resume requested':
+                        u.fs[inst.PHASE] = ('requested id=%s entry=wireless\n' % i.mid).encode()
+                    i = self.make(u, way_back=True, hook_seconds=3)
+                    i.wallclock = lambda: end
+                boots = u.boots
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Fail) as cm:
+                    i.go()
+                self.assertIn('expired', str(cm.exception))
+                self.assertEqual((u.boots, u.running), (boots, '618'))
+                for p in (inst.GATE, inst.PHASE, inst.RETURN_AUTH, inst.RETURN_TREE_TAR):
+                    self.assertFalse(u.has(p), p)
+                self.expires = '2031-01-01T00:00:00Z'
+                self.back_ok(u)
+                self.returned_state(u)
+                self.expires = '2030-01-01T00:00:00Z'
 
     def test_the_file_list_is_the_one_the_unit_makes(self):
         tar = os.path.join(self.tmp, 'links.tar.gz')
@@ -819,15 +1061,24 @@ class WayBackRefusals(Modes):
         u.fs[inst.WAYBACK + '/SHA256SUMS'] = u.fs[inst.WAYBACK + '/SHA256SUMS'].replace(b'0', b'1', 3)
         self.back_refused(u, 'keep your installer backup folder')
 
-    def test_no_pinned_loader_is_a_refusal(self):
-        u = self.moved()
-        i = self.make(u, way_back=True, hook_seconds=3)
-        i.a.expect_uboot_sha256 = None
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(Fail) as cm:
-                i.go()
-        self.assertIn('no sha256 pinned', str(cm.exception))
-        self.assertFalse(u.has(inst.GATE))
+    def test_the_loader_needs_no_pin_by_hand(self):
+        for other in (True, False):
+            u = self.moved()
+            if other:
+                inst.UBOOT_618_SHA256 = '0' * 64
+            i = self.make(u, way_back=True, hook_seconds=3)
+            i.a.expect_uboot_sha256 = None
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                if other:
+                    with self.assertRaises(Fail) as cm:
+                        i.go()
+                    self.assertIn('not the pinned 6.18 loader', str(cm.exception))
+                    self.assertFalse(u.has(inst.GATE))
+                else:
+                    i.go()
+                    self.returned_state(u)
+            inst.UBOOT_618_SHA256 = sha(T.UBOOT618)
+            self.backups = os.path.join(self.tmp, 'second')
 
     def test_a_loader_that_is_not_the_pinned_one_is_a_refusal(self):
         u = self.moved()

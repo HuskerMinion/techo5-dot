@@ -327,150 +327,107 @@ OS's own files on userdata are left as they were.
 
 ## Dot 4 on Linux 6.18
 
-`tools/install-brownie618.py` moves a Dot 4 that already has the standard TECHO5 install (`install-brownie.py`: Linux 4.9
-in slot B, stock Fire OS in slot A) to TECHO5 on Linux 6.18, **over Wi-Fi and SSH from your computer**. It needs no USB
-cable and no pads when everything goes well. Slot A (`uboot_a`, `boot_a`, `system_a`), `tee1`, `tee2`, `idme_nand`,
-`persist` and `misc` are never written. 6.18 goes into slot B: its loader, its kernel and its root filesystem, which is
-one SquashFS image in `system_b`.
+This moves a Dot 4 that already runs TECHO5 to Linux 6.18. It works over Wi-Fi from your computer. You don't open the Dot
+again and you don't need the USB wires.
 
-**Supported flash chip: only the Macronix MX35LF4G24AD.** The installer reads the chip's identity from the unit, read only,
-before anything else, and **refuses any other chip, and a chip it cannot identify**, with nothing changed. If yours is
-refused, nothing is wrong with it: it keeps running TECHO5 on 4.9. Please open an issue with the chip name it printed.
+**It has not run on a device yet.** I've only tested it against a simulated Dot. Don't use it until this line is gone.
 
-**This installer has never run on a device.** It is a first version for the one bench unit and then for reviewed units.
-The way back (`--way-back`) and the USB reinstall (`--usb-reinstall`) are written but have only run against a fake unit.
-Two parts are still missing: the installer channel for units that cannot keep a way back over the air, and the signed
-4.9 download; those cases stop with a message before anything is changed. Two steps (the loader write and the kernel write) can leave a unit that only a USB write brings back if power
-is lost in the middle of them: **keep the Dot plugged in the whole time.**
+Your settings, Home Assistant key and Fire OS in slot A stay as they are. You can go back to 4.9 later, also over Wi-Fi.
 
 ### Before you start
 
-- The unit runs the standard TECHO5 4.9 install from slot A's store, answers over SSH as root with your key, has been on
-  and healthy for a while, and runs a 4.9 release that honors the update lock and the gate (the installer checks).
-  Slot A must still be stock Fire OS (checked by hash). A unit that went back from 6.18 to 4.9 is also accepted, with
-  `--choose-618` (below).
-- Three files: the kernel FIT for `boot_b`, the `uboot_b` loader and the 6.18 root filesystem as **one SquashFS image**
-  (not a tarball), each pinned by its SHA-256. An unpinned file, or one whose hash differs, is never written.
-- About 300 MiB free on this computer for the backups, and room on the unit's `/data` for the 4.9 way-back files (about
-  22 MB, twice on a unit that went back) plus margins; the installer measures it.
+- The Dot runs TECHO5 from `install-brownie.py`, is up to date, and still has Fire OS in slot A.
+- SSH is on, and you have the key you installed it with.
+- Your computer has Python 3, `ssh` and about 300 MB free.
+- Plug the Dot in somewhere it can stay for half an hour. **Don't unplug it while the installer runs.** Losing power while it
+  writes the loader or the kernel means opening the Dot again and using USB.
+
+Only Dots with the Macronix MX35LF4G24AD flash chip are supported. The installer checks that first. If yours has another chip,
+it stops and changes nothing, and your Dot keeps working on 4.9. Please open an issue with the chip name it prints.
 
 ### Run it
 
+Try it without changing anything first:
+
 ```
-python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5 \
-    --kernel-fit boot-b.fit --uboot uboot-b.img --rootfs brownie618-rootfs.sqfs --rootfs-release 6.18.56 \
-    --expect-fit-sha256 <sha256> --expect-uboot-sha256 <sha256> --expect-rootfs-sha256 <sha256> \
-    --t49-bytes <bytes> --s49-new-bound <bytes> --dry-run
+git clone https://github.com/HuskerMinion/techo5-dot
+cd techo5-dot
+python3 tools/install-brownie618.py --host <the Dot's address> --ssh-key ~/.ssh/id_ed25519 --dry-run
 ```
 
-`--dry-run` does every read-only check and writes nothing, on the unit or on your computer. Run it first, then the same
-command without `--dry-run`. It asks once; type `INSTALL`. It prints one "space report" line (storage figures only, no
-serial, address or name); please paste it into the pinned issue if you are asked.
+If that ends without an error, run it again without `--dry-run`. It asks you to type `INSTALL`. Then it backs up the Dot,
+downloads and checks the release, writes 6.18 and restarts the Dot twice. It tells you when it's done.
 
-What it does, stopping at the first thing that is not right:
+Keep the `backups` folder. You need it to go back to 4.9.
 
-0. **Gate and checks.** First a gate file on the unit (`migrating-618`) and every write under the shared update lock, so
-   no other updater can run meanwhile; then the read-only checks (standard 4.9 layout or a unit that went back, chip,
-   13 volumes, UBI health, no stale 6.18 records, slot A and the TEEs proved intact, free space), the typed question, the
-   backups, and the way-back set on the unit. Only then does the gate say `go`.
-   **Backups** go to `backups/dot4-<id>/original/` (the id is a short hash of the serial, never the serial): the full
-   images of `system_b`, `uboot_b`, `boot_b` and `misc`, the store records, an archive of the settings and keys, and
-   `recovery-b/`, the unit's own 4.9 boot files for a USB recovery. The first set is never written again; a later run
-   makes `set-2` beside it. **Keep this folder.**
-1. `uboot_b` gets the 6.18 loader, read back in full. (Skipped on a unit that went back: it already has it.)
-2. The unit reboots into 4.9 under the 6.18 loader, and the installer waits for a new boot of 4.9 from slot A.
-3. `system_b` gets the 6.18 root filesystem image, read back in full.
-4. The store records, each read back: the image's `.meta` first, then the 6.18 marker, the slot state and the tries
-   record. 4.9 ignores them.
-5. `boot_b` gets the 6.18 kernel, read back in full.
-6. The active slot becomes b.
-7. It reboots and waits for 6.18 (a new boot id).
-8. It checks 6.18: the root is a read-only image under a read-write overlay on RAM, backed by the `system_b` volume that
-   matches the image's hash; userdata is read-write; kernel and ABI; no write-verify failures; counters 0; no bad blocks;
-   NAND ECC 12/9; the one expected lock self-test line; the daemon running; the way-back set verified again.
-9. The gate is removed last.
+If it stops, read what it says and run the same command again. It picks up where it stopped. If it says `FREEZE`, don't
+unplug the Dot and don't try again. Open an issue with what it printed, and leave out your Wi-Fi name, keys and addresses.
 
-Every write is read back; any result it cannot explain is a `FREEZE` (no retry, no revert, the gate stays). Ctrl-C does
-nothing while it writes. **`misc` is read and verified after every step and never written.**
+### Go back to 4.9
 
-If the unit has no room for the 4.9 way-back files beside 6.18 (the installer measures this, counting the files it is about
-to write), it says, before it writes anything: "This Dot 4 does not have room for any way back to 4.9 after this update.
-Going back would need a full reinstall over USB from a computer. A full USB reinstall on a nearly full unit has not been
-shown to work yet." It needs `--accept-usb-only` (or typing `USB-ONLY`). The files are then dropped at the end and the
-unit records `return-49-mode` as `usb-only`.
+```
+python3 tools/install-brownie618.py --host <the Dot's address> --ssh-key ~/.ssh/id_ed25519 --way-back
+```
 
-`--t49-bytes` and `--s49-new-bound` (the signed 4.9 tree asset and the new tree's bound, from the release manifest) are
-required for that measurement; the installer has no built-in guess.
+Type `GO-BACK` when it asks. Run it from the same folder, because it uses your backup. If the Dot no longer has its own
+4.9, the installer downloads a signed 4.9 release and sends it over. If it stops, run it again.
 
-### If updates left TECHO5 in two slots
+To move to 6.18 again later, add `--choose-618` to the first command. It asks for `CHOOSE-6.18`.
 
-An update from Home Assistant can leave the Dot running its second slot, or keep the older version there. The move needs
-TECHO5 in slot a only, so the installer sorts that out first. It asks you to type `ONE-SLOT`.
+### When it says something else
 
-If the Dot runs slot b, the version it runs goes to slot a and the Dot restarts once. That takes about five minutes. Slot b
-stays until the Dot has started healthy from slot a, so if anything goes wrong it goes back to slot b. Then the other version
-is removed. You can't roll back to that one any more.
+| What it says | What to do |
+|---|---|
+| Asks for `ONE-SLOT` | An update left TECHO5 in both of its slots. Type it, and the installer first tidies that up. It can take five minutes and a restart, and you can't roll back to the older version afterward. `--one-slot` does only this part. |
+| Asks for `USB-ONLY` | The Dot has no room to keep a way back to 4.9. If you go on, going back means a full reinstall over USB, and that hasn't been shown to work on a nearly full Dot. Free some space first if you can. |
+| Not enough room | Remove add-ons or logs from the Dot and run it again. |
+| `Add --release dot-v...` | A newer release came out after you started. Add what it says, so it finishes with the same files. |
+| Stopped during the backup | Run it with `--release-gate`, delete the unfinished folder under `backups` and start again. |
+| Records from an earlier 6.18 install | Run it again with `--reset-stale-618`. It removes them after the backup is checked. |
+| The release expired | Check your computer's clock, then run it again. |
 
-To do only this part and stay on 4.9, add `--one-slot`. A dry run tells you if your Dot needs it. The free space is measured
-after it, so do another dry run then if you want to see the figures. That also means the notice about having no room for the
-way back can come after the other version is gone. To see it first, run `--one-slot`, then a dry run.
+Changed your mind partway? `--abort` puts everything back, as long as the kernel hasn't been written yet. After that, finish
+the move and then use `--way-back`.
 
-### After a stop, `--release-gate`, `--abort`
+### If 6.18 doesn't start
 
-Run the same command again: a gate left on the unit says where the run stopped, and the run resumes from there (after `go`,
-step by step, deciding each step by reading the unit back). **`--release-gate`** removes the gate of a run that never reached
-`go` (nothing had been written to a volume); in `go` or later it is never allowed. **`--abort`**, on 4.9 and only while
-`boot_b` was not written, puts `system_b`, `uboot_b` and the store records back from the backup, removes the way-back set
-and the gate. After step 5 started it refuses; a rerun resumes instead. If a volume write was cut in the middle, `--abort` must check it against the files the move wrote: run the same command plus `--abort` (the three files, their pins and `--rootfs-release`).
+- Don't keep unplugging it.
+- Keep the whole `backups` folder and what the installer printed.
+- Open an issue. There is no tested USB rescue for this yet. The 4.9 boot files for one are in `recovery-b` in your backup.
 
-Stale 6.18 records from an earlier install or a USB reinstall (`slot-volumes-618`, `slots/*.meta`, `slots/a.img`,
-`update-618/`, `return-49/`, `way-back-4.9/` and the others of the design's list L) make the installer refuse. After the
-backup verifies, `--reset-stale-618` removes them. A unit that went back keeps `way-back-4.9/` legitimately.
+### Reference
 
-### A unit that went back to 4.9
+What it writes, in this order. Every write is read back, and it stops at the first thing that isn't right.
 
-Run with `--choose-618`; it needs the original backup and the way-back set, writes a new backup set beside the original,
-skips the loader write, and asks you to type `CHOOSE-6.18` (`--yes` does not answer it). `--finish-choice` finishes the
-move after 6.18 answers if the run was stopped after step 7. The unit's old way-back files are replaced only at the end.
+| Step | What |
+|---|---|
+| 0 | A gate file on the Dot (`migrating-618`) so nothing else updates it, the checks, the backups, and the 4.9 way-back files on the Dot |
+| 1 | `uboot_b`: the 6.18 loader. It's made on your computer from the Dot's own loader, and it must match a known hash |
+| 2 | A restart, still on 4.9 |
+| 3 | `system_b`: the 6.18 root filesystem, one SquashFS image |
+| 4 | The store's records for slot b |
+| 5 | `boot_b`: the 6.18 kernel |
+| 6 | Slot b becomes active |
+| 7 | The restart into 6.18 |
+| 8 | Checks on 6.18: the root filesystem, the storage and its error counters, the kernel, the daemon, the way-back files |
+| 9 | The gate is removed |
 
-### If 6.18 does not start
+`uboot_a`, `boot_a`, `system_a`, `tee1`, `tee2`, `idme_nand`, `persist` and `misc` are never written.
 
-If boot_b was written and 6.18 does not answer, or answers but is unhealthy:
+Backups go to `backups/dot4-<id>/original`. The id is a short hash, not the serial number. A later run makes `set-2` beside
+it and never changes the first one.
 
-- Do not power-cycle in a loop. Keep the whole `backups/dot4-<id>/` folder and the installer's output.
-- **There is no public USB rescue yet.** The USB loader behind `install-brownie.py` takes at most 30 MiB per download;
-  `recovery-b/` holds the small 4.9 boot files for it, but the route is not tested. Open an issue with the output
-  (leave out your Wi-Fi name, keys and addresses) rather than guessing.
-- Every rescue is USB until the 6.18 rescue from userdata passes its tests (design section 8). After that a 6.18 that boots
-  gets a rescue network from the live Wi-Fi and key files on userdata; if userdata does not mount there is none, only the
-  USB console.
-- When the store's records are a mix of old and new and `system_b` has no rescue payload, 4.9 may not bring up Wi-Fi or SSH
-  at all; that case may need the board's serial console. Do not count on SSH.
+| Option | What it's for |
+|---|---|
+| `--release dot-v...` | Another release than the latest |
+| `--kernel-fit`, `--rootfs`, `--rootfs-release` | Your own build. Both files need their hash (`--expect-fit-sha256`, `--expect-rootfs-sha256`) and you also give `--t49-bytes` and `--s49-new-bound` |
+| `--uboot`, `--expect-uboot-sha256` | Your own loader |
+| `--finish-choice` | Finishes a `--choose-618` run that stopped after the last restart |
+| `--usb-reinstall` | A full 4.9 reinstall over USB for a Dot with no way back. It has only run against a simulated Dot |
 
-### Going back from 6.18 (`--way-back`)
-
-`--way-back` needs your backup folder (`backups/<unit-id>/`), the same one the move made. It puts the 4.9 boot image
-from that folder in place, reboots the unit into the boot ramdisk's return mode, and finishes on 4.9: it restores the
-rescue payload and removes the 6.18 records. If it stops, run it again; it picks up from the phase file on the unit.
-Slot A, `misc` and the TEEs are never written.
-
-For whoever writes the unit's own 4.9 hook: the installer writes the phase `on-49 ... by=installer` when no hook moved
-the return on within `--hook-seconds`. The hook must skip a phase marked `by=installer` and must never write `system_b`
-while it is there. An `on-49` without that mark is the hook's own; the installer then only waits for `payload-restored`.
-
-TODO(U16): while `return-49/payload-write` exists, the 4.9 init should skip the payload copy. A cut write leaves the UBI update
-marker on `system_b`, and the init's mount through `/dev/ubiblock` then fails with block I/O and SquashFS errors. Those lines do not
-count as storage errors for the installer. Character-device reads of a marked volume log `vol_cdev_read: damaged volume, update marker
-is set`; the installer does not count that exact line either when it handles a known cut (and only then). Any other UBI error still stops it. A slot a boot
-gets its Wi-Fi modules, firmware, DSP firmware and SSH config from the store on userdata, not from the payload, so the unit stays
-reachable over SSH after a cut payload write. Only the rescue (no slot) needs the payload for the network.
-
-### USB reinstall (`--usb-reinstall`)
-
-For a unit with no room for any way back. It checks free space first (no credit for what the cleanup will free), then
-writes `boot_b`, `system_b`, `uboot_b` and `misc` over USB like `install-brownie.py`, removes the stale 6.18 records,
-checks free space again, and pushes the 4.9 root filesystem. If it stops after the flash, run it again: it sees the
-recorded flash and goes on from the cleanup. A full USB reinstall on a nearly full unit has not been shown to work yet.
+For the unit's own 4.9 hook, which isn't written yet: the installer marks the phase `on-49 ... by=installer` when no hook
+moved the return on within `--hook-seconds`. A hook must skip a phase with that mark and must not write `system_b` while it's
+there. While `return-49/payload-write` exists, the 4.9 init should skip the payload copy.
 
 ## Going back
 

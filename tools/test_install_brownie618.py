@@ -92,10 +92,11 @@ def misc_record(a=0xBE, b=0xBF):
     return bytes(r)
 
 
-UBOOT49 = fit(2000, 'U49')
-BOOT49 = fit(5000, 'K49')
+# as the build tools make them: filled up to 4 KiB with zeros behind the FIT
+UBOOT49 = fit(2000, 'U49').ljust(4096, b'\0')
+BOOT49 = fit(5000, 'K49').ljust(8192, b'\0')
 PAYLOAD = sqfs(3000, 'payload').ljust(4096, b'\0')
-UBOOT618 = fit(4000, 'U618')
+UBOOT618 = fit(4000, 'U618').ljust(4096, b'\0')
 BOOT618 = fit(9000, 'K618')
 IMAGE618 = sqfs(12000, 'rootfs618')
 
@@ -614,6 +615,10 @@ class FakeUnit:
         m = re.fullmatch(r'head -c (\d+) (\S+)', cmd)
         if m:
             return bytes(self.vols[self.dev_name(m.group(2))][:int(m.group(1))])
+        m = re.fullmatch(r'tail -c \+(\d+) (\S+) \| head -c (\d+)', cmd)
+        if m:
+            at = int(m.group(1)) - 1
+            return bytes(self.vols[self.dev_name(m.group(2))][at:at + int(m.group(3))])
         m = re.fullmatch(r"tail -c \+(\d+) (\S+) \| tr -d '\\377' \| wc -c", cmd)
         if m:
             tail = bytes(self.vols[self.dev_name(m.group(2))][int(m.group(1)) - 1:])
@@ -694,18 +699,19 @@ class Base(unittest.TestCase):
                 f.write(b)
             self.paths[k] = p
         self.pins = {'uboot': sha(UBOOT618), 'fit': sha(BOOT618), 'rootfs': sha(IMAGE618)}
-        saved = (inst.PINS_FILE, inst.GATE_RELEASE_MIN, dict(inst.STOCK_A), inst.STANDARD_UBOOT_B_SHA256)
+        saved = (inst.PINS_FILE, inst.GATE_RELEASE_MIN, dict(inst.STOCK_A), inst.STANDARD_UBOOT_B_SHA256, inst.UBOOT_618_SHA256)
         inst.PINS_FILE = os.path.join(self.tmp, 'no-pins.txt')
         inst.GATE_RELEASE_MIN = (1, 0, 0)
         inst.STOCK_A.clear()
         inst.STOCK_A['test'] = {n: (sha(n.encode()[:8].ljust(8, b'_')), 8) for n in ('uboot_a', 'boot_a', 'system_a')}
         inst.STANDARD_UBOOT_B_SHA256 = sha(UBOOT49)
+        inst.UBOOT_618_SHA256 = sha(UBOOT618)
 
         def restore():
             inst.PINS_FILE, inst.GATE_RELEASE_MIN = saved[0], saved[1]
             inst.STOCK_A.clear()
             inst.STOCK_A.update(saved[2])
-            inst.STANDARD_UBOOT_B_SHA256 = saved[3]
+            inst.STANDARD_UBOOT_B_SHA256, inst.UBOOT_618_SHA256 = saved[3:]
         self.addCleanup(restore)
         self.backups = os.path.join(self.tmp, 'backups')
 
@@ -977,8 +983,63 @@ class Pins(Base):
             f.write(big)
         self.refused(FakeUnit(), 'system_b holds at most', expect_rootfs_sha256=sha(big))
 
+    def test_one_file_without_the_other_is_refused(self):
+        for name in ('kernel_fit', 'rootfs'):
+            u = FakeUnit()
+            i = self.make(u)
+            setattr(i.a, name, None)
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Fail) as cm:
+                i.go()
+            self.assertIn('together', str(cm.exception))
+            self.assertEqual(u.cmds, [])
+
     def test_release_name_checked(self):
         self.refused(FakeUnit(), 'release name', rootfs_release='bad name!')
+
+
+class Images(Base):
+    def test_the_length_of_an_image_takes_the_fill_in(self):
+        ff = b'\xff' * 3000
+        for n, image, want in ((4096, fit(4096, 'x'), 4096), (5000, fit(5000, 'x'), 5000), (5000, fit(5000, 'x') + b'\0' * 3192, 8192),
+                               (4090, fit(4090, 'x') + b'\0' * 6, 4096)):
+            u = FakeUnit()
+            u.vols['boot_b'] = bytearray((image + ff * 20)[:SIZES['boot_b']].ljust(SIZES['boot_b'], b'\xff'))
+            i = self.make(u)
+            v = i.discover()['boot_b']
+            self.assertEqual(i.image_length(v), want, n)
+            self.assertTrue(i.ff_tail(v, want))
+        u.vols['boot_b'][:4] = b'none'
+        self.assertIsNone(i.image_length(v))
+
+    def test_data_behind_the_fill_is_refused(self):
+        u = FakeUnit()
+        u.vols['uboot_b'][4100] = 0
+        self.refused(u, 'not a loader image')
+
+    def loader(self):
+        """Made-up loaders related as the real ones are."""
+        n, (at, old, new), (start, size) = 6000, (0x80, '0011223344556677', '8899aabbccddeeff'), (0x40, 5000)
+        b = bytearray(fit(n, 'U49').ljust(8192, b'\0'))
+        b[at:at + 8] = bytes.fromhex(old)
+        b[5500:5532] = hashlib.sha256(bytes(b[start:start + size])).digest()
+        c = bytearray(b)
+        c[at:at + 8] = bytes.fromhex(new)
+        c[5500:5532] = hashlib.sha256(bytes(c[start:start + size])).digest()
+        for k, v in (('UBOOT_618_PATCH', (at, old, new)), ('UBOOT_PAYLOAD', (start, size)), ('UBOOT_HASH_AT', 5500),
+                     ('STANDARD_UBOOT_B_SHA256', sha(bytes(b))), ('UBOOT_618_SHA256', sha(bytes(c)))):
+            self.addCleanup(setattr, inst, k, getattr(inst, k))
+            setattr(inst, k, v)
+        return bytes(b), bytes(c)
+
+    def test_the_new_loader_is_made_from_the_old_one(self):
+        old, new = self.loader()
+        for raw in (old, old + b'\xff' * 9000, new, new + b'\xff' * 9000):
+            self.assertEqual(inst.make_uboot_618(raw), new)
+        for raw in (b'', b'\xff' * 9000, old[:4000], old[:200] + b'x' + old[201:]):
+            self.assertIsNone(inst.make_uboot_618(raw))
+        inst.UBOOT_618_SHA256 = '0' * 64
+        with self.assertRaises(Fail):
+            inst.make_uboot_618(old)
 
 
 class PreflightRefusals(Base):
@@ -1870,7 +1931,7 @@ class Boot8(Base):
         self.assertIn('FAIL root is a read-only image under a read-write overlay', out.getvalue())
 
     def test_faults_and_abi(self):
-        for attr, val in (('abi', '9'), ('bad_peb', '1')):
+        for attr, val in (('abi', '0'), ('bad_peb', '1')):
             u = FakeUnit()
             setattr(u, attr, val)
             with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
@@ -2982,7 +3043,7 @@ class Review3(Base):
     def test_abort_without_inputs_refuses_plainly_when_a_volume_is_unknown(self):
         u = self.cut_before_vol('system_b', 'before')
         u.vols['system_b'][5:30] = b'garbage-not-a-prefix-x'
-        for drop in (('uboot', 'kernel_fit', 'rootfs'), ('rootfs',), ('uboot',)):
+        for drop in (('uboot', 'kernel_fit', 'rootfs'), ('rootfs',), ('kernel_fit',)):
             a = self.args(abort=True)
             for d in drop:
                 setattr(a, d, None)
@@ -2992,7 +3053,7 @@ class Review3(Base):
                 with self.assertRaises(Fail) as cm:
                     inst.Install(a, u, sleep=lambda x: None, wallclock=lambda: 1000000).go()
             self.assertNotIsInstance(cm.exception, Freeze)
-            self.assertRegex(str(cm.exception), '--uboot, --kernel-fit, --rootfs|all of')
+            self.assertRegex(str(cm.exception), 'with the same --kernel-fit, --rootfs|together')
             self.assertEqual(len(u.writes), n)
             self.assertNotIn('FREEZE:', err.getvalue())
         a = self.args(abort=True, dry_run=True)

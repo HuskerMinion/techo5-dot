@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Move an Echo Dot 4th gen (brownie, MT8512, SPI NAND, UBI) from TECHO5 on Linux 4.9 to TECHO5 on Linux 6.18.
 
-    python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5 \\
-        --kernel-fit boot-b.fit --uboot uboot-b.img --rootfs brownie618-rootfs.sqfs --rootfs-release 6.18.56 --dry-run
-    python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5 --kernel-fit ... --uboot ... --rootfs ...
+    python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5 --dry-run
+    python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5
     python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5 --abort
     python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5 --release-gate
-    python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5 --way-back --expect-uboot-sha256 <hash>
+    python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5 --way-back
     python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5 --usb-reinstall --rootfs-tar brownie-rootfs.tar.gz \\
         --firebreak ../firebreak --laser-os-builder ../laser-os-builder --s49-new-bound <bytes>
+
+The kernel and the root filesystem come from the signed release (--release, or your own with --kernel-fit and --rootfs). The 6.18
+loader is made from the unit's own, on this computer.
 
 The unit must already run the standard TECHO5 4.9 install (install-brownie.py: 4.9 in slot B, stock Fire OS in
 slot A, TECHO5's root filesystem in the store on userdata) with SSH on, so that this computer can reach it as
@@ -74,13 +76,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import Fail, Release, default_dir, fail, interactive, note, run_main, step, verify_manifest  # noqa: E402
 
 REPO = 'HuskerMinion/techo5-dot'
-# TODO(release): the names the release publishes these files under. Mirror install-cronos618.py: the kernel FIT
-# and the uboot_b image become signed release assets (techo5lib.Release.asset), the root filesystem image the
-# manifest's rootfs entry. Until a release names them, pass --kernel-fit/--uboot/--rootfs and pin them.
-KERNEL_ASSET = 'techo5-boot-brownie618-%s.fit'      # TODO(release): final name
-UBOOT_ASSET = 'techo5-uboot-brownie618-%s.img'      # TODO(release): final name
+# What a release calls the 6.18 files: the kernel FIT is one of its signed assets, the root filesystem image the manifest's rootfs
+# entry. The loader is not in it (see UBOOT_618_SHA256).
+KERNEL_ASSET = 'techo5-boot-brownie618-%s.fit'
 ROOTFS_KEY_49 = 'arm-brownie'                        # the 4.9 system's key in the release manifest
-ROOTFS_KEY = 'arm64-brownie618'                     # TODO(release): final manifest rootfs key
+ROOTFS_KEY = 'arm64-brownie618'                     # the 6.18 image's key there (echod's image618.go)
 PINS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'brownie618-pins.txt')
 PIN_KINDS = ('uboot', 'fit', 'rootfs')
 
@@ -107,8 +107,15 @@ MISC_A_STANDARD = 0xBE               # priority 14, 3 tries, good
 MISC_B_STANDARD = (0xBF, 0x8F)       # what install-brownie.py writes (0xBF) and what the bench read after its own move (0x8F)
 
 # The loader install-brownie.py writes to uboot_b ("techo5b", its pinned hash, install-brownie.py LOADERS). The
-# image's length is the FIT's own total size; the rest of the volume is 0xff.
+# image is the FIT, filled up to 4 KiB with zeros; the rest of the volume is 0xff.
 STANDARD_UBOOT_B_SHA256 = '34fa7cfedffe053d87a39ebef860b12610ba68bd750ec42619f65bbe9ab9a13a'
+# The 6.18 loader is that one with one more change (U-Boot takes the TECHO5 kernel's FIT), so it is made on this computer from the
+# Dot's own copy and never downloaded: it is Amazon's code. (offset, old bytes, new bytes) in the image, then the payload the
+# FIT's hash covers and where that hash is. The result must be, byte for byte, the loader 6.18 was brought up on.
+UBOOT_618_SHA256 = '534cd33a5fc2e4b2d32379ae33e7c59b506f52f4e9b3c0a00f1b1d4baaa761a5'
+UBOOT_618_PATCH = (0x14A2C, 'fd7bbfa9800700d0', '20008052c0035fd6')
+UBOOT_PAYLOAD = (0xCC, 968264)
+UBOOT_HASH_AT = 0xEC79C
 # The stock Fire OS images in slot A, per Fire OS build: {build: {volume: (sha256, length)}}. A standard 4.9 install leaves Fire OS
 # on slot A at whatever build the user had, so slot A passes when all three volumes match ONE build here. The hash is over the
 # image's own length (what the OTA wrote); the rest of the volume must read 0xff. Taken from the OTA files of builds 8349 (NS6575)
@@ -194,6 +201,7 @@ MB = 1000 * 1000
 GROWTH_RESERVE = 10 * MB
 RETRY_MARGIN = 1 * MB
 MARGIN = 8 * MIB + RETRY_MARGIN
+STAGING_SLACK = 2 * MIB
 
 # One slot (5.0): the running release's tree is put in slot a from slot b. The folders a running system does not write to are
 # hard linked, as the daemon's delta updates do, the rest is copied, so it takes about 6 MB and no download.
@@ -419,6 +427,25 @@ def tree_credit(logical):
     half is a low figure for them. Never more than OLD_TREE_CREDIT_MAX: files a user added to slot a can compress far
     better, and neither they nor a larger new release may raise the credit."""
     return min(logical // 2, OLD_TREE_CREDIT_MAX)
+
+
+def make_uboot_618(raw):
+    """The 6.18 loader out of `raw`, which starts with either loader of a Dot 4 on TECHO5; None when it is neither."""
+    raw = raw[:align(fit_length(raw[:8]) or 0)]
+    if sha256_bytes(raw) == UBOOT_618_SHA256:
+        return raw
+    if sha256_bytes(raw) != STANDARD_UBOOT_B_SHA256:
+        return None
+    at, old, new = UBOOT_618_PATCH
+    old, new, b = bytes.fromhex(old), bytes.fromhex(new), bytearray(raw)
+    if b[at:at + len(old)] != old:
+        fail('the 4.9 loader does not have the expected bytes; no 6.18 loader was made')
+    b[at:at + len(new)] = new
+    start, size = UBOOT_PAYLOAD
+    b[UBOOT_HASH_AT:UBOOT_HASH_AT + 32] = hashlib.sha256(bytes(b[start:start + size])).digest()
+    if sha256_bytes(bytes(b)) != UBOOT_618_SHA256:
+        fail('the 6.18 loader made from this Dot\'s own does not come out as the known one; nothing was changed')
+    return bytes(b)
 
 
 def align(n, a=4096):
@@ -657,12 +684,14 @@ def parse_return_mode(text):
 # What 4.9 itself rewrites in slot a while it boots (boot.sh adds its service users to etc/passwd and etc/group) and the directories
 # it writes runtime state and logs into. The tree is compared strictly BEFORE the reboot (here and in the ramdisk, before 4.9 can write);
 # on 4.9 only these may differ. The list comes from reading boot.sh, not from a unit: a device read can add to it.
-TREE_REWRITTEN = ('etc/passwd', 'etc/group')
+TREE_REWRITTEN = ('etc/passwd', 'etc/group', 'etc/resolv.conf', '.ash_history', 'root/.ash_history')
 TREE_VOLATILE = ('var/', 'tmp/', 'run/')
 
 
-def tree_drift(recorded, now):
-    """Paths where the tree now differs from the recorded list, apart from the ones a 4.9 boot rewrites or adds."""
+def tree_drift(recorded, now, fresh=False):
+    """Paths where the tree now differs from the recorded list, apart from the ones a 4.9 boot rewrites or adds. A `fresh` tree came
+    out of a release and has booted once since the ramdisk compared all of it with the signed list: that boot added its own files
+    and put links to the store and /data in place of some folders (boot.sh), so there only what the release had is looked at."""
     def parse(b):
         out = {}
         for ln in b.decode('utf-8', 'replace').splitlines():
@@ -677,6 +706,13 @@ def tree_drift(recorded, now):
         return out
     a, b = parse(recorded), parse(now)
     ok = lambda p: p in TREE_REWRITTEN or p.startswith(TREE_VOLATILE)
+    if fresh:
+        linked = {p for p, v in b.items() if v.startswith(('l /store/techo5/', 'l /data/'))}
+
+        def moved(p):
+            parts = p.split('/')
+            return any('/'.join(parts[:i]) in linked for i in range(1, len(parts) + 1))
+        return sorted(p for p in a if a[p] != b.get(p) and not ok(p) and not moved(p))
     return sorted(p for p in set(a) | set(b) if a.get(p) != b.get(p) and not ok(p))
 
 
@@ -798,11 +834,9 @@ class ReturnFront:
         pins.update(load_pins(a.pins) if a.pins else {})
         if a.expect_uboot_sha256:
             pins['uboot'] = a.expect_uboot_sha256.lower()
-        if not re.fullmatch(r'[0-9a-f]{64}', pins.get('uboot', '')):
-            fail('no sha256 pinned for the 6.18 loader (use --expect-uboot-sha256 or a pins file): the way back checks that '
-                 'uboot_b still holds it')
+        pins.setdefault('uboot', UBOOT_618_SHA256)
         v = self.vols['uboot_b']
-        ul = fit_length(self.head(v, 8))
+        ul = self.image_length(v)
         return ul is not None and ul <= UBOOT_SLOT_LIMIT and self.remote_sha(v['dev'], ul) == pins['uboot']
 
     def slot_a_state(self):
@@ -942,7 +976,7 @@ class ReturnFront:
                                                                                        mb(f_bytes + m - a_now)))
         if entry == 'streamed' and not reuse:
             if self.a.s49_new_bound is None:
-                fail('--s49-new-bound is needed: it comes from the signed 4.9 manifest (U40), which this installer cannot read yet')
+                fail('--s49-new-bound is needed: it is the tree_flash_bytes of the 4.9 release\'s signed manifest')
             need = f_bytes + self.a.s49_new_bound + m
             if a_now + rc < need:
                 fail('not enough room for the 4.9 tree after the old slot a is gone (check P2): %s free plus %s the %s step '
@@ -951,7 +985,8 @@ class ReturnFront:
         if entry == 'wireless' and not reuse:
             # The tarball stays on the unit until 4.9 runs, beside the unpacked tree. The second check is the ramdisk's own
             # (rp_space_ok): only a finished slot image gives its room back.
-            tar, m = os.path.getsize(self.dl['tar']), MARGIN + GROWTH_RESERVE
+            # The small files beside the tarball and what UBIFS adds come out of STAGING_SLACK, so the ramdisk does not find less room.
+            tar, m = os.path.getsize(self.dl['tar']) + STAGING_SLACK, MARGIN + GROWTH_RESERVE
             after = a_now - f_bytes - tar + (rc if state == 'S3' else 0)
             need = self.dl['entry']['tree_flash_bytes'] + m
             short = max(f_bytes + tar + m - a_now, need - after)
@@ -964,12 +999,13 @@ class ReturnFront:
         if GATE_RELEASE_MIN is None:
             fail('no 4.9 release is known yet that can finish the way back (TODO U10); nothing was changed')
         self.say('getting the 4.9 system')
-        rel = self.RELEASE(REPO, self.a.release, self.a.work)
+        rel = self.RELEASE(REPO, self.a.release or 'latest', self.a.work)
         self.manifest_fresh(rel.manifest)
         entry = self.signed_49(rel.manifest)
         path = rel.rootfs(ROOTFS_KEY_49)
         if os.path.getsize(path) != entry['size']:
             fail('the 4.9 system of %s is not the size its signed manifest says; nothing was changed' % rel.version)
+        self.staged_manifest = rel.manifest
         self.dl = {'raw': rel.raw, 'sig': rel.sig, 'entry': entry, 'tar': path, 'list': tree_list_from_tar(path), 'version': rel.version}
         note('TECHO5 %s on Linux 4.9: %s to send' % (rel.version, mb(entry['size'])))
 
@@ -1045,9 +1081,21 @@ class ReturnFront:
             self.cancel_return(quiet=True)
             raise
 
+    def still_fresh(self):
+        """The last looks at the expiry of a staged download: before the return is armed and before the restart. The boot ramdisk has no
+        clock, and once slot a is touched finishing is the only safe way."""
+        if self.staged_manifest is None:
+            return
+        try:
+            self.manifest_fresh(self.staged_manifest)
+        except Fail as e:
+            self.cancel_return(quiet=True)
+            fail('%s. The staging was removed; nothing was destroyed. Run it again to download the current release' % e)
+
     def request_and_arm(self, entry):
         """slotctl return49 for the wireless entry (it reads the mode first, checks the assets and slot b, writes requested then
         armed). The streamed entry writes the two phases itself: slotctl refuses an installer-only unit, by design."""
+        self.still_fresh()
         if entry == 'wireless':
             rc = self.locked('slotctl return49', 'slotctl return49', guard=self.rguard(('active',), None))
             if rc != 0:
@@ -1073,6 +1121,12 @@ class ReturnFront:
         self.rgate = None
 
     # --- following the unit
+    def ramdisk_words(self):
+        """What the boot ramdisk said about the return last, from the kernel log of this boot."""
+        rc, out = self.sh_rc('dmesg')
+        said = re.findall(r'init-brownie: return mode: (.*)', out.decode('utf-8', 'replace')) if rc == 0 else []
+        return '. It said: ' + said[-1].strip() if said else ''
+
     def follow_return(self, entry):
         self.wrote = True
         old = self.boot_id()
@@ -1080,7 +1134,8 @@ class ReturnFront:
             fail('could not read the boot id before the reboot; not rebooting')
         self.say('rebooting into the return mode')
         self.verify_misc_same('before the reboot')
-        self.restart(guard=self.rguard(('active',), 'any'))
+        self.still_fresh()
+        self.restart(guard=self.rguard(('active',), ('armed',)))
         self.wait_boot(old, '', 'reboot into the return mode')
         un = self.kernel() or ''
         if un.startswith('4.9.'):
@@ -1091,7 +1146,7 @@ class ReturnFront:
         g, ph = self.read_gate(), self.read_phase()
         if g is None and ph is None:
             fail('the unit started 6.18 again and ended the return before touching anything (the boot ramdisk canceled it; '
-                 'nothing was destroyed). It can be started again with --way-back')
+                 'nothing was destroyed)%s. It can be started again with --way-back' % self.ramdisk_words())
         if ph is not None and ph[0] == 'armed':
             if ph[1].get('entry') == 'streamed':
                 return self.stream_tree()
@@ -1186,7 +1241,8 @@ class ReturnFront:
             if sha256_bytes(raw) != auth.get('manifest_sha256'):
                 fail('the staged release manifest is not the one the return authorization names; nothing was changed')
             verify_manifest(raw, sig)
-            if GATE_RELEASE_MIN is None or self.file_sha(RETURN_TREE_TAR) != self.signed_49(json.loads(raw.decode('utf-8')))['sha256']:
+            self.staged_manifest = json.loads(raw.decode('utf-8'))
+            if GATE_RELEASE_MIN is None or self.file_sha(RETURN_TREE_TAR) != self.signed_49(self.staged_manifest)['sha256']:
                 fail('the staged 4.9 system is not the one the release signed; nothing was changed')
 
     # --- 4.9 side (design 9.2); TODO(U16): the unit's own resume hook is not built, the installer does what it would
@@ -1208,7 +1264,7 @@ class ReturnFront:
         # a downloaded tree has no list in the backup folder: the ramdisk wrote this one from the signed tarball
         if auth.get('kind') != 'manifest' and want != self.wb['tree.list']:
             freeze('the staged tree list is not the one in your backup folder')
-        bad = tree_drift(want, self.tree_listing())
+        bad = tree_drift(want, self.tree_listing(), fresh=auth.get('kind') == 'manifest')
         if bad:
             freeze('the 4.9 tree in slot a differs from the recorded one beyond what a 4.9 boot rewrites: %s' % ', '.join(bad[:5]))
 
@@ -1496,7 +1552,7 @@ class UsbRoute:
             if getattr(a, flag):
                 fail('--usb-reinstall does not go with %s' % name)
         if a.s49_new_bound is None:
-            fail('--s49-new-bound is needed: it comes from the signed 4.9 manifest (U40), which this installer cannot read yet')
+            fail('--s49-new-bound is needed: it is the tree_flash_bytes of the 4.9 release\'s signed manifest')
         usb = self.usb_transport()
         pub = name = None
         if not self.dry:
@@ -1743,6 +1799,8 @@ class Install(ReturnFront, UsbRoute):
         self._lost = False
         self.pending = set()
         self.faults = {}
+        self.from_release = False
+        self.staged_manifest = None # the manifest a downloaded 4.9 system came with
         self.dl = None              # the downloaded 4.9 system of a wireless way back that needs one
         self.owns_gate = False      # this run opened the gate or took it over; only then may its clean-up remove it
         self.keep_trial = False     # the gate was taken over from another run, or this run put slot a on trial
@@ -1813,6 +1871,20 @@ class Install(ReturnFront, UsbRoute):
         if rc != 0 or len(raw) != n:
             fail('could not read the first %d bytes of %s' % (n, vol['name']))
         return raw
+
+    def image_length(self, vol):
+        """How long the image in a FIT volume is, or None when it holds no FIT. The build tools fill an image up to 4 KiB with zeros
+        behind the FIT's own length, and that fill is part of what was written and hashed; what follows it is 0xff (ff_tail)."""
+        n = fit_length(self.head(vol, 8))
+        if n is None or n > vol['data']:
+            return None
+        end = min(align(n), vol['data'])
+        if end == n:
+            return n
+        rc, fill = self.sh_rc('tail -c +%d %s | head -c %d' % (n + 1, shlex.quote(vol['dev']), end - n))
+        if rc != 0 or len(fill) != end - n:
+            fail('could not read the end of the image in %s' % vol['name'])
+        return n + len(fill.rstrip(b'\xff'))
 
     def ff_tail(self, vol, start):
         """True when every byte of the volume from `start` on is 0xff (read only, on the unit)."""
@@ -2107,19 +2179,68 @@ class Install(ReturnFront, UsbRoute):
         return j
 
     # --- inputs
+    def load_release(self):
+        """The kernel FIT, the root filesystem image and the figures of a signed release, as if they were given by hand; their pins."""
+        a = self.a
+        rel = self.RELEASE(REPO, a.release or 'latest', a.work)
+        self.manifest_fresh(rel.manifest)
+        img = (rel.manifest.get('rootfs') or {}).get(ROOTFS_KEY) or {}
+        fit = rel.signed(KERNEL_ASSET % rel.version)
+        if not img or not fit:
+            fail('release %s has no Linux 6.18 for the Dot 4. Nothing was changed' % rel.version)
+        if not isinstance(img.get('min_kernel_abi'), int) or img['min_kernel_abi'] < 1:
+            fail('release %s does not say which kernel its Dot 4 system needs. Nothing was changed' % rel.version)
+        old = self.signed_49(rel.manifest)
+        a.kernel_fit, a.rootfs = rel.asset(KERNEL_ASSET % rel.version), rel.rootfs(ROOTFS_KEY)
+        a.rootfs_release, a.min_kernel_abi = rel.version, img['min_kernel_abi']
+        a.t49_bytes, a.s49_new_bound = a.t49_bytes or old['size'], a.s49_new_bound or old['tree_flash_bytes']
+        return {'fit': fit['sha256'], 'rootfs': img['sha256']}
+
+    def unit_loader(self):
+        """The 6.18 loader, made from the Dot's own uboot_b, or from the copy in its backup folder when a cut write left uboot_b
+        unreadable."""
+        v = self.discover().get('uboot_b') or fail('the unit has no uboot_b')
+        if not self.marked(v):
+            self.uboot = make_uboot_618(self.head(v, v['data']))
+        root = os.path.join(self.a.backups, self.unit_id)
+        for name in sorted(os.listdir(root)) if os.path.isdir(root) else ():
+            p = os.path.join(root, name, 'uboot_b.img')
+            if self.uboot is None or not self.uboot:
+                if os.path.isfile(p):
+                    with open(p, 'rb') as f:
+                        self.uboot = make_uboot_618(f.read())
+        if not self.uboot:
+            fail('uboot_b holds neither the 4.9 loader TECHO5 installs nor the 6.18 one; nothing was changed')
+        check_fit(self.uboot, 'uboot_b image', UBOOT_SLOT_LIMIT)
+        note('the 6.18 loader was made from this Dot\'s own')
+
+    def other_release(self):
+        """What to do about files that are not the ones a move was started with."""
+        tag = self.intent_tag()
+        return ' Add --release %s, the release it was started with.' % tag if tag and self.intent['release'] != self.a.rootfs_release else ''
+
+    def intent_tag(self):
+        r = self.intent.get('release', '')
+        return 'dot-' + r if re.fullmatch(r'v\d+\.\d+\.\d+', r) else None
+
     def load_inputs(self):
         a = self.a
+        signed = {}
+        self.from_release = not a.kernel_fit and not a.rootfs
+        if self.from_release:
+            signed = self.load_release()
         pins = dict(load_pins(PINS_FILE))
         pins.update(load_pins(a.pins) if a.pins else {})
         for kind, flag in (('uboot', a.expect_uboot_sha256), ('fit', a.expect_fit_sha256), ('rootfs', a.expect_rootfs_sha256)):
             if flag:
                 pins[kind] = flag.lower()
-        paths = {'uboot': a.uboot, 'fit': a.kernel_fit, 'rootfs': a.rootfs}
-        # TODO(release): with no local path, download KERNEL_ASSET / UBOOT_ASSET / ROOTFS_KEY from the release
-        # (techo5lib.Release(REPO, a.release, a.work)) and take their sha256 from its signed manifest.
+        pins.update(signed)
+        paths = {'fit': a.kernel_fit, 'rootfs': a.rootfs}
+        if a.uboot:                      # without it, unit_loader makes it once the unit answers
+            paths['uboot'] = a.uboot
         for kind, p in paths.items():
             if not p:
-                fail('--%s is required (the release download is not wired up yet)' % ('kernel-fit' if kind == 'fit' else kind))
+                fail('give --kernel-fit and --rootfs together, or neither (then they come from the release)')
             if not os.path.isfile(p):
                 fail('%s is not a file' % p)
             if not re.fullmatch(r'[0-9a-f]{64}', pins.get(kind, '')):
@@ -2131,14 +2252,15 @@ class Install(ReturnFront, UsbRoute):
                 data[kind] = f.read()
             if sha256_bytes(data[kind]) != pins[kind]:
                 fail('%s %s is not the pinned file (sha256 differs); refusing it' % (kind, p))
-        check_fit(data['uboot'], 'uboot_b image', UBOOT_SLOT_LIMIT)
+        if a.uboot:
+            check_fit(data['uboot'], 'uboot_b image', UBOOT_SLOT_LIMIT)
         check_fit(data['fit'], 'kernel FIT', BOOT_SLOT_LIMIT)
         check_rootfs_image(data['rootfs'], 1 << 40)
         if not re.fullmatch(r'[0-9A-Za-z._+-]{1,64}', a.rootfs_release or ''):
             fail('--rootfs-release must be the image\'s release name (letters, digits and . _ + -)')
-        self.uboot, self.fit, self.image = data['uboot'], data['fit'], data['rootfs']
+        self.uboot, self.fit, self.image = data.get('uboot', b''), data['fit'], data['rootfs']
         self.image_sha = pins['rootfs']
-        note('inputs match their pins: uboot_b %d B, boot_b %d B, rootfs image %d B' % (len(self.uboot), len(self.fit), len(self.image)))
+        note('inputs match their pins: boot_b %d B, rootfs image %d B' % (len(self.fit), len(self.image)))
 
     def want_meta(self):
         i = self.intent
@@ -2234,10 +2356,10 @@ class Install(ReturnFront, UsbRoute):
     def layout_ok(self, kind):
         """boot_b, uboot_b and system_b match the 4.9 layout (design 2.1): each a FIT or SquashFS with a 0xff tail."""
         v = self.vols
-        bl = fit_length(self.head(v['boot_b'], 8))
+        bl = self.image_length(v['boot_b'])
         if bl is None or not self.ff_tail(v['boot_b'], bl):
             fail('boot_b is not the 4.9 boot FIT of the standard layout')
-        ul = fit_length(self.head(v['uboot_b'], 8))
+        ul = self.image_length(v['uboot_b'])
         if ul is None or ul > UBOOT_SLOT_LIMIT or not self.ff_tail(v['uboot_b'], ul):
             fail('uboot_b is not a loader image of the standard layout')
         used = sqfs_bytes_used(self.head(v['system_b'], 48))
@@ -2472,8 +2594,8 @@ class Install(ReturnFront, UsbRoute):
 
     def space_figures(self):
         if self.a.t49_bytes is None or self.a.s49_new_bound is None:
-            fail('--t49-bytes and --s49-new-bound are needed: they come from the release manifest (the signed 4.9 tree asset), '
-                 'which this installer cannot read yet (U40); there is no built-in guess')
+            fail('--t49-bytes and --s49-new-bound are needed with --kernel-fit and --rootfs (a release says them itself); there is no '
+                 'built-in guess')
 
     def measure_space(self, kind, wb_old):
         """df Available only (design 12.3). Counts W, and 2W while an old W is kept. The way-back keep/drop decision is
@@ -3145,7 +3267,9 @@ class Install(ReturnFront, UsbRoute):
         chk('root is a read-only image under a read-write overlay', ovl, 'overlay/lower/upper/facts do not all match', lost=mlost or ilost)
         chk('userdata read-write', bool(ud) and ud['fstype'] == 'ubifs' and rw(ud), lost=mlost)
         abi = (sh('cat /run/techo5/kernel-abi') or '').replace('T5_KERNEL_ABI=', '').strip()
-        chk('kernel ABI as expected', abi == str(self.a.expect_abi), '%r, expected %s' % (abi, self.a.expect_abi))
+        want_abi = self.a.expect_abi
+        chk('kernel ABI as expected', abi == str(want_abi) if want_abi else abi.isdigit() and int(abi) >= self.a.min_kernel_abi,
+            '%r, expected %s' % (abi, want_abi or 'at least %d' % self.a.min_kernel_abi))
         t5 = {}
         raw = sh('[ -d /sys/kernel/t5safety ] && for f in /sys/kernel/t5safety/*; do [ -f "$f" ] && echo "${f##*/}=$(cat "$f")"; done; '
                  '[ -d /sys/kernel/t5safety ] && echo T5END')
@@ -3318,14 +3442,17 @@ class Install(ReturnFront, UsbRoute):
         self.bdir = os.path.join(self.a.backups, self.unit_id, self.set_name)
         imgs, old_meta, base = self.verify_backup()
         self.imgs = imgs
-        given = [bool(x) for x in (self.a.uboot, self.a.kernel_fit, self.a.rootfs)]
-        if any(given) and not all(given):
-            fail('give all of --uboot, --kernel-fit and --rootfs (with their pins and --rootfs-release) or none of them')
-        if all(given):
+        given = [bool(x) for x in (self.a.kernel_fit, self.a.rootfs)]
+        if any(given) != all(given) or self.a.uboot and not all(given):
+            fail('give --kernel-fit and --rootfs (with their pins and --rootfs-release) together, or none of them')
+        if all(given) or self.a.release:
             self.load_inputs()           # the in-flight prefix check needs the files the move wrote
+            if not self.a.uboot:
+                self.unit_loader()
             for key, data in (('uboot_sha256', self.uboot), ('fit_sha256', self.fit), ('image_sha256', self.image)):
                 if sha256_bytes(data) != self.intent[key]:
-                    fail('the files given now are not the ones this move was started with (the move record names other hashes)')
+                    fail('the files given now are not the ones this move was started with (the move record names other hashes).%s'
+                         % self.other_release())
         else:
             for n in ('system_b', 'uboot_b'):
                 if self.marked(self.vols[n]):
@@ -3333,8 +3460,8 @@ class Install(ReturnFront, UsbRoute):
                 cur = self.full_sha(self.vols[n])
                 if cur not in (self.backup_sha[n], self.target[n]):
                     fail('%s is neither the backup nor the finished image, so --abort must check it against the files the move '
-                         'wrote: run the same command plus --abort, with --uboot, --kernel-fit, --rootfs, their pins and '
-                         '--rootfs-release' % n)
+                         'wrote: run the same command plus --abort, with %sthe same --kernel-fit, --rootfs, their '
+                         'pins and --rootfs-release as before' % (n, '--release %s, or ' % self.intent_tag() if self.intent_tag() else ''))
         self.journal = self.read_journal()
         if self.journal.get(5, ('pending',))[0] != 'pending' or self.marked(self.vols['boot_b']) or \
                 self.full_sha(self.vols['boot_b']) != self.backup_sha['boot_b']:
@@ -3457,6 +3584,8 @@ class Install(ReturnFront, UsbRoute):
         self.load_inputs()
         self.connect_checks()
         self.unit_id = self.unit_identity()
+        if not a.uboot:
+            self.unit_loader()
         g = None if self.dry else self.load_gate_ours()
         if g is None and self.running != '49':
             fail('the unit runs 6.18; this moves a unit that runs 4.9 (or resumes a move whose gate is on the unit)')
@@ -3579,7 +3708,7 @@ class Install(ReturnFront, UsbRoute):
         self.base = dict(base)
         if sha256_bytes(self.image) != self.intent['image_sha256'] or sha256_bytes(self.uboot) != self.intent['uboot_sha256'] or \
                 sha256_bytes(self.fit) != self.intent['fit_sha256']:
-            fail('the files given now are not the ones this move was started with (the intent names other hashes)')
+            fail('the files given now are not the ones this move was started with (the intent names other hashes).%s' % self.other_release())
         self.journal = self.read_journal()
         if not self.journal:
             self.journal = {n: ('pending', '') for n in range(1, 10)}
@@ -3600,20 +3729,21 @@ def parse_args(argv=None):
     ap.add_argument('--host', required=True, help="the unit's address (TECHO5 on 4.9, SSH on)")
     ap.add_argument('--ssh-key', help='the private key the unit accepts')
     ap.add_argument('--ssh-host-key', help='the unit\'s SSH host key "<type> <base64>", to trust it from the first connection')
-    ap.add_argument('--kernel-fit', help='the 6.18 kernel FIT for boot_b')
-    ap.add_argument('--uboot', help='the 6.18 uboot_b loader image')
-    ap.add_argument('--rootfs', help='the brownie 6.18 root filesystem as ONE SquashFS image (not a tarball)')
+    ap.add_argument('--kernel-fit', help='the 6.18 kernel FIT for boot_b (default: from the release)')
+    ap.add_argument('--uboot', help='the 6.18 uboot_b loader image (default: made from the Dot\'s own loader)')
+    ap.add_argument('--rootfs', help='the brownie 6.18 root filesystem as ONE SquashFS image, not a tarball (default: from the release)')
     ap.add_argument('--rootfs-release', default='unreleased', help='the image\'s release name, written to its .meta')
     ap.add_argument('--min-kernel-abi', type=int, default=1, help='the lowest kernel ABI the image runs on (.meta)')
-    ap.add_argument('--expect-abi', type=int, help='the kernel ABI 6.18 must report (default: --min-kernel-abi)')
+    ap.add_argument('--expect-abi', type=int, help='the exact kernel ABI 6.18 must report (default: --min-kernel-abi or higher)')
     ap.add_argument('--pins', help='a pins file: lines "<sha256>  <uboot|fit|rootfs>"')
     ap.add_argument('--expect-fit-sha256')
     ap.add_argument('--expect-uboot-sha256')
     ap.add_argument('--expect-rootfs-sha256')
-    ap.add_argument('--release', default='latest', help='--way-back: the 4.9 release to put back when the unit no longer has its own (a tag, or latest)')
+    ap.add_argument('--release', help='the TECHO5 Dot release to take the files from, such as dot-v1.0.120 (default: the latest). Going back, it is used '
+                    'only when the Dot no longer has its own 4.9')
     ap.add_argument('--expect-kernel', default=EXPECT_KERNEL, help='the kernel release string expected after the move')
-    ap.add_argument('--t49-bytes', type=int, help='size of the signed 4.9 tree asset (design 12.3; TODO U40)')
-    ap.add_argument('--s49-new-bound', type=int, help='upper bound of the new 4.9 tree in bytes on flash, not its du size (12.3; TODO U40)')
+    ap.add_argument('--t49-bytes', type=int, help='size of the 4.9 system a way back downloads (default: from the release)')
+    ap.add_argument('--s49-new-bound', type=int, help='what that system takes on flash at most, not its du size (default: from the release)')
     ap.add_argument('--dry-run', action='store_true', help='run every read-only check; write nothing')
     ap.add_argument('--yes', action='store_true', help='do not ask before the first write (for scripts)')
     ap.add_argument('--abort', action='store_true', help='on 4.9, before boot_b was written: put the backed-up volumes and records back')
@@ -3646,8 +3776,6 @@ def parse_args(argv=None):
             ap.error('%s must be a size in bytes, above 0' % name)
     if a.ssh_key:
         a.ssh_key = os.path.expanduser(a.ssh_key)
-    if a.expect_abi is None:
-        a.expect_abi = a.min_kernel_abi
     return a
 
 

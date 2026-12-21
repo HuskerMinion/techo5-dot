@@ -172,7 +172,8 @@ L_WAY_BACK = 'way-back-4.9'
 # Leftovers of an earlier move of this installer (not in L, but never a standard unit).
 OWN_LEFTOVERS = ('move-618', 'way-back-4.9.next')
 WAYBACK_FILES = ('boot_b.img', 'uboot_b.img', 'system_b-payload.sqfs', 'store-meta.json', 'tree.list')
-GATE_STATES = ('opened', 'preflight', 'backup', 'prepared', 'go', 'done')
+GATE_STATES = ('opened', 'preflight', 'backup', 'prepared', 'go', 'done', 'aborting')
+STARTED = ('go', 'done', 'aborting')      # a volume may have been written: an unknown result here is a freeze, not a plain failure
 RELEASABLE = ('opened', 'preflight', 'backup', 'prepared')
 STEP_NAMES = {1: 'uboot_b', 2: 'reboot 4.9', 3: 'system_b', 4: 'records', 5: 'boot_b', 6: 'active', 7: 'reboot 6.18',
               8: 'boot checks', 9: 'cleanup'}
@@ -223,16 +224,20 @@ RELEASE_SETTLED = ('x=$(cat /run/techo5/slot) && [ "$(cat {s}/active)" = "$x" ] 
 # "prepared" ends in one of two ways, each one script under one lock behind the gate guard, so two runs cannot do half of both.
 # AUTHORIZE_GO: the intent says go, then the gate. The intent decides (5.1): after a cut between the two the move is in "go".
 # release_script(): refused once the intent says go. The gate goes back to "backup" before the way-back set goes, so a cut in
-# between leaves a gate that --release-gate still removes, never a "prepared" one without its files.
+# between leaves a gate that --release-gate still removes, never a "prepared" one without its files. A gate already in "backup" is
+# not written again: on a full disk that write fails, and the removal is what frees the space.
+# The end of --abort (abort=True) is the same behind the state "aborting", with the intent back to "prepared" first.
 AUTHORIZE_GO = ('[ "$(sed -n "s/^id=//p" {i})" = "$(sed -n "s/^id=//p" {g})" ] || exit 68; '
                 'case "$(sed -n "s/^state=//p" {i})" in prepared|go) ;; *) exit 68;; esac; '
                 'for f in {i} {g}; do sed "s/^state=prepared$/state=go/" $f > $f.new && mv -f $f.new $f && sync || exit 9; done'
                 ).format(i=INTENT, g=GATE)
 
 
-def release_script(way_back):
-    return ('[ "$(sed -n "s/^state=//p" {i} 2>/dev/null)" != go ] || exit 68; '
-            'sed "s/^state=.*/state=backup/" {g} > {g}.new && mv -f {g}.new {g} && sync && '
+def release_script(way_back, abort=False):
+    first = ('sed "s/^state=.*/state=prepared/" {i} > {i}.new && mv -f {i}.new {i} && sync || exit 9; ' if abort else
+             '[ "$(sed -n "s/^state=//p" {i} 2>/dev/null)" != go ] || exit 68; ')
+    return (first + '[ "$(sed -n "s/^state=//p" {g})" = backup ] || '
+            '{{ sed "s/^state=.*/state=backup/" {g} > {g}.new && mv -f {g}.new {g} && sync; }} || exit 9; '
             'rm -rf {w} {m} && sync && rm -f {g} && sync').format(i=INTENT, g=GATE, w=way_back, m=MOVE_DIR)
 
 
@@ -1912,7 +1917,7 @@ class Install(ReturnFront, UsbRoute):
         cmd = 'sh -c %s' % sq(pre + g + script)
         rc, out = self.sh_rc(cmd, data=data, shield=True)
         self.last_out = out.decode('utf-8', 'replace').replace('T5LOCK', '', 1)
-        self.wrote = self.wrote or self.gate_state in ('go', 'done')
+        self.wrote = self.wrote or self.gate_state in STARTED
         if rc == 255 or rc < 0:
             return rc
         if b'T5LOCK' not in out:
@@ -1935,7 +1940,7 @@ class Install(ReturnFront, UsbRoute):
             return
         if rc not in (0, 255) and rc >= 0:
             fail('%s: the write failed on the unit (status %s)' % (what, rc))        # a clean failure: nothing was written
-        if self.gate_state in ('go', 'done'):
+        if self.gate_state in STARTED:
             freeze('%s: the unit did not confirm the write (status %s), so it is unknown whether it finished' % (what, rc))
         fail('%s did not read back as written (status %s)' % (what, rc))
 
@@ -1943,7 +1948,7 @@ class Install(ReturnFront, UsbRoute):
         what = what or 'removing ' + ', '.join(paths)
         rc = self.locked('rm -rf %s && sync' % ' '.join(sq(p) for p in paths), what, states=states, guard=guard)
         if rc != 0 or any(self.exists(p) for p in paths):
-            if self.gate_state in ('go', 'done'):
+            if self.gate_state in STARTED:
                 freeze('%s did not complete (status %s)' % (what, rc))
             fail('%s did not complete (status %s)' % (what, rc))
 
@@ -2707,11 +2712,13 @@ class Install(ReturnFront, UsbRoute):
 
     def state_y_ok(self, payload=True):
         """State Y (5.3 row 2): 4.9 from slot a with its store, the payload in system_b, and the boot committed. `payload` is False
-        once step 3 began: system_b is then the 6.18 image or a cut write (unreadable), and state Y was proven before it."""
+        once step 3 began: system_b is then the 6.18 image or a cut write (unreadable), and state Y was proven before it. Once step 4
+        began, `tries` may be step 4's own record: the unit has not restarted since. Repeating step 2 then would start 6.18."""
         if not self.facts49() or (payload and self.head(self.vols['system_b'], 4) != SQFS_MAGIC):
             return False
         rc, out = self.sh_rc('cat %s/tries' % STORE)
-        return rc == 0 and out.decode().strip() in HEALTHY_TRIES
+        ours = self.journal.get(4, ('pending', ''))[0] != 'pending' and out.decode().strip() == self.want_records()['tries'].strip()
+        return rc == 0 and (out.decode().strip() in HEALTHY_TRIES or ours)
 
     def in_flight_known(self, vol, n):
         """The prefix check of write_volume for --abort; needs the files the move wrote (the same --uboot and --rootfs)."""
@@ -3153,7 +3160,8 @@ class Install(ReturnFront, UsbRoute):
         if rc == 68:
             fail('another run has started the move, so the gate stays. Let it finish; if it stopped, run the installer again or --abort')
         if rc != 0 or self.exists(GATE) or self.exists(MOVE_DIR):
-            fail('removing the gate did not complete (status %s); run --release-gate' % rc)
+            fail('removing the gate did not complete (status %s); run --release-gate. If the Dot\'s storage is full, free some space '
+                 'first' % rc)
         self.gate_state = None
 
     def auto_release(self):
@@ -3191,6 +3199,8 @@ class Install(ReturnFront, UsbRoute):
             return True
         if self.gate_state == 'done':
             fail('the move is complete (gate state done); there is nothing to abort')
+        if self.gate_state == 'aborting' and self.abort_lost():
+            self.leave_abort()
         self.load_intent()
         self.bdir = os.path.join(self.a.backups, self.unit_id, self.set_name)
         imgs, old_meta, base = self.verify_backup()
@@ -3235,15 +3245,21 @@ class Install(ReturnFront, UsbRoute):
         self.mirror_gate()
         self.wrote = True
         with no_interrupt():
+            # A run that is still going writes only behind "go", so from here on it writes nothing. What it did while the question
+            # was open is read again before anything is put back.
+            self.set_gate('aborting', ('go', 'aborting'))
+            if self.abort_lost():
+                self.leave_abort()
+            self.journal = self.read_journal()
             old_meta = self.expected_old(old_meta)
             for f in reversed(RECORD_ORDER):
                 old = old_meta[f]
                 if self.rd('%s/%s' % (STORE, f)) == old:
                     continue
                 if old is None:
-                    self.remove(['%s/%s' % (STORE, f)], ('go',), 'removing store record %s' % f)
+                    self.remove(['%s/%s' % (STORE, f)], ('aborting',), 'removing store record %s' % f)
                 else:
-                    self.put('%s/%s' % (STORE, f), old, ('go',), 'restoring store record %s' % f)
+                    self.put('%s/%s' % (STORE, f), old, ('aborting',), 'restoring store record %s' % f)
             if self.read_records() != old_meta:
                 freeze('the store records do not read back as the backup')
             for n in ('system_b', 'uboot_b'):
@@ -3261,15 +3277,30 @@ class Install(ReturnFront, UsbRoute):
                 data = imgs[n].rstrip(b'\xff') if n == 'system_b' else imgs[n]
                 self.storage_gate('before restoring %s' % n)
                 rc = self.locked('ubiupdatevol -s %d %s - && sync' % (len(data), shlex.quote(v['dev'])), 'restoring %s' % n,
-                                 data=data, states=('go',))
+                                 data=data, states=('aborting',))
                 if rc != 0 or self.full_sha(v) != self.backup_sha[n]:
                     freeze('%s did not read back as the backup after the restore' % n)
             self.verify_misc('after --abort')
             self.check_protected('after --abort')
-            self.remove([WAYBACK_NEXT if self.kind == 'returned-49' else WAYBACK, MOVE_DIR], ('go',), 'removing the move records')
-            self.drop_gate(('go',))
+            rc = self.locked(release_script(WAYBACK_NEXT if self.kind == 'returned-49' else WAYBACK, abort=True), 'removing the gate',
+                             states=('aborting',))
+            if rc != 0 or self.exists(GATE) or self.exists(MOVE_DIR):
+                fail('everything was put back, but removing the gate did not complete (status %s); run --abort again. If the Dot\'s '
+                     'storage is full, free some space first' % rc)
+            self.gate_state = None
         note('restored; the unit is as it was before the install. The gate is gone. Reboot it by hand when ready.')
         return True
+
+    def abort_lost(self):
+        """The move got to boot_b before --abort had the gate. The journal says so before boot_b is written, under the same lock."""
+        return self.read_journal().get(5, ('pending',))[0] != 'pending'
+
+    def leave_abort(self):
+        """Nothing was put back yet: the gate goes back to "go", so that the move can be finished."""
+        if not self.dry:
+            self.set_gate('go', ('aborting',))
+        fail('boot_b was written while --abort waited: --abort does not run after step 5 and put nothing back. Run the installer '
+             'again to finish the move')
 
     # --- the whole run
     def go(self):
@@ -3406,6 +3437,11 @@ class Install(ReturnFront, UsbRoute):
             if len(data) > self.vols[n]['data']:
                 fail('%s image is larger than the volume' % n)
         note('an earlier run left the gate in state %s; resuming from there' % g_state)
+        if g_state == 'aborting':
+            if not self.abort_lost():
+                fail('an --abort was started and has not finished; run --abort again')
+            self.set_gate('go', ('aborting',))      # that --abort was cut before it could give the gate back
+            g_state = 'go'
         if g_state == 'done':
             self.say('the move was complete; repeating its cleanup')
             self.cleanup_done()

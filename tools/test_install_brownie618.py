@@ -452,11 +452,15 @@ class FakeUnit:
                 self.lose_reply = None
                 return 255, b''
             return 0, b''
-        w = {inst.release_script(p): p for p in (inst.WAYBACK, inst.WAYBACK_NEXT)}.get(script)
+        w = {inst.release_script(p, ab): (p, ab) for p in (inst.WAYBACK, inst.WAYBACK_NEXT) for ab in (False, True)}.get(script)
         if w:
-            if intent.get('state') == 'go':
+            w, ab = w
+            if ab:
+                self.step(('store', inst.INTENT), lambda: self.restate(inst.INTENT, 'prepared'))
+            elif intent.get('state') == 'go':
                 return 68, b''
-            self.step(('store', inst.GATE), lambda: self.restate(inst.GATE, 'backup'))
+            if b'state=backup' not in self.fs[inst.GATE]:
+                self.step(('store', inst.GATE), lambda: self.restate(inst.GATE, 'backup'))
             for p in (w, inst.MOVE_DIR, inst.GATE):
                 self.step(('rm', (p,)), lambda: self.drop(p))
             return 0, b''
@@ -528,7 +532,7 @@ class FakeUnit:
         if m:
             name = self.dev_name(m.group(2))
             gate = kv_of(self.fs.get(inst.GATE, b'').decode())
-            assert gate.get('state') == 'go', 'a volume write outside gate state go: %s' % name
+            assert gate.get('state') in ('go', 'aborting'), 'a volume write outside gate state go: %s' % name
             return self.vol_write(name, int(m.group(1)), data)
         raise AssertionError('the installer sent a locked write the fake does not know: %r' % script[:160])
 
@@ -2160,6 +2164,26 @@ class Resume(Base):
                 raise
         raise AssertionError('no end in sight')
 
+    def test_the_computer_stops_after_each_step_and_the_unit_stays_up(self):
+        for last in range(1, 9):
+            u = FakeUnit()
+            i = self.make(u)
+            step = i.do_step
+
+            def do_step(n):
+                if n > last:
+                    raise KeyboardInterrupt
+                step(n)
+            i.do_step = do_step
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+                i.go()
+            boots = u.boots
+            self.quiet(u)
+            self.done_state(u)
+            if last >= 5:
+                self.assertEqual(u.boots - boots, 1 if last < 7 else 0, last)      # only the start of 6.18, never step 2 again
+            self.backups = os.path.join(self.tmp, 'backups%d' % last)
+
     def test_returned_every_cut_point(self):
         make_original(self.backups, unit_id())
         u = FakeUnit(returned=True)
@@ -2456,6 +2480,81 @@ class AbortAndRelease(Base):
                 self.gate_gone(u)
                 self.assertFalse(u.has(inst.WAYBACK))
 
+    def test_abort_cut_at_every_write_finishes_with_another_abort(self):
+        orig = FakeUnit()
+        clean = self.cut_at_write(S + '/slots/b.state')
+        n = clean.nwrites
+        self.quiet(clean, abort=True)
+        total = clean.nwrites - n
+        self.assertGreater(total, 8)
+        for k in range(1, total + 1):
+            for how in ('before', 'after'):
+                u = self.cut_at_write(S + '/slots/b.state')
+                u.cut = (u.nwrites + k, how)
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(PowerCut):
+                    self.run_inst(u, abort=True)
+                u.cut = None
+                u.power_cycle()
+                state = kv_of(u.fs.get(inst.GATE, b'').decode()).get('state')
+                if state in ('go', 'aborting'):         # a move that could still go on has its way-back set
+                    self.assertTrue(u.has(inst.WAYBACK + '/SHA256SUMS') and u.has(inst.INTENT), (k, how))
+                if state == 'aborting':
+                    self.refused(u, 'run --abort again')
+                    self.refused(u, 'never released by hand', release_gate=True)
+                if state:
+                    self.quiet(u, abort=True)
+                self.gate_gone(u)
+                self.assertFalse(u.has(inst.WAYBACK), (k, how))
+                for v in inst.WRITE_VOLS:
+                    self.assertEqual(bytes(u.vols[v]), bytes(orig.vols[v]), (k, how, v))
+
+    def test_a_move_that_goes_on_while_abort_asks(self):
+        # the other run, resumed at step 4, gets to `until` while the typed question of --abort is open
+        orig = FakeUnit()
+        for until, wins in ((4, 'abort'), (5, 'move')):
+            u = self.cut_at_write(S + '/slots/b.state')
+            mover, ab = self.make(u), self.make(u, abort=True)
+            step = mover.do_step
+
+            def do_step(n):
+                if n > until:
+                    raise KeyboardInterrupt
+                step(n)
+            mover.do_step = do_step
+            asked = inst.confirm_go
+
+            def ask(yes, lines, word='INSTALL'):
+                if word == 'ABORT':
+                    with self.assertRaises(KeyboardInterrupt):
+                        mover.go()
+                return asked(yes, lines, word)
+            inst.confirm_go = ask
+            self.addCleanup(setattr, inst, 'confirm_go', asked)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                if wins == 'abort':
+                    ab.go()
+                    self.gate_gone(u)
+                    for v in inst.WRITE_VOLS:
+                        self.assertEqual(bytes(u.vols[v]), bytes(orig.vols[v]), v)
+                    mover.do_step = step
+                    with self.assertRaises(Fail):       # and the mover, still alive, writes nothing more
+                        mover.set_journal(5, 'started')
+                else:
+                    with self.assertRaises(Fail) as cm:
+                        ab.go()
+                    self.assertIn('Run the installer again', str(cm.exception))
+                    self.assertIn(b'state=go', u.fs[inst.GATE])
+                    self.assertTrue(u.has(inst.WAYBACK + '/SHA256SUMS'))
+            inst.confirm_go = asked
+            if wins == 'move':
+                for cut in (False, True):               # also when that --abort was cut before it gave the gate back
+                    if cut:
+                        u.fs[inst.GATE] = u.fs[inst.GATE].replace(b'state=go', b'state=aborting')
+                        self.refused(u, 'put nothing back', abort=True)
+                        u.fs[inst.GATE] = u.fs[inst.GATE].replace(b'state=go', b'state=aborting')
+                self.quiet(u)
+                self.done_state(u)
+
     def test_a_lost_reply_to_the_go_is_settled_by_reading(self):
         u = FakeUnit()
         u.lose_reply = 'authorize'
@@ -2467,7 +2566,7 @@ class AbortAndRelease(Base):
         import subprocess
         store = os.path.join(self.tmp, 'store')
         gate, intent, w = (p.replace(S, store) for p in (inst.GATE, inst.INTENT, inst.WAYBACK))
-        release = inst.release_script(inst.WAYBACK)
+        release, done = inst.release_script(inst.WAYBACK), inst.release_script(inst.WAYBACK, abort=True)
         shells = [(['sh'], None)]
         bb = os.environ.get('TECHO5_BUSYBOX')
         if bb and os.access(bb, os.X_OK) and subprocess.run([bb, 'true'], stderr=subprocess.DEVNULL).returncode == 0:
@@ -2478,7 +2577,6 @@ class AbortAndRelease(Base):
             shells.append(([bb, 'sh'], dict(os.environ, PATH=applets)))
         g = self.make(FakeUnit())
         g.mid = 'x1'
-        guard = g.guard(('prepared',))
 
         def put(gs, i, iid='x1'):
             import shutil
@@ -2491,12 +2589,12 @@ class AbortAndRelease(Base):
                     with open(p, 'w') as fh:
                         fh.write(t)
         for shell, env in shells:
-            def start(s):
-                return subprocess.Popen(shell + ['-c', (LOCK_PRE + guard + s).replace(S, store)], stdout=subprocess.PIPE,
+            def start(s, states=('prepared',)):
+                return subprocess.Popen(shell + ['-c', (LOCK_PRE + g.guard(states) + s).replace(S, store)], stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, env=env)
 
-            def sh(s):
-                p = start(s)
+            def sh(s, states=('prepared',)):
+                p = start(s, states)
                 p.communicate()
                 return p.returncode
             for i in ('prepared', 'go'):
@@ -2517,6 +2615,18 @@ class AbortAndRelease(Base):
                 self.assertEqual(sh(release), 0)
                 self.assertFalse(any(os.path.exists(p) for p in (gate, os.path.dirname(intent), w)))
                 self.assertEqual(sh(inst.AUTHORIZE_GO), 66)
+            put('backup', None)                     # a full disk (no aside file can be written) does not stop the removal
+            os.mkdir(gate + '.new')
+            self.assertEqual(sh(release, ('backup',)), 0)
+            self.assertFalse(any(os.path.exists(p) for p in (gate, w)))
+            put('aborting', 'go')
+            self.assertEqual(sh(release, ('aborting',)), 68)
+            self.assertEqual(sh(done.replace('rm -rf', 'false', 1), ('aborting',)), 1)
+            self.assertIn('state=backup', rt(gate))
+            self.assertIn('state=prepared', rt(intent))
+            put('aborting', 'go')
+            self.assertEqual(sh(done, ('aborting',)), 0)
+            self.assertFalse(any(os.path.exists(p) for p in (gate, os.path.dirname(intent), w)))
             put('prepared', 'prepared')             # a release that stops half way leaves the gate in backup
             self.assertNotEqual(sh(release.replace('rm -rf', 'false', 1)), 0)
             self.assertIn('state=backup', rt(gate))

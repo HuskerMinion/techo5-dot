@@ -1620,6 +1620,7 @@ class Install(ReturnFront, UsbRoute):
         self._lost = False
         self.pending = set()
         self.faults = {}
+        self.owns_gate = False      # this run opened the gate or took it over; only then may its clean-up remove it
         self.keep_trial = False     # the gate was taken over from another run, or this run put slot a on trial
         self.slot_need = None       # None, 'drop-b' or 'move-to-a': what one_slot() has to do before the move
         self.kind = None            # 'standard' or 'returned-49'
@@ -3083,7 +3084,6 @@ class Install(ReturnFront, UsbRoute):
         if self.dry:
             note('dry run: the gate (state %s) can be released' % self.gate_state)
             return True
-        self.keep_trial = True          # a refusal below must not remove the gate on the way out
         self.vols = self.discover()
         self.release_inner()
         note('the gate was removed; nothing had been written to the unit\'s volumes')
@@ -3095,7 +3095,7 @@ class Install(ReturnFront, UsbRoute):
         text = self.gate_text(self.gate_state)
         new = secrets.token_hex(8)
         self.put(GATE, text.replace('id=%s\n' % self.mid, 'id=%s\n' % new, 1), (self.gate_state,), 'taking over the gate')
-        self.mid, self.keep_trial = new, True
+        self.mid, self.keep_trial, self.owns_gate = new, True, True
 
     def release_inner(self, keep_trial=True):
         state = self.gate_state
@@ -3121,7 +3121,7 @@ class Install(ReturnFront, UsbRoute):
     def auto_release(self):
         """After a refusal in a releasable state (preflight, failed backup): the gate goes with a note; never in go."""
         try:
-            if self.gate_state in RELEASABLE:
+            if self.owns_gate and self.gate_state in RELEASABLE:
                 if self.gate_state == 'backup' and self.bdir and os.path.isdir(self.bdir) and \
                         not os.path.isfile(os.path.join(self.bdir, 'SHA256SUMS')):
                     shutil.rmtree(self.bdir, ignore_errors=True)       # the partial set this run began
@@ -3323,6 +3323,7 @@ class Install(ReturnFront, UsbRoute):
             fail('a gate or a return phase is already on the unit; nothing was changed')
         self.mid = secrets.token_hex(8)
         self.set_gate('opened', None)
+        self.owns_gate = True
 
     def run_prefix(self, state):
         with no_interrupt():
@@ -3381,6 +3382,7 @@ class Install(ReturnFront, UsbRoute):
             fail('an earlier run stopped during the backup. Run --release-gate (it removes the gate), delete the unfinished '
                  'folder under backups/%s by hand if there is one, and run again' % self.unit_id)
         if g_state == 'prepared':
+            self.owns_gate = True       # its id is the intent's and stays; a refusal here puts the unit back, as before
             self.run_prefix('prepared')
             return
         self.load_intent()

@@ -1438,6 +1438,39 @@ class OneSlot(Base):
         self.quiet(u, release_gate=True)
         self.gate_gone(u)
 
+    def test_a_takeover_that_waits_out_the_lock_leaves_the_gate(self):
+        for kw in ({'one_slot': True}, {}):
+            u = FakeUnit().second_slot()
+            run = u.tree('b')
+
+            def second():
+                # B asks for the lock while A's move holds it and gives up; A's move then ends, before B's clean-up
+                b = self.make(u, **kw)
+                real = b.locked
+
+                def locked(s, *x, **k):
+                    if 'taking over' in x[0]:
+                        b.locked = real
+                        inst.fail('another writer holds the update lock on the unit; nothing was written')
+                    return real(s, *x, **k)
+                b.locked = locked
+                with self.assertRaises(Fail) as cm:
+                    b.go()
+                self.assertIn('holds the update lock', str(cm.exception))
+                self.assertTrue(u.has(inst.GATE))
+            self.assertIsNone(self.race(u, 'after', second))        # A keeps its gate and finishes
+            self.assertEqual((u.slot, u.tree('a'), u.tree('b')), ('a', run, {}))
+            self.gate_gone(u)
+
+    def test_one_slot_leaves_a_later_stage_alone(self):
+        for state in ('backup', 'prepared', 'go'):
+            u = FakeUnit().second_slot('a', b_state=None)
+            u.fs[inst.GATE] = b'id=x\nowner=installer\ndirection=move\nstate=%s\n' % state.encode()
+            u.fs[inst.WAYBACK + '/boot_b.img'] = b'w'
+            fs = dict(u.fs)
+            self.refused(u, 'already under way', one_slot=True)
+            self.assertEqual((u.fs, u.writes), (fs, []), state)
+
     def test_release_gate_checks_under_the_lock(self):
         # a run is about to set the trial; --release-gate has read everything it reads and waits for the lock; the trial gets it first
         u = FakeUnit().second_slot()

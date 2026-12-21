@@ -402,6 +402,18 @@ unit records `return-49-mode` as `usb-only`.
 `--t49-bytes` and `--s49-new-bound` (the signed 4.9 tree asset and the new tree's bound, from the release manifest) are
 required for that measurement; the installer has no built-in guess.
 
+### If updates left TECHO5 in two slots
+
+An update from Home Assistant can leave the Dot running its second slot, or keep the older version there. The move needs
+TECHO5 in slot a only, so the installer sorts that out first. It asks you to type `ONE-SLOT`.
+
+If the Dot runs slot b, the version it runs goes to slot a and the Dot restarts once. That takes about five minutes. Slot b
+stays until the Dot has started healthy from slot a, so if anything goes wrong it goes back to slot b. Then the other version
+is removed. You can't roll back to that one any more.
+
+To do only this part and stay on 4.9, add `--one-slot`. A dry run tells you if your Dot needs it. The free space is measured
+after it, so do another dry run then if you want to see the figures.
+
 ### After a stop, `--release-gate`, `--abort`
 
 Run the same command again: a gate left on the unit says where the run stopped, and the run resumes from there (after `go`,

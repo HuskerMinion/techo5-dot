@@ -172,6 +172,27 @@ class FakeUnit:
         self.gate_log = []
         self.torn = set()
         self.stuck_boot_id = False
+        self.slot = 'a'             # the 4.9 slot this boot runs
+        self.slot_b_mount = False
+        self.bad_a = False          # slot a never gets healthy on trial: the unit falls back to b
+        self.damage_copy = False
+        self.two = False
+
+    def second_slot(self, active='b', a_state=b'good\n', b_state=b'good\n'):
+        """As updates from Home Assistant leave a unit: two trees, one of them running."""
+        for k, v in (('sbin/init', b'init2'), ('etc/techo5/boot.sh', b'#!/bin/sh\n2\n'), ('etc/techo5-release', b'4.9b\n')):
+            self.fs[S + '/slots/b/' + k] = v
+        for x, st in (('a', a_state), ('b', b_state)):
+            self.fs.pop(S + '/slots/%s.state' % x, None)
+            if st is not None:
+                self.fs[S + '/slots/%s.state' % x] = st
+        self.fs[S + '/active'] = active.encode() + b'\n'
+        self.slot, self.two = active, True
+        return self
+
+    def tree(self, x):
+        base = S + '/slots/%s/' % x
+        return {k[len(base):]: v for k, v in self.fs.items() if k.startswith(base)}
 
     def set_vol(self, n, data):
         self.vols[n][:] = data.ljust(SIZES[n], b'\xff')
@@ -211,6 +232,15 @@ class FakeUnit:
         self.mounted = False
         if self.running == '49':
             self.fs[S + '/tries'] = b'0 healthy\n'
+            act = self.fs[S + '/active'].decode().strip()
+            if self.fs.get(S + '/slots/%s.state' % act, b'').startswith(b'trial'):
+                self.fs[S + '/slots/%s.state' % act] = b'bad\n' if self.bad_a else b'good\n'
+            if self.fs.get(S + '/slots/%s.state' % act) != b'good\n':
+                act = 'a' if act == 'b' else 'b'
+                assert self.fs.get(S + '/slots/%s.state' % act) == b'good\n', 'no slot to boot: the unit is in rescue'
+                self.fs[S + '/active'] = act.encode() + b'\n'
+            assert not self.two or 'sbin/init' in self.tree(act), 'the active slot has no tree: the unit is in rescue'
+            self.slot = act
         if self.running == '618' and self.fs.get(S + '/slots/b.state') == b'good\n':
             self.fs[S + '/tries'] = b'1\n'          # the init's bare count until boot.sh commits the boot
             self.commit_in = 3
@@ -258,7 +288,7 @@ class FakeUnit:
 
     def mountinfo(self):
         if self.running == '49':
-            return ('1 0 0:1 /techo5-store/techo5/slots/a / rw - ubifs ubi0:userdata rw\n'
+            return ('1 0 0:1 /techo5-store/techo5/slots/' + self.slot + ' / rw - ubifs ubi0:userdata rw\n'
                     '2 1 0:2 / /data rw - ubifs ubi0:userdata rw\n')
         rows = ['10 1 0:5 / / rw,relatime - overlay overlay rw,lowerdir=/.t5/lower,upperdir=/.t5/upper/u,workdir=/.t5/upper/w',
                 '11 10 0:6 / /.t5/upper rw - tmpfs tmpfs rw',
@@ -382,6 +412,33 @@ class FakeUnit:
                 self.lose_reply = None
                 return 255, b''
             return 0, b''
+        one = {inst.EMPTY_A: 'empty-a', inst.COPY_B_TO_A: 'copy', inst.TRY_A: 'try-a', inst.DROP_B: 'drop-b'}.get(script)
+        if one:
+            self.writes.append(('slot', one))
+            cut = self.tick('slot')
+            if cut == 'before':
+                raise PowerCut()
+            half = cut == 'torn'
+            if one == 'empty-a':
+                self.fs.pop(S + '/slots/a.state', None)
+                for k in sorted(self.tree('a'))[:1 if half else None]:
+                    del self.fs[S + '/slots/a/' + k]
+            elif one == 'copy':
+                assert not self.tree('a')
+                for k, v in sorted(self.tree('b').items())[:1 if half else None]:
+                    self.fs[S + '/slots/a/' + k] = b'?' if self.damage_copy else v
+            elif one == 'try-a':
+                self.fs[S + '/slots/a.state'] = b'trial 2\n'
+                if not half:
+                    self.fs[S + '/active'] = b'a\n'
+            else:
+                assert self.slot == 'a' and self.fs[S + '/slots/a.state'] == b'good\n', 'slot b removed too early'
+                self.fs.pop(S + '/slots/b.state', None)
+                if not half:
+                    self.drop(S + '/slots/b')
+            if cut:
+                raise PowerCut()
+            return 0, b''
         m = re.fullmatch(r'rm -rf (.+) && sync', script)
         if m and ' mv ' not in script:
             paths = shlex.split(m.group(1))
@@ -441,7 +498,11 @@ class FakeUnit:
         if cmd.startswith('for f in ') and 'AFE_OK' in cmd:
             return self.afe if self.has(S + '/audio-algorithms/AFE.cfg') else 'AFE_MISSING'
         if cmd == 'cat /run/techo5/slot':
-            return 'a' if self.running == '49' else 'b'
+            return self.slot if self.running == '49' else 'b'
+        if cmd == inst.SPARE_PROBE:
+            return '%s\n%s\n' % ('TREE' if self.tree('b') else 'EMPTY', 'MOUNT' if self.slot_b_mount else 'PLAIN')
+        if cmd == inst.COMPARE_SLOTS:
+            return ''.join('%s\n%d\n' % (sha(repr(sorted(self.tree(x).items())).encode()), len(self.tree(x))) for x in 'ab') + 'CMP_END\n'
         if cmd == inst.CHIPS_PROBE:
             return self.chips
         if cmd.startswith('S=%s; ok=1;' % S):
@@ -907,10 +968,9 @@ class PreflightRefusals(Base):
         self.check(lambda u: u.fs.__setitem__(inst.INPLACE_PENDING, b'x'), 'inplace')
 
     def test_record_states(self):
-        self.check(lambda u: u.fs.__setitem__(S + '/active', b'b\n'), 'active a')
+        self.check(lambda u: u.fs.__setitem__(S + '/active', b'b\n'), 'waits for a restart')
         self.check(lambda u: u.fs.__setitem__(S + '/slots/a.state', b'bad\n'), 'active a')
         self.check(lambda u: u.fs.__setitem__(S + '/tries', b'1 healthy\n'), 'tries')
-        self.check(lambda u: u.fs.__setitem__(S + '/slots/b.state', b'good\n'), 'slots/b.state')
 
     def test_return_phase(self):
         u = FakeUnit()
@@ -1139,6 +1199,175 @@ class ReturnedState(Base):
         self.quiet(u, choose_618=True, finish_choice=True)
         self.done_state(u)
         self.assertFalse(u.has(S + '/chose-4.9'))
+
+
+class OneSlot(Base):
+    """A unit whose updates from Home Assistant left a second slot in use (5.0)."""
+
+    def steps(self, u):
+        return [n for k, n in u.writes if k == 'slot']
+
+    def test_running_slot_b_moves_to_a_and_on_to_6_18(self):
+        u = FakeUnit().second_slot()
+        run = u.tree('b')
+        before = self.snap(u)
+        i, _ = self.quiet(u)
+        self.assertEqual(self.steps(u), ['empty-a', 'copy', 'try-a', 'drop-b'])
+        self.assertEqual(u.tree('a'), run)          # the version that ran, not the older one slot a held
+        self.assertEqual(u.tree('b'), {})
+        self.done_state(u)
+        self.a_untouched(u, before)
+        kinds = [k for k, n in u.writes]
+        self.assertLess(max(n for n, k in enumerate(kinds) if k == 'slot'), kinds.index('vol'))
+        self.assertIn(b'init2'.hex(), json.dumps({k: v.hex() for k, v in u.tree('a').items()}))
+
+    def test_slot_a_running_drops_b_without_a_restart(self):
+        for st in (b'good\n', b'bad\n', b'installing\n', b'trial 2\n', None):
+            u = FakeUnit().second_slot('a', b_state=st)
+            run = u.tree('a')
+            self.quiet(u, one_slot=True)
+            self.assertEqual(self.steps(u), ['drop-b'], st)
+            self.assertEqual((u.boots, u.tree('a'), u.tree('b')), (1, run, {}))
+            self.assertNotIn(S + '/slots/b.state', u.fs)
+            self.gate_gone(u)
+
+    def test_one_slot_only_leaves_the_volumes_alone(self):
+        u = FakeUnit().second_slot()
+        before = self.snap(u)
+        self.quiet(u, one_slot=True)
+        self.assertEqual({n: bytes(v) for n, v in u.vols.items()}, before)
+        self.assertEqual((u.running, u.slot, u.boots, u.fs[S + '/active'], u.fs[S + '/slots/a.state']), ('49', 'a', 2, b'a\n', b'good\n'))
+        self.gate_gone(u)
+        self.assertFalse(u.has(inst.WAYBACK))
+        n = len(u.writes)
+        self.quiet(u, one_slot=True)                # again: nothing left to do but the gate
+        self.assertEqual({w[0] for w in u.writes[n:]}, {'store', 'rm'})
+        self.quiet(u)
+        self.done_state(u)
+
+    def test_a_unit_that_went_back_too(self):
+        u = FakeUnit(returned=True).second_slot()
+        make_original(self.backups, unit_id())
+        self.quiet(u, one_slot=True, choose_618=True)
+        self.assertEqual((u.slot, u.tree('b')), ('a', {}))
+        self.assertTrue(u.has(S + '/chose-4.9'))
+
+    def test_dry_run_says_so_and_writes_nothing(self):
+        u = FakeUnit().second_slot()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.run_inst(u, dry_run=True)
+        self.assertIn('--one-slot', out.getvalue())
+        self.assertEqual(u.writes, [])
+
+    def test_refused_units_keep_both_slots(self):
+        def chk(text, exc=Fail, **attrs):
+            u = FakeUnit().second_slot()
+            for k, v in attrs.items():
+                setattr(u, k, v)
+            fs = {k: v for k, v in u.fs.items()}
+            self.refused(u, text, exc=exc)
+            self.assertEqual(self.steps(u), [], text)
+            self.assertEqual({k: v for k, v in u.fs.items() if k != inst.GATE}, fs)
+        chk('audio chips', chips='CHIPS\n')
+        chk('different flash chip', chip='NAND_IDS 1234\nPROBE_END\n')
+        chk('volume of its own', slot_b_mount=True)
+        chk('waits for a restart', slot='a')
+        chk('storage not healthy', exc=Freeze, bad_peb='1')
+        u = FakeUnit().second_slot()
+        u.fs['/etc/techo5-release'] = b'techo5-brownie v0.9.9 (17b122e)\n'
+        self.refused(u, 'older')
+        for a, b in ((b'good\n', b'trial 1\n'), (b'good\n', b'bad\n')):
+            u = FakeUnit().second_slot('b', a, b)
+            self.refused(u, 'active a')
+            self.assertEqual(self.steps(u), [])
+
+    def test_a_copy_that_differs_is_never_started(self):
+        u = FakeUnit().second_slot()
+        u.damage_copy = True
+        self.refused(u, 'not the same')
+        self.assertEqual((u.fs[S + '/active'], u.fs[S + '/slots/b.state'], u.boots), (b'b\n', b'good\n', 1))
+        self.assertNotIn(S + '/slots/a.state', u.fs)
+        self.gate_gone(u)
+        u.damage_copy = False
+        self.quiet(u)
+        self.done_state(u)
+
+    def test_a_bad_start_goes_back_to_b(self):
+        u = FakeUnit().second_slot()
+        u.bad_a = True
+        run = u.tree('b')
+        self.refused(u, 'did not settle')
+        self.assertEqual((u.slot, u.fs[S + '/active'], u.tree('b')), ('b', b'b\n', run))
+        self.assertNotIn('drop-b', self.steps(u))
+        self.assertEqual(self.vol_writes(u), [])
+
+    def test_a_cut_at_every_write_boots_and_a_rerun_finishes(self):
+        clean = FakeUnit().second_slot()
+        self.quiet(clean, one_slot=True)
+        for n in range(1, clean.nwrites + 1):
+            for how in ('before', 'torn', 'after'):
+                u = FakeUnit().second_slot()
+                run = u.tree('b')
+                u.cut = (n, how)
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(PowerCut):
+                    self.run_inst(u, one_slot=True)
+                u.cut = None
+                u.power_cycle()                     # asserts that a slot boots
+                self.assertEqual(u.tree(u.slot), run, (n, how))
+                self.quiet(u, one_slot=True)
+                self.assertEqual((u.slot, u.tree('a'), u.tree('b')), ('a', run, {}), (n, how))
+                self.gate_gone(u)
+
+    def test_the_real_shell_scripts(self):
+        import subprocess
+        store = os.path.join(self.tmp, 'store')
+        slots = os.path.join(store, 'slots')
+        for x, tag in (('a', 'old'), ('b', 'new')):
+            for d in ('usr/bin', 'etc', 'proc', 'bin', 'tmp'):
+                os.makedirs(os.path.join(slots, x, d))
+            for f in ('usr/bin/echod', 'etc/conf', 'bin/busybox.static', '.ash_history'):
+                with open(os.path.join(slots, x, f), 'w') as fh:
+                    fh.write(tag + f)
+            os.link(os.path.join(slots, x, 'usr/bin/echod'), os.path.join(slots, x, 'usr/bin/btbridge'))
+            os.symlink('busybox.static', os.path.join(slots, x, 'bin/sh'))
+            os.symlink('/nowhere', os.path.join(slots, x, 'dangling'))
+            os.chmod(os.path.join(slots, x, 'tmp'), 0o1777)
+            os.chmod(os.path.join(slots, x), 0o755)
+            with open(os.path.join(slots, x + '.state'), 'w') as fh:
+                fh.write('good\n')
+        shells = [['sh']]
+        bb = os.environ.get('TECHO5_BUSYBOX')
+        if bb and os.access(bb, os.X_OK) and subprocess.run([bb, 'true'], stderr=subprocess.DEVNULL).returncode == 0:
+            shells.append([bb, 'sh'])
+
+        def sh(script, rc=0):
+            r = subprocess.run(shell + ['-c', script.replace(S, store)], stdout=subprocess.PIPE)
+            self.assertEqual(r.returncode, rc, script)
+            return r.stdout.decode().split()
+        for shell in shells:
+            self.assertEqual(sh(inst.SPARE_PROBE), ['TREE', 'PLAIN'])
+            sh(inst.EMPTY_A)
+            self.assertFalse(os.path.exists(os.path.join(slots, 'a')) or os.path.exists(os.path.join(slots, 'a.state')))
+            sh(inst.COPY_B_TO_A)
+            got = sh(inst.COMPARE_SLOTS)
+            self.assertEqual((got[:2], got[4]), (got[2:4], 'CMP_END'))
+            st = [os.stat(os.path.join(slots, x, 'usr/bin/echod')) for x in 'ab']
+            self.assertEqual(st[0].st_ino, st[1].st_ino)            # linked, not copied
+            self.assertNotEqual(os.stat(os.path.join(slots, 'a/etc/conf')).st_ino, os.stat(os.path.join(slots, 'b/etc/conf')).st_ino)
+            self.assertEqual(os.readlink(os.path.join(slots, 'a/dangling')), '/nowhere')
+            self.assertEqual(rt(os.path.join(slots, 'a/.ash_history')), 'new.ash_history')
+            sh(inst.COPY_B_TO_A, 9)                                 # never into a tree that is there
+            with open(os.path.join(slots, 'a/etc/conf'), 'w') as fh:
+                fh.write('xxx' + 'etc/conf')                        # same size, other bytes
+            got = sh(inst.COMPARE_SLOTS)
+            self.assertNotEqual(got[0], got[2])
+            sh(inst.TRY_A)
+            self.assertEqual((rt(os.path.join(slots, 'a.state')), rt(os.path.join(store, 'active'))), ('trial 2\n', 'a\n'))
+        sh(inst.DROP_B)
+        self.assertEqual(os.listdir(os.path.join(slots, 'b')), [])
+        self.assertEqual(rt(os.path.join(slots, 'a/usr/bin/echod')), 'newusr/bin/echod')
+        self.assertEqual(sh(inst.SPARE_PROBE), ['EMPTY', 'PLAIN'])
 
 
 class LocksAndGate(Base):

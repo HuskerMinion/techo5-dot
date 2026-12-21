@@ -22,6 +22,9 @@ installer reads the chip's identity from the unit and refuses any other chip, an
 
 What it does, each step checked before the next, stopping at the first thing not right (design section 5.3):
 
+  Before that, on a unit whose updates left it on its second slot, or with a release in both: the running release goes to
+  slot a, the unit restarts from it once, and the other copy is removed (asked first; --one-slot does only this).
+
   0. checks   a lock and a gate on the unit first, then the read-only checks (state standard or returned-49,
               chip, volumes, health, space, slot A and the TEEs proved intact), the typed question, the backups
               (the original set is never written again) and the way-back set on the unit; then "go"
@@ -188,6 +191,24 @@ MB = 1000 * 1000
 GROWTH_RESERVE = 10 * MB
 RETRY_MARGIN = 1 * MB
 MARGIN = 8 * MIB + RETRY_MARGIN
+
+# One slot (5.0): the running release's tree is put in slot a from slot b. The folders a running system does not write to are
+# hard linked, as the daemon's delta updates do, the rest is copied, so it takes about 6 MB and no download.
+LINK_DIRS = ('usr', 'lib', 'bin', 'sbin')
+ONE_SLOT_FREE = 16 * MIB
+SPARE_PROBE = ('[ -d %s/slots/b ] && [ -n "$(ls -A %s/slots/b)" ] && echo TREE || echo EMPTY; '
+               'grep -q " %s/slots/b " /proc/mounts && echo MOUNT || echo PLAIN' % (STORE, STORE, STORE))
+EMPTY_A = 'rm -f {s}/a.state {s}/a.flash && sync && rm -rf {s}/a && sync'.format(s=STORE + '/slots')
+COPY_B_TO_A = ('cd {s} && mkdir a && chmod 755 a || exit 9; for e in b/* b/.[!.]* b/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; '
+               'case "${{e#b/}}" in {link}) cp -al "$e" a/ || exit 9;; *) cp -a "$e" a/ || exit 9;; esac; done; sync'
+               ).format(s=STORE + '/slots', link='|'.join(LINK_DIRS))
+# owner, mode, type and link target of every entry, then the sha256 of every file
+COMPARE_SLOTS = ('l() {{ ( cd {s}/$1 && find . -xdev -type d -exec stat -c "%f %u %g %n" {{}} + && find . -xdev ! -type d -exec stat -c "%f %u %g %s %N" {{}} + '
+                 '&& find . -xdev -type f -exec sha256sum {{}} + ) > /tmp/b618slot.$1 || return 1; sort /tmp/b618slot.$1 | sha256sum | cut -d" " -f1; '
+                 'wc -l < /tmp/b618slot.$1; rm -f /tmp/b618slot.$1; }}; l a && l b && echo CMP_END').format(s=STORE + '/slots')
+TRY_A = ("printf 'trial 2\\n' > {s}/slots/a.state.new && mv -f {s}/slots/a.state.new {s}/slots/a.state && sync && "
+         "printf 'a\\n' > {s}/active.new && mv -f {s}/active.new {s}/active && sync").format(s=STORE)
+DROP_B = 'rm -f {s}/b.state {s}/b.flash && sync && rm -rf {s}/b && mkdir {s}/b && sync'.format(s=STORE + '/slots')
 
 TAR_PATHS = ('/data/techo5-linux', '/store/techo5', '/data/misc/echolocal')
 HOLD = '/run/techo5/hold'
@@ -1588,6 +1609,7 @@ class Install(ReturnFront, UsbRoute):
         self._lost = False
         self.pending = set()
         self.faults = {}
+        self.slot_need = None       # None, 'drop-b' or 'move-to-a': what one_slot() has to do before the move
         self.kind = None            # 'standard' or 'returned-49'
         self.mid = None             # the move id (gate, intent)
         self.gate_state = None
@@ -2092,10 +2114,6 @@ class Install(ReturnFront, UsbRoute):
         if self.exists(PHASE):
             fail('a return phase file exists on the unit; a return is in progress')
         if rec['active'] != 'a\n' or rec['slots/a.state'] != 'good\n':
-            if rec['active'] == 'b\n' and rec['slots/b.state'] == 'good\n':
-                # an update from Home Assistant can leave the unit on slot b; TODO(M1): bring it back to slot a alone
-                fail('this unit runs its second slot, as it can after an update from Home Assistant. This installer cannot move '
-                     'it from there yet; nothing was changed')
             fail('the store is not "active a, a good" (a trial or a failed slot is refused)')
         if (rec['tries'] or '').strip() not in HEALTHY_TRIES:
             fail('tries reads %r, not "0 healthy": the last boot did not commit' % rec['tries'])
@@ -2106,7 +2124,83 @@ class Install(ReturnFront, UsbRoute):
             return 'standard'
         return 'returned-49'
 
-    def preflight(self):
+    def spare_slot(self, rec, booted):
+        """What the unit's updates left (5.0): None (slot a alone), 'drop-b' (it runs slot a and slot b holds another release)
+        or 'move-to-a' (it runs slot b). Only a settled unit counts: the slot it runs is the active one, good and healthy.
+        Everything else is None here and decide_kind refuses it with its reason."""
+        if rec['slot-volumes'] is not None or self.exists(INPLACE_PENDING) or self.exists(PHASE) or \
+                (rec['tries'] or '').strip() not in HEALTHY_TRIES:
+            return None
+        if booted + '\n' != rec['active']:
+            fail('the unit runs slot %s and starts slot %s next: an update or a rollback waits for a restart. Restart the Dot, give '
+                 'it five minutes, and run this again; nothing was changed' % (booted, (rec['active'] or 'none').strip()))
+        if rec['slots/%s.state' % booted] != 'good\n':
+            return None
+        out = self.sh(SPARE_PROBE, 'reading slot b').split()
+        if len(out) != 2 or out[0] not in ('TREE', 'EMPTY') or out[1] not in ('MOUNT', 'PLAIN'):
+            fail('could not read slot b')
+        if out[1] == 'MOUNT':
+            fail('slot b is on a volume of its own (a techo5-only layout); refused')
+        if booted == 'b':
+            return 'move-to-a'
+        return 'drop-b' if rec['slots/b.state'] is not None or out[0] == 'TREE' else None
+
+    def checked(self):
+        """The preflight. A unit with a second slot in use gets the checks that could refuse it first, is brought to slot a
+        alone, and then goes through the whole preflight."""
+        kind = self.preflight(spare_ok=True)
+        if self.slot_need:
+            self.one_slot()
+            kind = self.preflight()
+        return kind
+
+    def one_slot(self):
+        """Bring the unit to slot a alone, on 4.9 and under the gate (5.0). Until the unit has started healthy from slot a, slot b
+        is kept good and a is only on trial, so a cut or a bad start at any point goes back to b."""
+        gate = ('opened', 'preflight')
+        lines = ['This Dot has TECHO5 in two slots, as updates from Home Assistant leave it. The move needs it in slot a only.']
+        if self.slot_need == 'move-to-a':
+            lines += ['The version it runs now goes to slot a, and the Dot restarts once. That takes about five minutes.']
+        lines += ['The other version on it is removed, so you can no longer roll back to that one.']
+        confirm_go(self.a.yes, lines, 'ONE-SLOT')
+        if self.slot_need == 'move-to-a':
+            self.say('moving the running version to slot a')
+            self.one_slot_write(EMPTY_A, 'emptying slot a', gate)
+            df = self.sh('df -k /data | tail -1', 'reading free space').split()
+            if len(df) < 4 or not df[3].isdigit() or int(df[3]) * 1024 < ONE_SLOT_FREE:
+                fail('not enough free space on /data to put the running version in slot a (%d MiB needed)' % (ONE_SLOT_FREE // MIB))
+            self.one_slot_write(COPY_B_TO_A, 'putting the running version in slot a', gate)
+            got = self.sh(COMPARE_SLOTS, 'comparing the two slots').split()
+            if len(got) != 5 or got[4] != 'CMP_END' or got[:2] != got[2:4] or not got[1].isdigit() or int(got[1]) < 1:
+                fail('slot a is not the same as the running version; the Dot still starts slot b')
+            old = self.boot_id()
+            if not old:
+                fail('could not read the boot id before the restart; not restarting')
+            self.one_slot_write(TRY_A, 'putting slot a on trial', gate)
+            if self.rd(STORE + '/slots/a.state') != 'trial 2\n' or self.rd(STORE + '/active') != 'a\n':
+                fail('slot a did not go on trial')
+            self.say('restarting from slot a')
+            self.sh_rc('sync && reboot')
+            self.wait_boot(old, '4.9.', 'restart into slot a')
+            self.wait_tries('4.9')
+            if not self.facts49() or self.rd(STORE + '/active') != 'a\n' or self.rd(STORE + '/slots/a.state') != 'good\n':
+                fail('the Dot did not settle on slot a; slot b was kept')
+        self.say('removing the other version (slot b)')
+        self.one_slot_write(DROP_B, 'removing slot b', gate)
+        if self.rd(STORE + '/slots/b.state') is not None or self.sh(SPARE_PROBE, 'reading slot b').split() != ['EMPTY', 'PLAIN']:
+            fail('slot b was not removed')
+        self.slot_need = None
+        note('the Dot now has TECHO5 in slot a only')
+
+    def one_slot_write(self, script, what, gate):
+        rc = self.locked(script, what, states=gate)
+        if rc != 0:
+            fail('%s did not complete (status %s); run this again when the Dot answers' % (what, rc))
+
+    def preflight(self, spare_ok=False):
+        """All the read-only checks. spare_ok: a second slot in use is noted in slot_need instead of refused, and the checks
+        that need slot a alone (the tree, space, the baseline) are left for the run after one_slot()."""
+        self.slot_need = None
         self.say('checking the unit (read only)')
         self.connect_checks()
         if self.running != '49':
@@ -2151,12 +2245,18 @@ class Install(ReturnFront, UsbRoute):
         if rc != 0 or out.decode().strip() != 'AFE_OK':
             fail('the speaker/microphone tuning AFE.cfg is missing or empty under %s' % STORE)
         rc, out = self.sh_rc('cat /run/techo5/slot')
-        if rc != 0 or out.decode().strip() != 'a':
-            fail('the unit did not boot TECHO5 slot a (/run/techo5/slot reads %r)' % out.decode().strip())
+        booted = out.decode().strip()
+        if rc != 0 or booted not in ('a', 'b'):
+            fail('the unit did not boot a TECHO5 slot (/run/techo5/slot reads %r)' % booted)
         self.release_ok()
         self.chips_ok()
         patched_misc_ok(self.read_misc())
         rec = self.read_records()
+        need = self.spare_slot(rec, booted)
+        if need and not spare_ok:
+            fail('the unit still has a second slot in use')
+        if need:
+            rec = dict(rec, **{'active': 'a\n', 'slots/a.state': 'good\n', 'slots/b.state': None})   # as one_slot() leaves it
         kind = self.decide_kind(rec)
         if kind == 'returned-49' and not self.a.choose_618:
             fail('this unit went back to 4.9 (chose-4.9). To choose 6.18 again, run with --choose-618 and type CHOOSE-6.18')
@@ -2179,11 +2279,16 @@ class Install(ReturnFront, UsbRoute):
                     self.remote_sha(self.vols['system_b']['dev'], plen) != wb_old['system_b-payload.sqfs'] or \
                     not self.ff_tail(self.vols['system_b'], plen):
                 fail('system_b does not hold the payload recorded in way-back-4.9/; the return did not finish')
-            if self.a_tree_ok() is not True:
+            if not need and self.a_tree_ok() is not True:
                 fail('slots/a is not a valid 4.9 tree (no sbin/init or etc/techo5/boot.sh)')
             self.check_original_backup()
         self.config_ok()
         self.stock_a_check()
+        if need:
+            self.health()                       # unhealthy storage freezes here, before anything is written
+            self.computer_space()
+            self.slot_need = need
+            return kind
         self.measure_space(kind, wb_old)
         self.base = {'health': self.health()}   # unhealthy storage freezes here, before anything is written
         self.base.update(self.baseline())
@@ -3123,14 +3228,34 @@ class Install(ReturnFront, UsbRoute):
         if g is None and self.running != '49':
             fail('the unit runs 6.18; this moves a unit that runs 4.9 (or resumes a move whose gate is on the unit)')
         if self.dry:
-            self.preflight()
+            self.preflight(spare_ok=True)
+            if self.slot_need:
+                note('this Dot has TECHO5 in two slots. The real run first brings it to slot a only%s, and measures the free space '
+                     'after that. To do only that part now: --one-slot' % (', with one restart' if self.slot_need == 'move-to-a' else ''))
             note('dry run: nothing was written on the unit or in backups/')
             return True
+        if a.one_slot:
+            return self.only_one_slot(g)
         if g is None:
             self.fresh()
         else:
             self.resume()
         return self.finish()
+
+    def only_one_slot(self, g):
+        """--one-slot: the gate, the checks, one_slot() and the gate off again; the move itself is not begun."""
+        if g is None:
+            self.open_gate()
+        elif self.gate_state not in ('opened', 'preflight') or self.running != '49':
+            fail('a move is already under way on the unit (gate state %s); run the installer without --one-slot' % self.gate_state)
+        with no_interrupt():
+            self.preflight(spare_ok=True)
+            if self.slot_need:
+                self.one_slot()
+            else:
+                note('the Dot already has TECHO5 in slot a only')
+            self.release_inner()
+        return True
 
     def finish(self):
         print('\ndone: unit %s runs TECHO5 on Linux 6.18. Keep backups/%s.' % (self.unit_id, self.unit_id))
@@ -3139,16 +3264,19 @@ class Install(ReturnFront, UsbRoute):
     def fresh(self, have_gate=False):
         """Gate first (opened), then the read-only checks (preflight), the typed question, the backups (backup), the
         intent and the check that every write volume equals the backup (prepared), then go (design 5.1)."""
+        self.open_gate()
+        self.run_prefix('opened')
+
+    def open_gate(self):
         if self.exists(PHASE) or self.exists(GATE):
             fail('a gate or a return phase is already on the unit; nothing was changed')
         self.mid = secrets.token_hex(8)
         self.set_gate('opened', None)
-        self.run_prefix('opened')
 
     def run_prefix(self, state):
         with no_interrupt():
             if state in ('opened', 'preflight'):
-                self.preflight()
+                self.checked()
                 if self.gate_state == 'opened':
                     self.set_gate('preflight', ('opened',))
                 self.confirm()
@@ -3193,7 +3321,6 @@ class Install(ReturnFront, UsbRoute):
             self.cleanup_done()
             return
         if self.running == '49' and g_state in ('opened', 'preflight'):
-            self.preflight()
             self.run_prefix('preflight')
             return
         if g_state == 'backup':
@@ -3248,6 +3375,7 @@ def parse_args(argv=None):
     ap.add_argument('--yes', action='store_true', help='do not ask before the first write (for scripts)')
     ap.add_argument('--abort', action='store_true', help='on 4.9, before boot_b was written: put the backed-up volumes and records back')
     ap.add_argument('--release-gate', action='store_true', help='remove the gate of a run that never reached "go"')
+    ap.add_argument('--one-slot', action='store_true', help='only bring a unit with a second slot in use back to slot a alone; no move to 6.18')
     ap.add_argument('--choose-618', action='store_true', help='a unit that went back to 4.9 chooses 6.18 again (type CHOOSE-6.18)')
     ap.add_argument('--finish-choice', action='store_true', help='finish the choose-6.18 move after 6.18 answers (resumes steps 8 and 9)')
     ap.add_argument('--reset-stale-618', action='store_true', help='after the backup verifies, remove stale 6.18 records (list L)')

@@ -24,6 +24,12 @@ need no Python 2). The TWRP builder for the Echo Dot 5th gen has needs of its ow
 
 and Go 1.26 or later from [go.dev/dl](https://go.dev/dl/) (distribution packages are often older).
 
+**Fedora 44:** For the Echo Dot 5th gen kernel modules, install `openssl-devel-engine` alongside
+`openssl-devel` (`sudo dnf install openssl-devel openssl-devel-engine`). Fedora packages the
+[ENGINE headers](https://packages.fedoraproject.org/pkgs/openssl/openssl-devel-engine/) separately.
+Without them the kernel build stops at `scripts/extract-cert.c` with
+`fatal error: openssl/engine.h: No such file or directory`.
+
 **Windows:** install [Git for Windows](https://git-scm.com/download/win) (Git Bash runs the `.sh`
 scripts), [Go](https://go.dev/dl/) and [Python 3](https://www.python.org/downloads/). For the kernel
 and bluez-alsa, install WSL with Ubuntu (`wsl --install -d Ubuntu`) and the Linux packages above inside

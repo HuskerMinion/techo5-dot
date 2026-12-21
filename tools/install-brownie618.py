@@ -220,6 +220,21 @@ DROP_B = RUN_A + 'rm -f {s}/b.state {s}/b.flash && sync && rm -rf {s}/b && mkdir
 # The gate goes only when the unit runs the slot it starts next and that slot is good, checked under the same lock as the removal.
 RELEASE_SETTLED = ('x=$(cat /run/techo5/slot) && [ "$(cat {s}/active)" = "$x" ] && [ "$(cat {s}/slots/$x.state)" = good ] || exit 68; '
                    'rm -rf {m} && sync && rm -f {g} && sync').format(s=STORE, m=MOVE_DIR, g=GATE)
+# "prepared" ends in one of two ways, each one script under one lock behind the gate guard, so two runs cannot do half of both.
+# AUTHORIZE_GO: the intent says go, then the gate. The intent decides (5.1): after a cut between the two the move is in "go".
+# release_script(): refused once the intent says go. The gate goes back to "backup" before the way-back set goes, so a cut in
+# between leaves a gate that --release-gate still removes, never a "prepared" one without its files.
+AUTHORIZE_GO = ('[ "$(sed -n "s/^id=//p" {i})" = "$(sed -n "s/^id=//p" {g})" ] || exit 68; '
+                'case "$(sed -n "s/^state=//p" {i})" in prepared|go) ;; *) exit 68;; esac; '
+                'for f in {i} {g}; do sed "s/^state=prepared$/state=go/" $f > $f.new && mv -f $f.new $f && sync || exit 9; done'
+                ).format(i=INTENT, g=GATE)
+
+
+def release_script(way_back):
+    return ('[ "$(sed -n "s/^state=//p" {i} 2>/dev/null)" != go ] || exit 68; '
+            'sed "s/^state=.*/state=backup/" {g} > {g}.new && mv -f {g}.new {g} && sync && '
+            'rm -rf {w} {m} && sync && rm -f {g} && sync').format(i=INTENT, g=GATE, w=way_back, m=MOVE_DIR)
+
 
 TAR_PATHS = ('/data/techo5-linux', '/store/techo5', '/data/misc/echolocal')
 HOLD = '/run/techo5/hold'
@@ -3068,7 +3083,23 @@ class Install(ReturnFront, UsbRoute):
         if g.get('state') not in GATE_STATES:
             freeze('the gate state %r is not one this installer writes' % g.get('state'))
         self.mid, self.gate_state = g['id'], g['state']
+        if self.gate_state == 'prepared':
+            i = kv(self.rd(INTENT) or '')
+            if i.get('id') == self.mid and i.get('state') == 'go':
+                self.gate_state = 'go'          # the intent decides; mirror_gate() writes it to the gate before the first other write
         return g
+
+    def mirror_gate(self):
+        """The intent says go: the gate must too, or every write behind the guard is refused (a cut inside AUTHORIZE_GO)."""
+        if (self.read_gate() or {}).get('state') == 'prepared':
+            self.put(GATE, self.gate_text('go'), ('prepared', 'go'), 'the gate (go)')
+
+    def authorize_go(self):
+        rc = self.locked(AUTHORIZE_GO, 'starting the move', states=('prepared',))
+        want, g = dict(self.intent, state='go'), self.read_gate() or {}
+        if self.file_sha(INTENT) != sha256_bytes(kv_text(want).encode()) or (g.get('id'), g.get('state')) != (self.mid, 'go'):
+            fail('starting the move did not complete (status %s); no volume was written' % rc)
+        self.intent, self.gate_state = want, 'go'
 
     def release_gate(self):
         """--release-gate: only in opened, preflight, backup or prepared (nothing was written to a volume); in prepared every
@@ -3114,9 +3145,16 @@ class Install(ReturnFront, UsbRoute):
             for n in WRITE_VOLS:
                 if self.full_sha(self.vols[n]) != self.backup_sha[n]:
                     freeze('%s differs from the backup in state prepared; the gate is kept' % n)
-        paths = [WAYBACK_NEXT if kind == 'returned-49' else WAYBACK, MOVE_DIR] if state in ('backup', 'prepared') else [MOVE_DIR]
-        self.remove(paths, (state,), 'removing the move records')
-        self.drop_gate((state,))
+        if state in ('backup', 'prepared'):
+            script = release_script(WAYBACK_NEXT if kind == 'returned-49' else WAYBACK)
+        else:
+            script = 'rm -rf %s && sync && rm -f %s && sync' % (MOVE_DIR, GATE)
+        rc = self.locked(script, 'removing the gate', states=(state,))
+        if rc == 68:
+            fail('another run has started the move, so the gate stays. Let it finish; if it stopped, run the installer again or --abort')
+        if rc != 0 or self.exists(GATE) or self.exists(MOVE_DIR):
+            fail('removing the gate did not complete (status %s); run --release-gate' % rc)
+        self.gate_state = None
 
     def auto_release(self):
         """After a refusal in a releasable state (preflight, failed backup): the gate goes with a note; never in go."""
@@ -3194,6 +3232,7 @@ class Install(ReturnFront, UsbRoute):
             return True
         confirm_go(self.a.yes, ['This puts system_b, uboot_b and the store records back from %s and removes the gate.' % self.bdir], 'ABORT')
         self.umount_verified(SYSB_MNT)
+        self.mirror_gate()
         self.wrote = True
         with no_interrupt():
             old_meta = self.expected_old(old_meta)
@@ -3342,8 +3381,7 @@ class Install(ReturnFront, UsbRoute):
                 self.prepare()
             else:      # prepared: an earlier run got this far
                 self.prepare_resume()
-            self.put_intent('go', ('prepared',))
-            self.set_gate('go', ('prepared',))
+            self.authorize_go()
             self.journal = {n: ('pending', '') for n in range(1, 10)}
             self.set_journal(1, 'pending')
             self.run_steps()
@@ -3398,6 +3436,7 @@ class Install(ReturnFront, UsbRoute):
         if self.a.finish_choice:
             if self.kind != 'returned-49' or any(self.journal.get(n, ('pending',))[0] != 'done' for n in range(1, 8)):
                 fail('--finish-choice finishes a move of a unit that went back, after step 7; this is not that state')
+        self.mirror_gate()
         self.run_steps()
 
     def run_steps(self):

@@ -258,6 +258,21 @@ class FakeUnit:
         for k in [k for k in self.fs if k == p or k.startswith(p + '/')]:
             del self.fs[k]
 
+    def step(self, write, do):
+        """One write inside a script of several, with its own place to lose power."""
+        self.writes.append(write)
+        cut = self.tick(write[0])
+        if cut == 'before':
+            raise PowerCut()
+        do()
+        if cut:
+            raise PowerCut()
+
+    def restate(self, path, state):
+        self.fs[path] = re.sub(rb'(?m)^state=.*$', b'state=' + state.encode(), self.fs[path])
+        if path == inst.GATE:
+            self.gate_log.append(state)
+
     def tick(self, what, vol=None):
         """A mutating command is about to run: count it and maybe lose power before, after or in the middle of it."""
         self.nwrites += 1
@@ -426,6 +441,29 @@ class FakeUnit:
                 self.drop(inst.GATE)
             if cut:
                 raise PowerCut()
+            return 0, b''
+        intent = kv_of(self.fs.get(inst.INTENT, b'').decode())
+        if script == inst.AUTHORIZE_GO:
+            if intent.get('id') != kv_of(self.fs[inst.GATE].decode()).get('id') or intent.get('state') not in ('prepared', 'go'):
+                return 68, b''
+            for path in (inst.INTENT, inst.GATE):
+                self.step(('store', path), lambda: self.restate(path, 'go'))
+            if self.lose_reply and self.lose_reply in 'authorize':
+                self.lose_reply = None
+                return 255, b''
+            return 0, b''
+        w = {inst.release_script(p): p for p in (inst.WAYBACK, inst.WAYBACK_NEXT)}.get(script)
+        if w:
+            if intent.get('state') == 'go':
+                return 68, b''
+            self.step(('store', inst.GATE), lambda: self.restate(inst.GATE, 'backup'))
+            for p in (w, inst.MOVE_DIR, inst.GATE):
+                self.step(('rm', (p,)), lambda: self.drop(p))
+            return 0, b''
+        m = re.fullmatch(r'rm -rf (\S+) && sync && rm -f (\S+) && sync', script)
+        if m:
+            for p in m.groups():
+                self.step(('rm', (p,)), lambda: self.drop(p))
             return 0, b''
         one = {inst.MOVE_B_TO_A: 'move', inst.DROP_B: 'drop-b'}.get(script)
         if one:
@@ -2317,6 +2355,178 @@ class AbortAndRelease(Base):
         v.vols['system_b'][500] ^= 1
         self.refused(v, 'differs from the backup', exc=Freeze, release_gate=True)
         self.assertTrue(v.has(inst.GATE))
+
+    def at_prepared(self, prepared=True):
+        """A unit whose run stopped with the gate in prepared; prepared=False: cut between the intent's go and the gate's."""
+        u = FakeUnit()
+        self.quiet(u)
+        k = [i for i, w in enumerate(u.writes, 1) if w == ('store', inst.GATE)][3]
+        v = FakeUnit()
+        v.cut = (k + (0 if prepared else 1), 'after')
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(PowerCut):
+            self.run_inst(v)
+        v.cut = None
+        v.power_cycle()
+        self.assertEqual([kv_of(v.fs[p].decode())['state'] for p in (inst.GATE, inst.INTENT)],
+                         ['prepared', 'prepared' if prepared else 'go'])
+        return v
+
+    def other_runs(self, u):
+        """The ways a second run takes a prepared gate down: a refusal in a resumed run, --release-gate, --abort."""
+        def declined():
+            b = self.make(u)
+
+            def no():
+                inst.fail('stopped; nothing was changed on the unit')
+            b.confirm = no
+            return b
+        return {'declined': declined, 'release': lambda: self.make(u, release_gate=True), 'abort': lambda: self.make(u, abort=True)}
+
+    def test_going_and_releasing_in_prepared_cannot_mix(self):
+        # `inner` is a whole run (clean-up included) started while `outer` waits for the lock with everything else read
+        for name in ('declined', 'release', 'abort'):
+            for first in ('mover', 'other'):
+                u = self.at_prepared()
+                mover, other = self.make(u), self.other_runs(u)[name]()
+                outer, inner = (other, mover) if first == 'mover' else (mover, other)
+                script = inst.AUTHORIZE_GO if outer is mover else inst.release_script(inst.WAYBACK)
+                real, seen, errs = outer.locked, [], {}
+
+                def go(i):
+                    try:
+                        i.go()
+                    except Fail as e:
+                        errs['mover' if i is mover else 'other'] = str(e)
+
+                def locked(s, *x, **k):
+                    if s == script and not seen:
+                        seen.append(1)
+                        if inner is mover:              # it stops right after its go; the volumes come later
+                            mover.run_steps = lambda: None
+                        go(inner)
+                    return real(s, *x, **k)
+                outer.locked = locked
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    go(outer)
+                self.assertTrue(seen, (name, first))
+                if first == 'mover':
+                    self.assertNotIn('mover', errs)
+                    self.assertEqual(kv_of(u.fs[inst.GATE].decode())['state'], 'go', name)
+                    self.assertTrue(u.has(inst.INTENT) and u.has(inst.WAYBACK + '/SHA256SUMS'), name)
+                    self.assertIn('other', errs)
+                    self.quiet(u)
+                    self.done_state(u)
+                    self.assertTrue(u.has(inst.WAYBACK + '/SHA256SUMS'), name)
+                else:
+                    self.assertIn('nothing was written', errs['mover'])
+                    self.gate_gone(u)
+                    self.assertFalse(u.has(inst.WAYBACK))
+                    self.assertEqual(self.vol_writes(u), [])
+
+    def test_the_intent_decides_when_the_gate_is_behind(self):
+        for kw, text in (({'release_gate': True}, 'never released by hand'), ({'one_slot': True}, 'already under way')):
+            u = self.at_prepared(False)
+            fs = dict(u.fs)
+            self.refused(u, text, **kw)
+            self.assertEqual(u.fs, fs)
+        self.quiet(u)
+        self.done_state(u)
+        u = self.at_prepared(False)
+        self.quiet(u, abort=True)
+        self.gate_gone(u)
+        self.assertEqual(self.vol_writes(u), [])
+
+    def test_a_cut_release_in_prepared_can_be_released_again(self):
+        w = self.at_prepared()
+        n = w.nwrites
+        self.quiet(w, release_gate=True)
+        self.assertEqual(w.nwrites - n, 4)
+        for k in range(1, 5):
+            for how in ('before', 'after'):
+                u = self.at_prepared()
+                u.cut = (u.nwrites + k, how)
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(PowerCut):
+                    self.run_inst(u, release_gate=True)
+                u.cut = None
+                u.power_cycle()
+                if u.has(inst.GATE) and not u.has(inst.WAYBACK + '/SHA256SUMS'):
+                    self.assertIn(b'state=backup', u.fs[inst.GATE])
+                    self.refused(u, '--release-gate')           # never resumed without the way-back set
+                self.quiet(u, release_gate=True)
+                self.gate_gone(u)
+                self.assertFalse(u.has(inst.WAYBACK))
+
+    def test_a_lost_reply_to_the_go_is_settled_by_reading(self):
+        u = FakeUnit()
+        u.lose_reply = 'authorize'
+        self.quiet(u)
+        self.assertIsNone(u.lose_reply)
+        self.done_state(u)
+
+    def test_the_real_go_and_release_scripts(self):
+        import subprocess
+        store = os.path.join(self.tmp, 'store')
+        gate, intent, w = (p.replace(S, store) for p in (inst.GATE, inst.INTENT, inst.WAYBACK))
+        release = inst.release_script(inst.WAYBACK)
+        shells = [(['sh'], None)]
+        bb = os.environ.get('TECHO5_BUSYBOX')
+        if bb and os.access(bb, os.X_OK) and subprocess.run([bb, 'true'], stderr=subprocess.DEVNULL).returncode == 0:
+            applets = os.path.join(self.tmp, 'applets')
+            os.mkdir(applets)
+            for n in subprocess.run([bb, '--list'], stdout=subprocess.PIPE).stdout.decode().split():
+                os.symlink(bb, os.path.join(applets, n))
+            shells.append(([bb, 'sh'], dict(os.environ, PATH=applets)))
+        g = self.make(FakeUnit())
+        g.mid = 'x1'
+        guard = g.guard(('prepared',))
+
+        def put(gs, i, iid='x1'):
+            import shutil
+            shutil.rmtree(store, ignore_errors=True)
+            os.makedirs(os.path.dirname(intent))
+            os.makedirs(w)
+            for p, t in ((gate, 'id=x1\nowner=installer\nstate=%s\n' % gs), (intent, i and 'id=%s\nstate=%s\nfig=1\n' % (iid, i)),
+                         (w + '/SHA256SUMS', 's')):
+                if t:
+                    with open(p, 'w') as fh:
+                        fh.write(t)
+        for shell, env in shells:
+            def start(s):
+                return subprocess.Popen(shell + ['-c', (LOCK_PRE + guard + s).replace(S, store)], stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, env=env)
+
+            def sh(s):
+                p = start(s)
+                p.communicate()
+                return p.returncode
+            for i in ('prepared', 'go'):
+                put('prepared', i)
+                self.assertEqual(sh(inst.AUTHORIZE_GO), 0)
+                self.assertEqual((rt(gate), rt(intent)), ('id=x1\nowner=installer\nstate=go\n', 'id=x1\nstate=go\nfig=1\n'))
+                self.assertEqual(sh(release), 66)
+                self.assertTrue(os.path.exists(w + '/SHA256SUMS'))
+            for i, iid in ((None, 'x1'), ('done', 'x1'), ('prepared', 'x2')):
+                put('prepared', i, iid)
+                self.assertEqual(sh(inst.AUTHORIZE_GO), 68)
+                self.assertIn('state=prepared', rt(gate))
+            put('prepared', 'go')
+            self.assertEqual(sh(release), 68)
+            self.assertTrue(os.path.exists(w + '/SHA256SUMS') and os.path.exists(intent))
+            for i in ('prepared', None):
+                put('prepared', i)
+                self.assertEqual(sh(release), 0)
+                self.assertFalse(any(os.path.exists(p) for p in (gate, os.path.dirname(intent), w)))
+                self.assertEqual(sh(inst.AUTHORIZE_GO), 66)
+            put('prepared', 'prepared')             # a release that stops half way leaves the gate in backup
+            self.assertNotEqual(sh(release.replace('rm -rf', 'false', 1)), 0)
+            self.assertIn('state=backup', rt(gate))
+            for _ in range(10):                     # both at once on the real lock: one wins whole, the other writes nothing
+                put('prepared', 'prepared')
+                two = [start(inst.AUTHORIZE_GO), start(release)]
+                for p in two:
+                    p.communicate()
+                self.assertEqual(sorted(p.returncode for p in two), [0, 66])
+                self.assertEqual(os.path.exists(w + '/SHA256SUMS') and 'state=go' in rt(gate), two[0].returncode == 0)
 
     def test_release_gate_never_takes_a_foreign_gate(self):
         u = FakeUnit()

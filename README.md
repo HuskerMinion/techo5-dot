@@ -28,6 +28,7 @@
   <a href="#echo-dot-3rd-gen">Echo Dot 3rd gen</a> ·
   <a href="#echo-input">Echo Input</a> ·
   <a href="#echo-dot-4th-gen">Echo Dot 4th gen</a> ·
+  <a href="#echo-dot-4th-gen-with-clock">Echo Dot 4th gen with clock</a> ·
   <a href="#echo-dot-5th-gen">Echo Dot 5th gen</a> ·
   <a href="#echo-pop">Echo Pop</a> ·
   <a href="#credits">Credits</a> ·
@@ -40,10 +41,11 @@ TECHO5 Dot replaces Fire OS on the Amazon Echo Dot 2nd generation (2016, codenam
 2nd generation (2017, codename `radar`), the Echo Dot 3rd generation (2018, codename `donut`) and the
 Echo Dot 5th generation (2022, codename `cannoli`) with a small Alpine Linux image and one daemon. The
 Echo Input (2018, codename `cupcake`) runs on the Echo Dot 3rd gen's image, and the Echo Dot 4th generation
-(2020, codename `brownie`) is the newest port, working on its first unit. Each becomes a Home Assistant
-voice satellite: it hears the wake word on the device, talks to Home Assistant over its encrypted native
-API, and sends nothing to Amazon. It still uses the internet for what you'd expect: checking this repo for
-signed updates and setting its clock.
+(2020, codename `brownie`) is the newest port, working on its first unit; the Echo Dot 4th generation with
+clock (2020, codename `ganache`) runs its root filesystem, with an installer of its own. Each becomes a Home
+Assistant voice satellite: it hears the wake word on the device, talks to Home Assistant over its encrypted
+native API, and sends nothing to Amazon. It still uses the internet for what you'd expect: checking this
+repo for signed updates and setting its clock.
 
 |  |  |
 |---|---|
@@ -69,9 +71,10 @@ Echo Show 5. Both run the same daemon source, built per device.
 > **Status: in daily use.** Everything marked ✅ below was verified on a bench Echo Dot 2nd gen
 > that came from Fire OS 6574.1, and the installer and updates on two more. Expect rough edges, and
 > keep your backups. The Echo 2nd gen (one unit), the Echo Dot 3rd gen (two units), the Echo Input (one
-> unit), the Echo Dot 5th gen (several units across board revisions) and the Echo Dot 4th gen (two units)
-> are supported too; see [Echo 2nd gen](#echo-2nd-gen), [Echo Dot 3rd gen](#echo-dot-3rd-gen),
-> [Echo Input](#echo-input), [Echo Dot 4th gen](#echo-dot-4th-gen) and [Echo Dot 5th gen](#echo-dot-5th-gen).
+> unit), the Echo Dot 5th gen (several units across board revisions), the Echo Dot 4th gen (two units) and
+> the Echo Dot 4th gen with clock (three units) are supported too; see [Echo 2nd gen](#echo-2nd-gen),
+> [Echo Dot 3rd gen](#echo-dot-3rd-gen), [Echo Input](#echo-input), [Echo Dot 4th gen](#echo-dot-4th-gen),
+> [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) and [Echo Dot 5th gen](#echo-dot-5th-gen).
 
 ## What happened to the Dot
 
@@ -478,6 +481,49 @@ working yet and the 3.5 mm jack is not wired. Tested on two units so far.
 > **Working on two units**, on Fire OS NS6575/8349 and NS65751/8888. Before soldering, tape over the
 > 12 V pad (TM91) next to the USB pads: 12 V on the USB lines killed the first board. Please open an
 > issue with what worked and what didn't.
+
+### Echo Dot 4th gen with clock
+
+The Echo Dot 4th gen with clock (2020, model B7W644, `ganache`) is the Echo Dot 4th gen with a four-digit
+LED clock: the same MediaTek MT8512 board family, SPI NAND under UBI with two boot slots, Wi-Fi and audio,
+and it runs the Echo Dot 4th gen's root filesystem and daemon. Its installer is that model's with this
+one's numbers. Each MT8512 Echo's preloader only takes a U-Boot signed for that product, so the loaders
+are built from this model's own U-Boot, out of its own OTA, and slot B boots its own stock kernel and
+device tree with TECHO5's ramdisk. Fire OS stays in slot A, untouched, as the way back; TECHO5 Linux goes
+in slot B and starts on every power-on. How the port was worked out (FacMak's loaders) is in
+[techo5-dot#112](https://github.com/HuskerMinion/techo5-dot/issues/112).
+
+```
+python3 tools/install-ganache.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \
+    --rootfs techo5-brownie-rootfs-<version>.tar.gz --dry-run
+python3 tools/install-ganache.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \
+    --rootfs techo5-brownie-rootfs-<version>.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
+```
+
+[docs/install-ganache.md](docs/install-ganache.md) has what you need first (USB wires on the board's
+pads, once per unit, as on the Echo Dot 4th gen), every step, and `--select-a`, which sends the unit back
+to Fire OS.
+
+It takes the Echo Dot 4th gen's root filesystem from the latest techo5-dot release
+(`techo5-brownie-rootfs-<version>.tar.gz`), and afterwards updates come from Home Assistant as on the Echo
+Dot 4th gen: in place with Fire OS kept, A/B with rollback on a Dot running TECHO5 only. The clock is lit by
+the daemon, as
+[TECHO5's setup guide](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#the-clock-on-an-echo-dot-4th-gen-with-clock)
+describes: the time, a running timer's time left, and a dot each for a running timer and a set alarm, with
+its brightness, adaptive brightness and 12- or 24-hour format in Home Assistant. A root filesystem whose
+daemon predates the clock display leaves the clock dark. Known limits: as on the Echo Dot 4th gen,
+Bluetooth is not working yet and the 3.5 mm jack is not wired.
+
+- **Works:** the wake word and Assist, the speaker, the microphones and Wi-Fi, and the clock on a board
+  with a TI LP5036.
+- **Not yet:** Bluetooth, the 3.5 mm output, and the clock on a board whose clock is on another LED chip.
+- **Optional, TECHO5 only:** `--techo5-only` puts TECHO5 in both boot slots instead of keeping Fire OS
+  in slot A, as on the Echo Dot 4th gen; not reported on this model yet. Fire OS does not start again
+  after it ([docs/install-ganache.md](docs/install-ganache.md)).
+
+> **Installed on three units so far.** The USB pads are the Echo Dot 4th gen's: before soldering, tape
+> over the 12 V pad (TM91) next to them; 12 V on the USB lines killed an Echo Dot 4th gen's board. Please
+> open an issue with what worked and what didn't.
 
 ### Echo Dot 5th gen
 

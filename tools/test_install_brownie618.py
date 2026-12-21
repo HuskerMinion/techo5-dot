@@ -163,6 +163,7 @@ class FakeUnit:
         self.lose_reply = None      # a path substring: applied, but the reply is lost (255)
         self.t5 = {'fatal': '0', 'write_verify_fail': '0', 'write_verify_ok': '5'}
         self.abi = '1'
+        self.kernel618 = None       # what 6.18 calls itself, when not the installer's fallback
         self.overlay_fault = None
         self.known = None
         self.tarball = None
@@ -545,7 +546,7 @@ class FakeUnit:
         if cmd.startswith(LOCK_CMD):
             return self.locked(cmd, data)
         if cmd == 'uname -r':
-            return '4.9.337' if self.running == '49' else inst.EXPECT_KERNEL
+            return '4.9.337' if self.running == '49' else self.kernel618 or inst.EXPECT_KERNEL
         if cmd == 'cat /proc/sys/kernel/random/boot_id':
             return self.boot_id if not (self.stuck_boot_id and self.boots > 1) else ID_A + '1'
         if cmd == inst.CHIP_PROBE:

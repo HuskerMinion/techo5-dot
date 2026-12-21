@@ -71,6 +71,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import Fail, Release, default_dir, fail, interactive, note, run_main, step, verify_manifest  # noqa: E402
@@ -289,7 +290,7 @@ The unit may not be on 4.9 or on 6.18 cleanly. Do not unplug it and do not retry
 
   * boot_b was not written (said above) and the unit still answers on 4.9: run
       python3 tools/install-brownie618.py --host <address> --ssh-key <key> --abort
-    (plus the same --uboot, --kernel-fit, --rootfs, their pins and --rootfs-release as the move)
+    (if it asks for the files of the move, add what it says)
     to put the backed-up volumes and records back (backups/<unit-id>/, checksummed). Do not move or delete
     that folder first. --abort refuses when 4.9 is in its rescue (no /store), when misc is not the backed-up
     record, and when anything protected changed.
@@ -372,6 +373,22 @@ def fit_length(head):
         return None
     n = struct.unpack('>I', head[4:8])[0]
     return n if 8 <= n <= BOOT_SLOT_LIMIT else None
+
+
+def kernel_release(fit):
+    """The release name (`uname -r`) of the kernel in a FIT, from the kernel's own banner, or None when it cannot be read."""
+    at = [0] + [m.start() for m in re.finditer(b'\x1f\x8b\x08', fit)]
+    for i in at:
+        data = fit
+        if i:
+            try:
+                data = zlib.decompressobj(31).decompress(fit[i:])
+            except zlib.error:
+                continue
+        m = re.search(rb'Linux version (\d+\.\d+\.\d+[0-9A-Za-z.+_-]*) ', data)
+        if m:
+            return m.group(1).decode()
+    return None
 
 
 def sqfs_bytes_used(head):
@@ -1801,6 +1818,7 @@ class Install(ReturnFront, UsbRoute):
         self.pending = set()
         self.faults = {}
         self.from_release = False
+        self.expired = None         # why the release's signed manifest is too old for a new move
         self.staged_manifest = None # the manifest a downloaded 4.9 system came with
         self.dl = None              # the downloaded 4.9 system of a wireless way back that needs one
         self.owns_gate = False      # this run opened the gate or took it over; only then may its clean-up remove it
@@ -2184,7 +2202,10 @@ class Install(ReturnFront, UsbRoute):
         """The kernel FIT, the root filesystem image and the figures of a signed release, as if they were given by hand; their pins."""
         a = self.a
         rel = self.RELEASE(REPO, a.release or 'latest', a.work)
-        self.manifest_fresh(rel.manifest)
+        try:
+            self.manifest_fresh(rel.manifest)
+        except Fail as e:
+            self.expired = str(e)       # refused once the gate says that no move has begun; one that has must be finished
         img = (rel.manifest.get('rootfs') or {}).get(ROOTFS_KEY) or {}
         fit = rel.signed(KERNEL_ASSET % rel.version)
         if not img or not fit:
@@ -2214,6 +2235,11 @@ class Install(ReturnFront, UsbRoute):
             fail('uboot_b holds neither the 4.9 loader TECHO5 installs nor the 6.18 one; nothing was changed')
         check_fit(self.uboot, 'uboot_b image', UBOOT_SLOT_LIMIT)
         note('the 6.18 loader was made from this Dot\'s own')
+
+    def same_files(self):
+        if sha256_bytes(self.image) != self.intent['image_sha256'] or sha256_bytes(self.uboot) != self.intent['uboot_sha256'] or \
+                sha256_bytes(self.fit) != self.intent['fit_sha256']:
+            fail('the files given now are not the ones this move was started with (the intent names other hashes).%s' % self.other_release())
 
     def other_release(self):
         """What to do about files that are not the ones a move was started with."""
@@ -2261,6 +2287,10 @@ class Install(ReturnFront, UsbRoute):
             fail('--rootfs-release must be the image\'s release name (letters, digits and . _ + -)')
         self.uboot, self.fit, self.image = data.get('uboot', b''), data['fit'], data['rootfs']
         self.image_sha = pins['rootfs']
+        if not a.expect_kernel:
+            a.expect_kernel = kernel_release(self.fit) or EXPECT_KERNEL
+        if not a.expect_kernel.startswith('6.18.'):
+            fail('the kernel FIT holds Linux %s, not 6.18; nothing was changed' % a.expect_kernel)
         note('inputs match their pins: boot_b %d B, rootfs image %d B' % (len(self.fit), len(self.image)))
 
     def want_meta(self):
@@ -3590,6 +3620,8 @@ class Install(ReturnFront, UsbRoute):
         g = None if self.dry else self.load_gate_ours()
         if g is None and self.running != '49':
             fail('the unit runs 6.18; this moves a unit that runs 4.9 (or resumes a move whose gate is on the unit)')
+        if self.expired and (g is None or self.gate_state not in STARTED):
+            fail(self.expired)
         if self.dry:
             self.preflight(spare_ok=True)
             if self.slot_need:
@@ -3669,6 +3701,7 @@ class Install(ReturnFront, UsbRoute):
         for n in WRITE_VOLS:
             if self.full_sha(self.vols[n]) != self.backup_sha[n]:
                 freeze('%s differs from the backup in state prepared' % n)
+        self.same_files()
         self.check_protected('before go')
         self.confirm()
 
@@ -3707,9 +3740,7 @@ class Install(ReturnFront, UsbRoute):
         self.bdir = os.path.join(self.a.backups, self.unit_id, self.set_name)
         self.imgs, old_meta, base = self.verify_backup()
         self.base = dict(base)
-        if sha256_bytes(self.image) != self.intent['image_sha256'] or sha256_bytes(self.uboot) != self.intent['uboot_sha256'] or \
-                sha256_bytes(self.fit) != self.intent['fit_sha256']:
-            fail('the files given now are not the ones this move was started with (the intent names other hashes).%s' % self.other_release())
+        self.same_files()
         self.journal = self.read_journal()
         if not self.journal:
             self.journal = {n: ('pending', '') for n in range(1, 10)}
@@ -3742,7 +3773,7 @@ def parse_args(argv=None):
     ap.add_argument('--expect-rootfs-sha256')
     ap.add_argument('--release', help='the TECHO5 Dot release to take the files from, such as dot-v1.0.120 (default: the latest). Going back, it is used '
                     'only when the Dot no longer has its own 4.9')
-    ap.add_argument('--expect-kernel', default=EXPECT_KERNEL, help='the kernel release string expected after the move')
+    ap.add_argument('--expect-kernel', help='the kernel release string expected after the move (default: what the kernel FIT says)')
     ap.add_argument('--t49-bytes', type=int, help='size of the 4.9 system a way back downloads (default: from the release)')
     ap.add_argument('--s49-new-bound', type=int, help='what that system takes on flash at most, not its du size (default: from the release)')
     ap.add_argument('--dry-run', action='store_true', help='run every read-only check; write nothing')

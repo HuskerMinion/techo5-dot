@@ -355,8 +355,8 @@ cd techo5-dot
 python3 tools/install-brownie618.py --host <the Dot's address> --ssh-key ~/.ssh/id_ed25519 --dry-run
 ```
 
-If that ends without an error, run it again without `--dry-run`. It asks you to type `INSTALL`. Then it backs up the Dot,
-downloads and checks the release, writes 6.18 and restarts the Dot twice. It tells you when it's done.
+If that ends without an error, run it again without `--dry-run`. It downloads and checks the release, then asks you to type
+`INSTALL`. After that it backs up the Dot, writes 6.18 and restarts the Dot twice. It tells you when it's done.
 
 Keep the `backups` folder. You need it to go back to 4.9.
 

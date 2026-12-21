@@ -9,6 +9,7 @@ never called (a PATH guard fails the run if one is). Every address is nohost.inv
 """
 import base64
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -651,7 +652,7 @@ class MoveFromRelease(Release):
 
     def test_releases_that_are_refused_before_the_unit_is_asked(self):
         for field, value, text in (('abi', 0, 'which kernel'), ('flash', 0, 'how large'), ('version', 'v0.9.9', 'older than'),
-                                   ('expires', '1970-01-01T00:00:00Z', 'expired'), ('image', b'not one', 'SquashFS')):
+                                   ('image', b'not one', 'SquashFS')):
             with self.subTest(field=field):
                 was = getattr(self, field)
                 setattr(self, field, value)
@@ -670,6 +671,13 @@ class MoveFromRelease(Release):
             else:
                 self.refuse(u, 'did not pass every check')
             self.backups = os.path.join(self.tmp, 'abi' + abi)
+
+    def test_an_expired_release_starts_no_move(self):
+        self.expires = '1970-01-01T00:00:00Z'
+        for kw in ({}, {'dry_run': True}, {'one_slot': True}):
+            u = RUnit()
+            self.refuse(u, 'expired', **kw)
+            self.assertEqual(u.writes, [])
 
     def test_a_loader_it_does_not_know(self):
         u = RUnit()
@@ -713,6 +721,73 @@ class MoveFromRelease(Release):
             i.uboot, i.a.backups = b'', os.path.join(self.tmp, 'none')
             with self.assertRaises(Fail):
                 i.unit_loader()
+
+    def cut_at(self, name, n, how):
+        self.backups = os.path.join(self.tmp, name)
+        u = RUnit()
+        u.avail_kb = 400000
+        u.cut = (n, how)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(T.PowerCut):
+            self.move(u)
+        u.cut = None
+        u.rebooted = False
+        return u
+
+    def test_a_started_move_is_finished_or_aborted_after_the_release_expired(self):
+        clean = RUnit()
+        clean.avail_kb = 400000
+        self.move(clean)
+        vols = [i for i, w in enumerate(clean.writes, 1) if w[0] == 'vol']
+        for n, how in [(v, h) for v in vols for h in ('before', 'torn', 'after')] + [(clean.nwrites, 'before')]:
+            with self.subTest(n=n, how=how):
+                u = self.cut_at('e%d%s' % (n, how), n, how)
+                self.expires = '1970-01-01T00:00:00Z'
+                self.move(u, release='dot-v1.0.113')
+                self.done_state(u)
+                self.expires = '2030-01-01T00:00:00Z'
+        for how in ('before', 'torn', 'after'):
+            u = self.cut_at('ea' + how, vols[1], how)
+            self.expires = '1970-01-01T00:00:00Z'
+            self.move(u, abort=True, release='dot-v1.0.113')
+            self.assertFalse(u.has(inst.GATE))
+            self.assertEqual(bytes(u.vols['system_b']), bytes(RUnit().vols['system_b']))
+            self.expires = '2030-01-01T00:00:00Z'
+
+    def test_other_files_at_the_last_moment_before_go_write_no_volume(self):
+        clean = RUnit()
+        clean.avail_kb = 400000
+        self.move(clean)
+        first = [i for i, w in enumerate(clean.writes, 1) if w[0] == 'vol'][0]
+        seen = 0
+        for n in range(1, first):
+            u = self.cut_at('p%d' % n, n, 'after')
+            if kv_of(u.fs.get(inst.GATE, b'').decode()).get('state') != 'prepared' or \
+                    kv_of(u.fs.get(inst.INTENT, b'').decode()).get('state') != 'prepared':
+                continue
+            seen += 1
+            self.version, self.image = 'v1.0.114', T.sqfs(12000, 'newer')
+            self.refuse(u, 'Add --release dot-v1.0.113')
+            self.assertEqual([w for w in u.writes if w[0] == 'vol'], [])
+            self.version, self.image = 'v1.0.113', T.IMAGE618
+        self.assertTrue(seen)
+
+    def test_the_kernel_it_expects_is_the_one_in_the_fit(self):
+        banner = b'\0' * 50 + b'Linux version 6.18.60-mt8512 (techo5) #1' + b'\0' * 50
+        for body in (gzip.compress(banner), banner):
+            self.assertEqual(inst.kernel_release(T.fit(200, 'K') + b'\x1f\x8b\x08junk' + body + b'\0' * 90), '6.18.60-mt8512')
+        self.assertIsNone(inst.kernel_release(T.BOOT618))
+        for name, ok in (('6.18.60-mt8512', True), ('4.9.337', False)):
+            real, inst.kernel_release = inst.kernel_release, lambda fit: name
+            self.addCleanup(setattr, inst, 'kernel_release', real)
+            u = RUnit()
+            u.avail_kb, u.kernel618 = 400000, '6.18.60-mt8512'
+            if ok:
+                self.move(u)
+                self.done_state(u)
+            else:
+                self.refuse(u, 'not 6.18')
+                self.assertEqual(u.cmds, [])
+            inst.kernel_release = real
 
     def test_a_newer_release_in_the_middle_of_a_move(self):
         clean = RUnit()

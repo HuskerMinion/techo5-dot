@@ -469,6 +469,11 @@ which should take it to about 89 MB unpacked and 106.4 MB needed. A unit on dot-
 4 MB the smaller tarball does not take. A unit's own numbers are in the update card's message when an update
 does not fit.
 
+The image grew back a little: dot-v1.0.112 needed 111.3 MB, 0.3 MB more than one unit had
+([#158](https://github.com/HuskerMinion/techo5-dot/issues/158)). From the release after dot-v1.0.112, the
+Bluetooth mesh daemon and some test and command-line tools are left out too. Nothing on the Dot runs them. That
+takes the need down to about 110.5 MB.
+
 What this means if your Echo Dot 5th gen keeps Fire OS: from the release after dot-v1.0.110, an update in
 place needs about 110.7 MB of room (the tree, a tenth more and 8 MB) where dot-v1.0.110 needed 120.3 MB. On a
 unit set up like the one in [#1073](https://github.com/HuskerMinion/techo5/issues/1073), which had 111.5 MB

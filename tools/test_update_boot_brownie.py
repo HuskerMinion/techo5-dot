@@ -103,7 +103,7 @@ TECHO5B_UBOOT = FIT + (8 + len(b'brownie-techo5b-loader')).to_bytes(4, 'big') + 
 
 def unique_names(cmd):
     # the per-attempt suffixes (pid + random) of the staged tarball and the old-image temp file
-    return re.sub(r'(\.tar\.gz|\.tmp)\.\d+\.[0-9a-f]{12}', r'\1', cmd)
+    return re.sub(r'\.\d+\.[0-9a-f]{12}', '', cmd)
 
 
 class FakeTool:
@@ -164,6 +164,8 @@ class FakeUnit:
         self.corrupt_bootslot = False
 
     def remote(self, cmd):
+        if ' inplace ' in cmd and not re.search(r'inplace \S*\.(gz|tgz)$', cmd):
+            return 1, 'is not a .tar.gz'
         cmd = unique_names(cmd.replace(ubb.ubi.LOCKED, '', 1))
         self.sent.append(cmd)
         if cmd.startswith(': t5sweep'):
@@ -275,7 +277,7 @@ class FakeUnit:
             assert ubb.STAGE_BOOTSLOT in self.files
             self.trial_calls.append(len(self.writes))
             return self.trial_rc, self.trial_out
-        if cmd.startswith(ubb.STAGE_SLOTCTL + ' -s '):
+        if unique_names(cmd).startswith(ubb.STAGE_SLOTCTL + ' -s '):
             assert ubb.STAGE_SLOTCTL in self.files
             assert ubb.INCOMING_TAR in self.files
             if self.fail_stage_inplace:
@@ -965,7 +967,7 @@ class Update(unittest.TestCase):
         self.unit = FakeUnit()
         real_remote = self.unit.remote
         def interrupt_during_inplace(cmd):
-            if cmd.startswith(ubb.STAGE_SLOTCTL + ' -s '):
+            if unique_names(cmd).startswith(ubb.STAGE_SLOTCTL + ' -s '):
                 real_remote(cmd)
                 raise KeyboardInterrupt()
             return real_remote(cmd)
@@ -982,7 +984,7 @@ class Update(unittest.TestCase):
         self.unit = FakeUnit()
         real_remote = self.unit.remote
         def ssh_drop_inplace(cmd):
-            if cmd.startswith(ubb.STAGE_SLOTCTL + ' -s '):
+            if unique_names(cmd).startswith(ubb.STAGE_SLOTCTL + ' -s '):
                 real_remote(cmd)
                 return 255, 'ssh: connection closed'
             return real_remote(cmd)

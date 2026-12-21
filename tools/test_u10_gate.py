@@ -553,7 +553,7 @@ class UbiCleanupLock(unittest.TestCase):
         def remote(cmd):
             if cmd.startswith('sha256sum <') and not second:
                 # a second, lock-respecting attempt uploads its own tar before the first one's hash is read
-                tok = ubi.INCOMING_TAR + '.999.abcdefabcdef'
+                tok = ubi.INCOMING_TAR[:-7] + '.999.abcdefabcdef.tar.gz'
                 r = run(['ssh', ubi.locked('cat > %s' % tok)], input=b'second')
                 self.assertEqual(r.returncode, 0)
                 second.append(fix(tok))
@@ -568,13 +568,13 @@ class UbiCleanupLock(unittest.TestCase):
         self.assertEqual(open(second[0], 'rb').read(), b'second')
         left = [n for n in os.listdir(os.path.join(self.store, 'incoming')) if n.startswith('techo5-stage')]
         # the first attempt's own file is gone; a pre-existing fixed-name file and the second attempt's stay
-        self.assertEqual(sorted(left), ['techo5-stage.tar.gz', 'techo5-stage.tar.gz.999.abcdefabcdef'])
+        self.assertEqual(sorted(left), ['techo5-stage.999.abcdefabcdef.tar.gz', 'techo5-stage.tar.gz'])
 
     def sweep_setup(self):
         inc = os.path.join(self.store, 'incoming')
         hx = 'abcdef012345'
-        names = {'old': 'techo5-stage.tar.gz.123.' + hx, 'oldfixed': 'techo5-stage.tar.gz', 'fresh': 'techo5-stage.tar.gz.77.' + hx,
-                 'odd': 'techo5-stage.tar.gz.12.zzzz', 'other': 'unrelated.bin', 'own': 'techo5-stage.tar.gz.5.' + hx}
+        names = {'old': 'techo5-stage.123.' + hx + '.tar.gz', 'oldfixed': 'techo5-stage.tar.gz', 'fresh': 'techo5-stage.77.' + hx + '.tar.gz',
+                 'odd': 'techo5-stage.12.zzzz.tar.gz', 'other': 'unrelated.bin', 'own': 'techo5-stage.5.' + hx + '.tar.gz'}
         paths = {k: os.path.join(inc, v) for k, v in names.items()}
         for k, p in paths.items():
             open(p, 'w').write('x')
@@ -590,7 +590,7 @@ class UbiCleanupLock(unittest.TestCase):
 
     def run_sweeps(self, paths):
         u = self.ubi
-        a = u.sweep_stale(self.remote, u.INCOMING_DIR, r'^techo5-stage\.tar\.gz(\.[0-9]+\.[0-9a-f]{12})?$',
+        a = u.sweep_stale(self.remote, u.INCOMING_DIR, u.STAGE_RX,
                           paths['own'].replace(self.store, u.STORE))
         b = u.sweep_stale(self.remote, u.STORE, r'^boot_b-prev\.img\.tmp\.[0-9]+\.[0-9a-f]{12}$', 'none')
         return a and b
@@ -618,6 +618,42 @@ class UbiCleanupLock(unittest.TestCase):
         self.assertFalse(self.run_sweeps(paths))
         for p in list(paths.values()) + [prev_old, prev_new]:
             self.assertTrue(os.path.exists(p), p)
+
+    def test_concurrent_attempts_keep_their_own_helper_slotctl(self):
+        ubi = self.ubi
+        from techo5lib import Fail
+        tmp = os.path.join(self.d.name, 'rel.tar.gz')
+        open(tmp, 'wb').write(b'tarball')
+        import hashlib
+        tar_info = {'path': tmp, 'sha256': hashlib.sha256(b'tarball').hexdigest(), 'size': 7, 'unpacked': 1,
+                    'release': 'r'}
+        unit_info = {'booted': 'a', 'running': 1}
+        real_run = subprocess.run
+        other = []
+        stage_dir = os.path.join(self.d.name, 'run')
+        os.makedirs(stage_dir)
+
+        def fix(cmd):
+            return cmd.replace(ubi.UPDATE_LOCK, self.ul).replace(ubi.GATE, self.gate).replace(
+                ubi.STORE, self.store).replace(ubi.STAGE, stage_dir).replace('-le %d' % ubi.LOCK_WAIT, '-le 2')
+
+        def run(argv, **kw):
+            return real_run(['sh', '-c', fix(argv[-1])], input=kw.get('input'), stdin=kw.get('stdin'),
+                            capture_output=True, text=kw.get('text'))
+
+        def remote(cmd):
+            if cmd.startswith('sha256sum <') and ubi.STAGE_SLOTCTL in cmd and not other:
+                p = ubi.STAGE_SLOTCTL + '.999.abcdefabcdef'
+                self.assertEqual(run(['ssh', 'cat > %s' % p], input=b'second helper').returncode, 0)
+                other.append(fix(p))
+            return self.remote(fix(cmd))
+        ubi.subprocess.run = run
+        self.addCleanup(setattr, ubi.subprocess, 'run', real_run)
+        with self.assertRaises(Fail):
+            ubi.stage_tarball(['ssh'], remote, tar_info, unit_info, b'my helper')
+        self.assertTrue(os.path.exists(other[0]), "the second attempt's helper must survive")
+        self.assertEqual(open(other[0], 'rb').read(), b'second helper')
+        self.assertEqual([n for n in os.listdir(stage_dir) if n != os.path.basename(other[0])], [])
 
     def test_a_refused_staging_write_reports_the_reason(self):
         ubi = self.ubi

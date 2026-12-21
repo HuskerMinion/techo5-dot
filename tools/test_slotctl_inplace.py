@@ -82,6 +82,18 @@ class InPlace(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.store, 'inplace.tar.gz')))
         self.assertIn('slot=a', self.get('inplace.pending'))
 
+    def test_the_name_update_boot_ubi_stages_under_is_accepted(self):
+        import sys
+        sys.path.insert(0, HERE)
+        import update_boot_ubi as ubi
+        name = os.path.basename(ubi.stage_name())
+        self.assertRegex(name, ubi.STAGE_RX)
+        staged = os.path.join(self.store, 'incoming', name)
+        shutil.copy(self.tar, staged)
+        r = self.run_ctl('inplace', staged)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('slot=a', self.get('inplace.pending'))
+
     def test_apply_replaces_the_slot_and_puts_it_on_trial(self):
         self.run_ctl('inplace', self.tar)
         r = self.run_ctl('inplace-apply')

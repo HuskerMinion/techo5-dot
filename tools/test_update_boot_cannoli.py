@@ -38,7 +38,7 @@ def newc(files):
 
 def unique_names(cmd):
     # the per-attempt suffixes (pid + random) of the staged tarball and the old-image temp file
-    return re.sub(r'(\.tar\.gz|\.tmp)\.\d+\.[0-9a-f]{12}', r'\1', cmd)
+    return re.sub(r'\.\d+\.[0-9a-f]{12}', '', cmd)
 
 
 class FakeTool:
@@ -120,6 +120,8 @@ class FakeUnit:
         self.bad_stage_marker = False
 
     def remote(self, cmd):
+        if ' inplace ' in cmd and not re.search(r'inplace \S*\.(gz|tgz)$', cmd):
+            return 1, 'is not a .tar.gz'
         cmd = unique_names(cmd.replace(ubc.ubi.LOCKED, '', 1))
         self.sent.append(cmd)
         if cmd.startswith(': t5sweep'):
@@ -221,7 +223,7 @@ class FakeUnit:
             return 0, ''
         if cmd.startswith('chmod 700 '):
             return 0, ''
-        if cmd.startswith(ubc.STAGE_SLOTCTL + ' -s '):
+        if unique_names(cmd).startswith(ubc.STAGE_SLOTCTL + ' -s '):
             assert ubc.STAGE_SLOTCTL in self.files
             assert ubc.INCOMING_TAR in self.files
             if self.fail_stage_inplace:
@@ -1236,7 +1238,7 @@ class Update(unittest.TestCase):
         self.unit = FakeUnit()
         real_remote = self.unit.remote
         def interrupt_during_inplace(cmd):
-            if cmd.startswith(ubc.STAGE_SLOTCTL + ' -s '):
+            if unique_names(cmd).startswith(ubc.STAGE_SLOTCTL + ' -s '):
                 real_remote(cmd)
                 raise KeyboardInterrupt()
             return real_remote(cmd)
@@ -1253,7 +1255,7 @@ class Update(unittest.TestCase):
         self.unit = FakeUnit()
         real_remote = self.unit.remote
         def ssh_drop_inplace(cmd):
-            if cmd.startswith(ubc.STAGE_SLOTCTL + ' -s '):
+            if unique_names(cmd).startswith(ubc.STAGE_SLOTCTL + ' -s '):
                 real_remote(cmd)
                 return 255, 'ssh: connection closed'
             return real_remote(cmd)

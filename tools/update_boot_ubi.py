@@ -54,6 +54,14 @@ def locked(cmd):
     return LOCKED + cmd
 
 
+STAGE_RX = r'^techo5-stage(\.[0-9]+\.[0-9a-f]{12})?\.tar\.gz$'
+
+
+def stage_name():
+    """This attempt's own incoming tarball name. It must end in .tar.gz: slotctl inplace takes only .gz/.tgz."""
+    return '%s.%d.%s.tar.gz' % (INCOMING_TAR[:-len('.tar.gz')], os.getpid(), secrets.token_hex(6))
+
+
 def refusal(r, default):
     """The unit's REFUSED reason from a finished ssh run (its stderr), else default."""
     err = (getattr(r, 'stderr', b'') or b'')
@@ -77,7 +85,7 @@ def sweep_stale(remote, directory, regex, own):
     minutes, never the current attempt's own file. Under the update lock with the gate looked at again; if that
     refuses, the sweep is skipped and the update goes on. mtimes by stat -c %Y and date +%s (busybox has both)."""
     cmd = _SWEEP % {'dir': directory, 'own': own, 'rx': regex, 'secs': STALE_MIN * 60}
-    rc, out = remote(locked(cmd.replace('\\"', '"')))
+    rc, out = remote(locked(cmd))
     if rc != 0:
         note('stale staging files in %s were not swept: %s' % (directory, out.strip() or 'exit %d' % rc))
         return False
@@ -966,7 +974,8 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
     tail = 'boot_b was updated, nothing was staged' if boot_b_written else 'nothing was staged'
     # An attempt-owned name: a second run's upload, hash and cleanup can never touch this one's file (and the
     # other way round). Files of earlier or concurrent attempts are never removed here.
-    stage_tar = '%s.%d.%s' % (INCOMING_TAR, os.getpid(), secrets.token_hex(6))
+    stage_tar = stage_name()
+    stage_ctl = '%s.%d.%s' % (STAGE_SLOTCTL, os.getpid(), secrets.token_hex(6))
     step('staging %s for in-place unpack at the next boot' % os.path.basename(tar_info['path']))
     if recheck_room:
         rc, out = remote("df -Pk %s | tail -n 1 | awk '{print $4}'" % STORE)
@@ -979,7 +988,7 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
 
     rc, out = remote(locked('mkdir -p %s' % INCOMING_DIR))
     if rc == 0:
-        sweep_stale(remote, INCOMING_DIR, r'^techo5-stage\.tar\.gz(\.[0-9]+\.[0-9a-f]{12})?$', stage_tar)
+        sweep_stale(remote, INCOMING_DIR, STAGE_RX, stage_tar)
     if rc != 0:
         fail('could not prepare %s on the unit (%s); %s' % (INCOMING_DIR, out or 'no output', tail))
 
@@ -1008,34 +1017,34 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
             cleaned = True
             fail('could not prepare %s on the unit (%s); %s' % (STAGE, out or 'no output', tail))
 
-        r = subprocess.run(ssh + ['cat > %s' % STAGE_SLOTCTL], input=slotctl_bytes)
+        r = subprocess.run(ssh + ['cat > %s' % stage_ctl], input=slotctl_bytes)
         if r.returncode != 0:
-            cleanup(remote, [stage_tar]); remote('rm -f %s' % STAGE_SLOTCTL)
+            cleanup(remote, [stage_tar]); remote('rm -f %s' % stage_ctl)
             cleaned = True
             fail('copying slotctl to the unit failed; %s' % tail)
 
         slotctl_sha = hashlib.sha256(slotctl_bytes).hexdigest()
-        rc, out = remote('sha256sum < %s' % STAGE_SLOTCTL)
+        rc, out = remote('sha256sum < %s' % stage_ctl)
         if rc != 0 or out.split()[:1] != [slotctl_sha]:
-            cleanup(remote, [stage_tar]); remote('rm -f %s' % STAGE_SLOTCTL)
+            cleanup(remote, [stage_tar]); remote('rm -f %s' % stage_ctl)
             cleaned = True
             fail('the copied slotctl on the unit does not match sha256 %s; %s' % (slotctl_sha, tail))
 
-        rc, out = remote('chmod 700 %s' % STAGE_SLOTCTL)
+        rc, out = remote('chmod 700 %s' % stage_ctl)
         if rc != 0:
-            cleanup(remote, [stage_tar]); remote('rm -f %s' % STAGE_SLOTCTL)
+            cleanup(remote, [stage_tar]); remote('rm -f %s' % stage_ctl)
             cleaned = True
-            fail('could not make %s executable (%s); %s' % (STAGE_SLOTCTL, out or 'no output', tail))
+            fail('could not make %s executable (%s); %s' % (stage_ctl, out or 'no output', tail))
 
         # Once `slotctl inplace` is sent, an interrupt or SSH drop may leave a valid staged update on
         # the unit: do not delete it, and tell the operator how to check or cancel it.
         inplace_sent = True
-        rc, out = remote('%s -s %s inplace %s' % (STAGE_SLOTCTL, STORE, stage_tar))
+        rc, out = remote('%s -s %s inplace %s' % (stage_ctl, STORE, stage_tar))
         if rc == 255:
             fail('lost SSH connection during slotctl inplace (%s)' % (out or 'exit 255'))
         if rc != 0:
             # slotctl owns its inplace.pending / inplace.tar.gz (it removes its own on failure): not touched here.
-            remote('rm -f %s' % STAGE_SLOTCTL)
+            remote('rm -f %s' % stage_ctl)
             if cleanup(remote, [stage_tar]):
                 cleaned = True
                 fail('slotctl inplace failed (%s); %s' % (out or 'exit %d' % rc, tail))
@@ -1059,7 +1068,7 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
                      and mark.get('size') == str(tar_info['size']))
         if not marker_ok:
             # slotctl owns its inplace.pending / inplace.tar.gz (it removes its own on failure): not touched here.
-            remote('rm -f %s' % STAGE_SLOTCTL)
+            remote('rm -f %s' % stage_ctl)
             if cleanup(remote, [stage_tar]):
                 cleaned = True
                 fail('the in-place marker (%s) did not verify (%s); the marker was left: check slotctl status, and slotctl inplace-cancel drops it; %s'
@@ -1067,7 +1076,7 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
             fail('the in-place marker (%s) did not verify (%s); cleanup could not be confirmed'
                  % (INPLACE_MARK, mark_out.replace('\n', '; ') or 'empty'))
 
-        remote('rm -f %s' % STAGE_SLOTCTL)
+        remote('rm -f %s' % stage_ctl)
         cleaned = True
     finally:
         if not cleaned:
@@ -1075,7 +1084,7 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
                 note('the update may be staged on the unit: check with `slotctl status` there, '
                      'and `slotctl inplace-cancel` drops it')
             else:
-                cleanup(remote, [stage_tar]); remote('rm -f %s' % STAGE_SLOTCTL)
+                cleanup(remote, [stage_tar]); remote('rm -f %s' % stage_ctl)
 
     if boot_b_written:
         note('after the new release boots healthy, run --forget-previous to free %s (~12 MB) from the store' % PREV)

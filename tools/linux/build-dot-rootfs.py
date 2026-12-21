@@ -28,7 +28,8 @@ base and packages (fetch-churro-inputs.py, in inputs-churro/), echod built for a
 dot,cannoli,churro, its boot scripts (rootfs-churro, over the Dot 2's) and the MT7663 Wi-Fi/Bluetooth firmware
 in /lib/firmware. Every driver is in the kernel, so no modules, no btbridge (hci0 is native), no wmtup, no
 ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's. No receivers built here
-(librespot, shairport-sync, nqptp): AirPlay is Alpine's classic shairport-sync. No ext4 tools (UBIFS only).
+(shairport-sync, nqptp): AirPlay is Alpine's classic shairport-sync; --board brownie618 adds the 32-bit
+librespot (--librespot) for Spotify Connect. No ext4 tools (UBIFS only).
 
 btbridge, on every board but the Echo Pop, and ubiblock, on the Echo Dot 5th gen, are echod itself:
 /usr/local/bin/btbridge and /usr/local/bin/ubiblock are hard links to /usr/local/bin/echod, which runs
@@ -39,6 +40,9 @@ busybox: /bin/busybox is a hard link to /bin/busybox.static. After the build, ch
 tarball back: every library a program needs is there, nothing left in it names a library left out, and
 the links are links.
 
+--board brownie618 builds the Echo Dot 4th gen's (MT8512, arm64) for TECHO5's Linux 6.18 kernel from the
+same aarch64 inputs (inputs-churro/), with echod built for arm64 (-tags dot,cannoli,brownie) and its own
+overlay (rootfs-brownie618, which adopts speaker tuning read-only from system_a via mtd-utils-ubi's ubiblock).
 Windows, Linux and macOS alike; needs Python 3.
 """
 import argparse
@@ -267,8 +271,9 @@ HOTSPOT_DIRS = (('hotspot', 'apks-hotspot-dot'),)
 # The Echo Dot 4th gen's (packages-brownie.txt): ubiupdatevol for its boot volumes and misc.
 BOARD_PACKAGE_DIRS = {'dot': HOTSPOT_DIRS, 'donut': HOTSPOT_DIRS + (('donut', 'apks-donut-dot'),),
                       'brownie': (('brownie', 'apks-brownie-dot'),),
-                      # The Echo Pop: mtd-utils' UBI tools, as the Dot 4's.
-                      'churro': (('brownie', 'apks-brownie-dot'),)}
+                      # The Echo Pop and the Echo Dot 4th gen on 6.18: mtd-utils' UBI tools, as the Dot 4's.
+                      'churro': (('brownie', 'apks-brownie-dot'),),
+                      'brownie618': (('brownie', 'apks-brownie-dot'),)}
 
 
 def package_dirs(board):
@@ -305,13 +310,15 @@ def apkdir_problem(list_path, d, skip=()):
     return ''
 
 
-def main():
+def main(argv=None):
     j = os.path.join
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--daemon', required=True, help='echod built with -tags dot (-tags dot,donut for the Dot 3)')
-    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie', 'laser', 'churro'), default='dot',
+    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie', 'brownie618', 'laser', 'churro'), default='dot',
                     help='dot: the Echo Dot 2nd gen (biscuit, radar); donut: the Echo Dot 3rd gen and the Echo Input; '
-                         'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen; laser: the Echo 4th gen; '
+                         'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen (4.9); '
+                         'brownie618: the Echo Dot 4th gen on Linux 6.18 (arm64); laser: the Echo 4th gen; '
                          'churro: the Echo Pop (arm64)')
     ap.add_argument('--wpa-supplicant', default=j(REPO, 'build', 'wpa_supplicant', 'wpa_supplicant'),
                     help="with --board donut or cannoli: build-wpa-supplicant.sh's")
@@ -337,9 +344,9 @@ def main():
     ap.add_argument('--bluealsa', default=os.environ.get('TECHO5_BLUEALSA') or j(REPO, 'build', 'bluealsa', 'bluealsa'))
     ap.add_argument('--inputs', default=os.environ.get('TECHO5_INPUTS') or j(REPO, 'inputs'))
     ap.add_argument('--out', default=j(REPO, 'bin', 'techo5-dot-rootfs.tar.gz'))
-    a = ap.parse_args()
-    if a.board == 'churro':
-        return main_churro(a)
+    a = ap.parse_args(raw_argv)
+    if a.board in ('churro', 'brownie618'):
+        return main_churro(a, raw_argv)
 
     donut = a.board == 'donut'
     # The Echo Dot 4th gen (brownie) is built as the Echo Dot 5th gen is, with its own overlay
@@ -474,21 +481,39 @@ def main():
     print('rootfs for release %s -> %s' % (a.release, a.out))
 
 
-def main_churro(a):
-    """The Echo Pop's image (--board churro): arm64, every driver in the kernel. Only what was given for arm64
-    goes in: the armv7 defaults in bin/ and build/ are never taken."""
+ARM64_BOARDS = {
+    'churro': {
+        'overlay': 'rootfs-churro',
+        'release': 'techo5-churro',
+        'default_out': 'churro-rootfs.tar.gz',
+        'tags': 'dot,cannoli,churro',
+    },
+    'brownie618': {
+        'overlay': 'rootfs-brownie618',
+        'release': 'techo5-brownie',
+        'default_out': 'brownie618-rootfs.tar.gz',
+        'tags': 'dot,cannoli,brownie',
+    },
+}
+
+
+def main_churro(a, argv=None):
+    """Arm64 6.18 images (--board churro, --board brownie618): every driver is in the kernel. Only what was
+    given for arm64 goes in: the armv7 defaults in bin/ and build/ are never taken."""
     j = os.path.join
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    cfg = ARM64_BOARDS[a.board]
     # Only --inputs given on the command line counts: TECHO5_INPUTS and the default are the armv7 Dots' inputs.
-    explicit = any(x == '--inputs' or x.startswith('--inputs=') for x in sys.argv[1:])
+    explicit = any(x == '--inputs' or x.startswith('--inputs=') for x in raw_argv)
     inputs = a.inputs if explicit else j(REPO, 'inputs-churro')
-    out = a.out if any(x == '--out' or x.startswith('--out=') for x in sys.argv[1:]) else j(REPO, 'build', 'churro-rootfs.tar.gz')
+    out = a.out if any(x == '--out' or x.startswith('--out=') for x in raw_argv) else j(REPO, 'build', cfg['default_out'])
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     busybox = j(inputs, 'busybox.static')
     for f in (a.daemon, busybox):
         if not os.path.exists(f):
             sys.exit('missing %s (tools/linux/fetch-churro-inputs.py fetches the inputs)' % f)
-    # An ELF for AArch64 (e_machine 183 at offset 18): an armv7 program would not start on the Pop.
-    for f, hint in ((a.daemon, 'build echod with GOARCH=arm64 -tags dot,cannoli,churro'),
+    # An ELF for AArch64 (e_machine 183 at offset 18): an armv7 program would not start on arm64 6.18.
+    for f, hint in ((a.daemon, 'build echod with GOARCH=arm64 -tags %s' % cfg['tags']),
                     (busybox, 'fetch-churro-inputs.py fetches the aarch64 one')):
         with open(f, 'rb') as fh:
             head = fh.read(20)
@@ -497,7 +522,7 @@ def main_churro(a):
     alpine = sorted(glob.glob(j(inputs, 'alpine-minirootfs-*-aarch64.tar.gz')))
     if len(alpine) != 1:
         sys.exit('want exactly one Alpine aarch64 minirootfs in %s (fetch-churro-inputs.py)' % inputs)
-    for lst, d in package_dirs('churro'):
+    for lst, d in package_dirs(a.board):
         problem = apkdir_problem(j(HERE, 'packages-%s.txt' % lst), j(inputs, d), CHURRO_SKIP)
         if problem:
             sys.exit(problem)
@@ -516,31 +541,40 @@ def main_churro(a):
     try:
         overlay = j(tmp, 'overlay')
         shutil.copytree(j(HERE, 'rootfs'), overlay, symlinks=True)
-        shutil.copytree(j(HERE, 'rootfs-churro'), overlay, symlinks=True, dirs_exist_ok=True)
-        # The Dot 2's way back is TWRP; the Pop's is its own kernel's rescue (boot_b's t5-flash).
+        shutil.copytree(j(HERE, cfg['overlay']), overlay, symlinks=True, dirs_exist_ok=True)
+        # The Dot 2's way back is TWRP; on 6.18 UBI boards it is the kernel's rescue (boot_b's t5-flash).
         os.remove(j(overlay, 'usr', 'local', 'sbin', 'to-twrp'))
         cmd = [sys.executable, j(HERE, 'mkrootfs.py'), '--rootfs', alpine[0]]
-        for _, d in package_dirs('churro'):
+        for _, d in package_dirs(a.board):
             cmd += ['--apkdir', j(inputs, d)]
         cmd += ['--add', busybox + '=/bin/busybox.static', '--add', a.daemon + '=/usr/local/bin/echod',
                 '--link', '/bin/busybox=/bin/busybox.static',
                 '--overlay', overlay,
                 '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
                 ] + drop_unused_args() + [
-                '--release', 'techo5-churro %s (%s)' % (a.release, commit), '-o', out]
+                '--release', '%s %s (%s)' % (cfg['release'], a.release, commit), '-o', out]
         for p in firmware:
             rel = os.path.relpath(p, j(inputs, 'firmware')).replace(os.sep, '/')
             cmd += ['--data', '%s=/lib/firmware/%s' % (p, rel)]
         for m in models:
             cmd += ['--data', '%s=/usr/share/techo5/models/%s' % (m, os.path.basename(m))]
         cmd += notice_data()
+        # Spotify Connect on the Echo Dot 4th gen: the 32-bit receiver the other Dots ship runs under its 6.18
+        # kernel's 32-bit support (CONFIG_COMPAT=y; it answered a phone's getInfo on the unit, 2026-12-21).
+        if a.board == 'brownie618':
+            if os.path.exists(a.librespot):
+                cmd += ['--add', a.librespot + '=/usr/local/bin/techo5-librespot']
+                for f in sorted(glob.glob(j(HERE, 'licenses', 'librespot', '*'))):
+                    cmd += ['--data', '%s=/usr/share/licenses/librespot/%s' % (f, os.path.basename(f))]
+            else:
+                print('no %s: the image will not offer Spotify Connect' % a.librespot)
         rc = subprocess.run(cmd).returncode
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if rc != 0:
         sys.exit('building the root filesystem failed')
     check_image(out, {'bin/busybox': 'bin/busybox.static'})
-    print('rootfs (churro, arm64) for release %s -> %s' % (a.release, out))
+    print('rootfs (%s, arm64) for release %s -> %s' % (a.board, a.release, out))
 
 
 if __name__ == '__main__':

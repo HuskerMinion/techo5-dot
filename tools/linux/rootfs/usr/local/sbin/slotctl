@@ -18,6 +18,14 @@
 # commits the slot once the daemon has been up for 90 s. A slot that runs out of tries is marked bad
 # and the other slot, if good, boots instead. Around all of it the initramfs counts unhealthy boots
 # in MISC and stays in rescue at five, so a bad slot is left for the good one first.
+#
+# Image mode (the Echo Dot 4th gen on Linux 6.18, techo5 repo tools/linux/mt8512/kernel/initramfs/init-brownie): when the store has the
+# marker slot-volumes-618, both slots are SquashFS images (slot b the system_b volume, slot a slots/a.img) and
+# slots/<x>.meta, written after the image is verified, is the one place that names the image's sha256 and size.
+# Every command below then follows INSTALLER-618 sections 6.2, 10.3a, 10.5 and 10.6: state words carry a
+# transaction token, each stage of the update transaction (update-618/txn) is written and synced before the
+# action it announces, and a refused command leaves every record as it was. Without the marker nothing in this
+# file changes for the other boards.
 
 STORE=${STORE:-/store/techo5}
 TRIES=2
@@ -37,6 +45,18 @@ usage: slotctl [-s store] <command>
   inplace-apply           initramfs: finish a staged in-place install (safe to run again)
   inplace-cancel          drop a staged in-place install (the slot stays "installing" if it was begun)
   next                    initramfs: choose the slot to boot and take a try; prints its name
+image mode only (store marker slot-volumes-618):
+  verify <slot> [--full]  the slot's state, .meta and image are bootable (--full always hashes the image)
+  txn-begin <slot> <sha256> <size> [id]   write the update transaction, then mark the slot installing
+  meta-write <slot> <release> <min-abi>   write slots/<slot>.meta after the image hash is verified
+  txn-stage staged        the verified image is in place (needs the matching .meta)
+  trial-set <slot>        txn stage trial-set, then the slot on trial
+  reconcile               classify the store against the pending-switch table (10.3a) and do the safe repairs
+  resume                  finish a pending switch: txn active-set, then active=<slot>
+  cancel                  cancel a pending switch (active=<booted> first, commit at the txn cancelling)
+  retire                  retire pending-switch and the txn of a committed update
+  return49                the wireless way back to 4.9: the staged assets are checked, the phase goes requested, then armed
+                          (the caller reboots; the ramdisk return mode does the rest, INSTALLER-618 section 9)
 EOF
 	exit 1
 }
@@ -45,11 +65,32 @@ die() { echo "slotctl: $*" >&2; exit 1; }
 
 check() { [ -e "$STORE/.techo5-store" ] || die "$STORE is not a store"; }
 
-# atomic one-line file write
-put() { printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; }
+# Image mode: the store has the 6.18 marker.
+mode618() { [ -e "$STORE/slot-volumes-618" ]; }
 
-state() { cat "$STORE/slots/$1.state" 2>/dev/null || echo none; }
-set_state() { put "$STORE/slots/$1.state" "$2"; }
+# atomic one-line file write (image mode: aside file *.new, which a cut leaves behind and echod removes)
+put() { if mode618; then printf '%s\n' "$2" > "$1.new" && mv -f "$1.new" "$1"; else printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; fi; }
+
+# Image mode: a state file is "<word> [<tries>] [txn=<id>]"; state() hides the token, state_txn() reads it.
+state() {
+	if mode618; then
+		_st=$(cat "$STORE/slots/$1.state" 2>/dev/null) || { echo none; return 0; }
+		set -- $_st
+		case "$1" in trial) echo "trial $2";; "") echo none;; *) echo "$1";; esac
+	else
+		cat "$STORE/slots/$1.state" 2>/dev/null || echo none
+	fi
+}
+state_txn() { sed -n 's/.*txn=\([^ ]*\).*/\1/p' "$STORE/slots/$1.state" 2>/dev/null | head -n 1; }
+# set_state <slot> <state> [<txn id>]: image mode keeps the slot's txn token unless one is given (empty drops it)
+set_state() {
+	if mode618; then
+		_t=${3-$(state_txn $1)}
+		put "$STORE/slots/$1.state" "$2${_t:+ txn=$_t}"
+	else
+		put "$STORE/slots/$1.state" "$2"
+	fi
+}
 active() { cat "$STORE/active" 2>/dev/null; }
 set_active() { put "$STORE/active" "$1"; }
 booted() { cat "${SLOT_FILE:-/run/techo5/slot}" 2>/dev/null; }
@@ -136,6 +177,414 @@ take_boot_lock() {
 
 # mutating: the start of every command that writes.
 mutating() { check; take_update_lock; }
+# --- Image mode (INSTALLER-618 6.2, 10.3, 10.3a, 10.5, 10.6). Everything below runs only when mode618 is true.
+UPD_DIR=update-618
+
+# The files of the update transaction and the return phase (the return mode itself is the init's, section 9).
+txn_file() { echo "$STORE/$UPD_DIR/txn"; }
+psw_file() { echo "$STORE/$UPD_DIR/pending-switch"; }
+phase_file() { echo "$STORE/return-49/phase"; }
+
+# durable write of one record: aside file, rename, sync (a removal is the unlink, then the sync)
+dput() { put "$1" "$2" && sync; }
+drm() { rm -f "$1" && sync; }
+
+meta_get() { bx sed -n "s/^$2=//p" "$STORE/slots/$1.meta" 2>/dev/null | bx head -n 1; }
+meta_has() { [ -s "$STORE/slots/$1.meta" ] && [ -n "$(meta_get $1 image_sha256)" ]; }
+tx() { bx sed -n "s/^$1=//p" "$(txn_file)" 2>/dev/null | bx head -n 1; }
+
+# put_txn <id> <slot> <digest> <size> <stage>: the transaction record, aside and renamed, synced
+put_txn() {
+	mkdir -p "$STORE/$UPD_DIR" || return 1
+	printf 'id=%s\nslot=%s\ndigest=%s\nsize=%s\nstage=%s\n' "$1" "$2" "$3" "$4" "$5" > "$(txn_file).new" &&
+		mv -f "$(txn_file).new" "$(txn_file)" && sync
+}
+put_stage() { put_txn "$(tx id)" "$(tx slot)" "$(tx digest)" "$(tx size)" "$1"; }
+stage_rank() { case "$1" in installing) echo 1;; staged) echo 2;; trial-set) echo 3;; active-set) echo 4;; cancelling) echo 5;; *) echo 0;; esac; }
+
+# The running kernel's ABI number: the ramdisk's copy in /run/techo5, or /etc/t5-kernel-abi; "KEY=n" or "n".
+kernel_abi() {
+	for f in "${ABI_FILE:-/run/techo5/kernel-abi}" /etc/t5-kernel-abi; do
+		[ -r "$f" ] || continue
+		v=$(bx sed -n 's/^T5_KERNEL_ABI=//p;/^[0-9][0-9]*$/p' "$f" | bx head -n 1)
+		case "$v" in ''|*[!0-9]*) ;; *) echo "$v"; return 0;; esac
+	done
+	return 1
+}
+
+# image_path <slot>: slot a is the file slots/a.img on userdata, slot b the system_b volume's device.
+image_path() {
+	if [ "$1" = a ]; then
+		echo "$STORE/slots/a.img"
+	elif [ -n "$SLOT_B_DEV" ]; then
+		echo "$SLOT_B_DEV"
+	else
+		for d in "${SYSFS_UBI:-/sys/class/ubi/ubi0}"/ubi0_*; do
+			[ -d "$d" ] || continue
+			[ "$(cat "$d/name" 2>/dev/null)" = system_b ] && { echo "/dev/${d##*/}"; return 0; }
+		done
+		return 1
+	fi
+}
+
+# sum_n <file> <bytes>: sha256 of the first <bytes> bytes (the exact image, never the volume's stale tail)
+sum_n() {
+	if command -v sha256sum >/dev/null 2>&1; then bx head -c "$2" "$1" | sha256sum | bx cut -d' ' -f1
+	elif have_sha; then bx head -c "$2" "$1" | "$BBX" sha256sum | bx cut -d' ' -f1
+	else echo -; fi
+}
+
+# img_body <slot> <full|cheap> <state word>: the .meta and the image bytes, whatever the state. The full hash is
+# taken when asked, and for a slot on trial; a good one is checked by size and header only (the cost of
+# hashing at each trial boot is UNKNOWN, TODO(U22)). Prints why it fails.
+img_body() {
+	[ -s "$STORE/slots/$1.meta" ] || { echo "no .meta"; return 1; }
+	_sha=$(meta_get $1 image_sha256); _size=$(meta_get $1 image_size)
+	case "$_sha" in *[!0-9a-f]*|'') echo ".meta sha256 is not valid"; return 1;; esac
+	[ ${#_sha} -eq 64 ] || { echo ".meta sha256 is not valid"; return 1; }
+	case "$_size" in ''|*[!0-9]*) echo ".meta size is not valid"; return 1;; esac
+	[ "$(meta_get $1 key)" = arm64-brownie618 ] || { echo ".meta key is not arm64-brownie618"; return 1; }
+	_min=$(meta_get $1 min_kernel_abi); _abi=$(kernel_abi)
+	# an unreadable ABI or minimum fails the check; it is never skipped
+	case "$_min$_abi" in ''|*[!0-9]*) echo "kernel ABI unknown (.meta needs '$_min', running '$_abi')"; return 1;; esac
+	[ "$_min" -le "$_abi" ] || { echo "needs kernel ABI $_min, running $_abi"; return 1; }
+	_p=$(image_path $1) && [ -r "$_p" ] || { echo "no image"; return 1; }
+	if [ "$1" = a ]; then
+		[ "$(bx wc -c < "$_p" | bx tr -d ' ')" = "$_size" ] || { echo "image size differs from .meta"; return 1; }
+	else
+		_have=$(cat "${SYSFS_UBI:-/sys/class/ubi/ubi0}/${_p##*/}/data_bytes" 2>/dev/null)
+		[ -n "$_have" ] || _have=$(bx wc -c < "$_p" | bx tr -d ' ')
+		[ "$_have" -ge "$_size" ] 2>/dev/null || { echo "volume smaller than the image in .meta"; return 1; }
+	fi
+	[ "$(bx head -c 4 "$_p")" = hsqs ] || { echo "image is not SquashFS"; return 1; }
+	case "$2:$3" in full:*|*:trial*)
+		[ "$(sum_n "$_p" "$_size")" = "$_sha" ] || { echo "image sha256 differs from .meta"; return 1; };;
+	esac
+	return 0
+}
+
+# img_check <slot> [full]: bootable? Order of 6.2 item 8: the state word first (an installing or bad image is
+# never touched), then .meta, then the image bytes. Prints why not.
+img_check() {
+	_w=$(state $1)
+	case "$_w" in good|trial*) ;; *) echo "state is $_w"; return 1;; esac
+	img_body $1 "$2" "$_w"
+}
+
+# elf_aarch64 FILE: a regular ELF64 (class 2) AArch64 (machine 0xB7) file (as the init's)
+elf_aarch64() {
+	[ -f "$1" ] || return 1
+	set -- $(bx od -An -tx1 -N20 "$1" 2>/dev/null)
+	[ $# -eq 20 ] && [ "$1$2$3$4" = 7f454c46 ] && [ "$5" = 02 ] && [ "${19}${20}" = b700 ]
+}
+
+# identity_ok ROOT: the same rootfs identity criteria as the init's identity_ok (INSTALLER-618 6.2 item 2), on a mounted tree
+identity_ok() {
+	_r=$1
+	[ -f $_r/etc/techo5/device.conf ] || return 1
+	_k=$(bx sed -n 's/^T5_ROOTFS_KEY=//p' $_r/etc/techo5/device.conf | bx head -n 1)
+	[ "$_k" = arm64-brownie618 ] || return 1
+	_mn=$(bx sed -n 's/^T5_MIN_KERNEL_ABI=//p' $_r/etc/techo5/device.conf | bx head -n 1)
+	_ab=$(kernel_abi)
+	case "$_mn$_ab" in ''|*[!0-9]*) return 1;; esac
+	[ -n "$_mn" ] && [ -n "$_ab" ] && [ "$_mn" -le "$_ab" ] || return 1
+	elf_aarch64 $_r/bin/busybox.static && elf_aarch64 $_r/usr/local/bin/echod || return 1
+	[ -x $_r/sbin/init ] && [ -e $_r/etc/techo5/boot.sh ] || return 1
+	[ ! -e $_r/etc/techo5-payload ] || return 1
+	_t5=/.t5; [ -d $_r$_t5/lower ] && [ -d $_r$_t5/upper ]
+}
+
+# target_proof <slot>: what a switch or rollback needs before it changes any record (10.5): the full sha256 of the image
+# equal to the .meta digest (written only after a verified download), and a read-only
+# mount of the image with the init's identity check. Slot a: a loop mount of slots/a.img; slot b: its ubiblock node. When
+# no mount is possible (no free loop device, no ubiblock node) the slot is refused: the hash alone never decides. Prints why not.
+# target_proof <slot> [<sha256> <size>]: the digest and size default to the slot's .meta (meta-write gives the transaction's).
+target_proof() {
+	_pp=$(image_path $1) && [ -r "$_pp" ] || { echo "no image"; return 1; }
+	_ps=${3:-$(meta_get $1 image_size)}; _pd=${2:-$(meta_get $1 image_sha256)}
+	[ "$(sum_n "$_pp" "$_ps")" = "$_pd" ] || { echo "image sha256 differs from .meta"; return 1; }
+	_ld=
+	if [ "$1" = a ]; then
+		_dv=$(bx losetup -f 2>/dev/null) && [ -n "$_dv" ] || { echo "no free loop device to mount slots/a.img"; return 1; }
+		bx losetup -r "$_dv" "$_pp" 2>/dev/null || { echo "cannot attach slots/a.img to $_dv read-only"; return 1; }
+		_ld=$_dv
+	else
+		_dv=${SLOT_B_BLK:-/dev/ubiblock${_pp#/dev/ubi}}
+		[ -e "$_dv" ] || { echo "no ubiblock node for slot b ($_dv)"; return 1; }
+	fi
+	_mp=$(bx mktemp -d 2>/dev/null) || { [ -z "$_ld" ] || bx losetup -d "$_ld" 2>/dev/null; echo "no temporary mount point"; return 1; }
+	_pr=0
+	if bx mount -t squashfs -o ro "$_dv" "$_mp" 2>/dev/null; then
+		identity_ok "$_mp" || _pr=2
+		bx umount "$_mp" 2>/dev/null || _pr=3
+	else
+		_pr=1
+	fi
+	[ -z "$_ld" ] || bx losetup -d "$_ld" 2>/dev/null
+	rmdir "$_mp" 2>/dev/null
+	case "$_pr" in
+	0) return 0;;
+	1) echo "slot $1 does not mount as a SquashFS image"; return 1;;
+	2) echo "slot $1 fails the rootfs identity check"; return 1;;
+	*) echo "slot $1 could not be unmounted after the check"; return 1;;
+	esac
+}
+
+# positive_tries <state>: a trial state with tries left
+positive_tries() {
+	case "$1" in "trial "*) _n=${1#trial }; case "$_n" in ''|*[!0-9]*) return 1;; esac; [ "$_n" -gt 0 ];; *) return 0;; esac
+}
+
+# estate <slot>: the state for choosing a boot slot. In image mode a good or trial slot with no .meta (the
+# legacy 4.9 tree in slot a) is "nometa": it is never the one to boot (6.2 item 2).
+estate() {
+	_e=$(state $1)
+	if mode618; then
+		case "$_e" in good|trial*) meta_has $1 || { echo nometa; return 0; };; esac
+	fi
+	echo "$_e"
+}
+
+# hint_pending <active slot>: active X is good and the other slot Y is on trial for the transaction in flight:
+# `next` boots X, takes no try on Y and writes only the pending-switch hint (10.3a). The table decides, never the hint.
+hint_pending() {
+	mode618 || return 0
+	_y=$(other $1)
+	case "$(state $_y)" in trial*) ;; *) return 0;; esac
+	[ -e "$(txn_file)" ] && [ "$(tx slot)" = "$_y" ] && [ -n "$(tx id)" ] && [ "$(state_txn $_y)" = "$(tx id)" ] || return 0
+	[ "$(tx stage)" != cancelling ] || return 0
+	[ "$(cat "$(psw_file)" 2>/dev/null)" = "$(tx id)" ] || { mkdir -p "$STORE/$UPD_DIR" && dput "$(psw_file)" "$(tx id)"; }
+	echo "slotctl: slot $_y is installed but not switched to yet (pending switch); booting $1" >&2
+}
+
+# classify: sets ROW (the row of the 10.3a table), B (booted), AC (active), Y (target).
+# A transaction's slot Y that is not the running slot is "verified" only with the full image hash and a .meta
+# whose sha256 equals the transaction's digest. A running Y (rows 10, 11) is judged by .meta alone: the init
+# already hashed it at this boot, and a read failure must never freeze the slot we are running from.
+classify() {
+	B=$(booted); AC=$(active); ROW=13; Y=
+	valid_slot "$B" || return 0
+	if [ ! -e "$(txn_file)" ]; then
+		[ "$AC" = "$B" ] || return 0
+		Y=$(other $B)
+		case "$(state $Y)" in trial*) ROW=5;; installing) ROW=5a;; *) ROW=0;; esac
+		return 0
+	fi
+	tid=$(tx id); tslot=$(tx slot); tstage=$(tx stage)
+	valid_slot "$tslot" && [ -n "$tid" ] && [ "$(stage_rank "$tstage")" != 0 ] || return 0
+	Y=$tslot
+	ys=$(state $Y); ytx=$(state_txn $Y)
+	if [ "$Y" = "$B" ]; then
+		[ "$AC" = "$Y" ] || return 0
+		# a running Y is never demoted: an installing txn is a stale record (row 3), anything else is not ours (row 13)
+		if ! { meta_has $Y && [ "$(meta_get $Y image_sha256)" = "$(tx digest)" ]; }; then
+			[ "$tstage" = installing ] && ROW=3
+			return 0
+		fi
+		case "$ys" in
+		trial*) [ "$ytx" = "$tid" ] && [ "$tstage" != installing ] && ROW=10;;
+		good) ROW=11;;
+		esac
+		return 0
+	fi
+	bound=; [ "$ytx" = "$tid" ] && bound=1
+	vok() { img_body $Y full "$ys" >/dev/null && [ "$(meta_get $Y image_sha256)" = "$(tx digest)" ]; }
+	if [ "$AC" = "$B" ]; then
+		case "$ys" in
+		bad) [ "$tstage" = installing ] && ROW=3 || ROW=9;;
+		good|none) [ "$tstage" = installing ] && ROW=3;;
+		installing)
+			if [ "$tstage" = cancelling ]; then ROW=6
+			elif [ -z "$bound" ]; then ROW=5a
+			elif [ "$tstage" = installing ]; then ROW=1
+			elif [ "$tstage" = staged ] || [ "$tstage" = trial-set ]; then vok && ROW=2 || ROW=12
+			fi;;
+		trial*)
+			if [ "$tstage" = cancelling ]; then ROW=6
+			elif [ -z "$bound" ]; then ROW=5
+			elif [ "$tstage" != installing ]; then vok && ROW=4 || ROW=12
+			fi;;
+		esac
+	elif [ "$AC" = "$Y" ]; then
+		case "$ys" in trial*)
+			if [ -n "$bound" ] && [ "$tstage" != installing ]; then
+				if vok; then [ "$tstage" = cancelling ] && ROW=8 || ROW=7; else ROW=12; fi
+			fi;;
+		esac
+	fi
+	return 0
+}
+
+# retire_txn: w12 (pending-switch), then w13 (the txn)
+retire_txn() { drm "$(psw_file)" && drm "$(txn_file)"; }
+
+cmd_verify() {
+	check
+	valid_slot "$1" || usage
+	mode618 || die "not an image-mode store (no slot-volumes-618)"
+	full=; [ "$2" = --full ] && full=full
+	why=$(img_check "$1" $full) || { echo "slotctl: slot $1 is not bootable: $why" >&2; return 1; }
+	echo "slotctl: slot $1 is bootable"
+}
+
+cmd_txn_begin() {
+	check; mode618 || die "txn-begin is for image-mode stores"
+	t=$1; digest=$2; size=$3; id=$4
+	valid_slot "$t" || usage
+	case "$digest" in *[!0-9a-f]*|'') die "bad sha256";; esac
+	[ ${#digest} -eq 64 ] || die "bad sha256"
+	case "$size" in ''|*[!0-9]*) die "bad size";; esac
+	[ -n "$id" ] || id=$(date +%s)-$$
+	case "$id" in *[!A-Za-z0-9._-]*) die "bad transaction id";; esac
+	[ ! -e "$(phase_file)" ] || die "a return phase exists; no update"
+	[ ! -e "$STORE/migrating-618" ] || die "a move to 6.18 is in progress (migrating-618); no update"
+	[ ! -e "$STORE/chose-4.9" ] || die "the unit chose 4.9 (chose-4.9); no update"
+	classify
+	valid_slot "$B" || die "not booted from a slot"
+	[ "$t" != "$B" ] || die "slot $t is the running root; refusing to overwrite it"
+	[ "$AC" = "$B" ] && [ "$(state $B)" = good ] || die "the running slot $B must be good and active"
+	if [ "$ROW" = 1 ] && [ "$(tx slot)" = "$t" ] && [ "$(tx digest)" = "$digest" ] && [ "$(tx size)" = "$size" ]; then
+		echo "slotctl: resuming transaction $(tx id) for slot $t"; return 0
+	fi
+	[ "$Y" = "$t" ] || die "the other slot is $Y"
+	case "$ROW" in
+	0|5a) ;;
+	5) set_state $t installing "" && sync || die "cannot demote slot $t";;
+	*) die "update refused: the store is in row $ROW of the pending-switch table; reconcile first";;
+	esac
+	# Intent first (w1, w2): the transaction, then the slot's installing state bound to it.
+	put_txn "$id" "$t" "$digest" "$size" installing || die "cannot write the transaction"
+	set_state $t installing "$id" && sync || die "cannot mark slot $t installing"
+	echo "slotctl: transaction $id: slot $t installing"
+}
+
+# (w4) the .meta, only after the image bytes hash to the transaction's digest; the state is still installing.
+cmd_meta_write() {
+	check; mode618 || die "meta-write is for image-mode stores"
+	t=$1; rel=$2; min=$3
+	valid_slot "$t" || usage
+	[ -e "$(txn_file)" ] && [ "$(tx slot)" = "$t" ] || die "no transaction for slot $t"
+	[ "$(state $t)" = installing ] && [ "$(state_txn $t)" = "$(tx id)" ] || die "slot $t is not installing for this transaction"
+	case "$min" in ''|*[!0-9]*) die "bad minimum kernel ABI";; esac
+	p=$(image_path $t) && [ -r "$p" ] || die "no image for slot $t"
+	[ "$t" != a ] || [ "$(bx wc -c < "$p" | bx tr -d ' ')" = "$(tx size)" ] || die "a.img is not exactly the transaction's size"
+	[ "$(sum_n "$p" "$(tx size)")" = "$(tx digest)" ] || die "the image does not hash to the transaction's digest; no .meta written"
+	why=$(target_proof $t "$(tx digest)" "$(tx size)") || die "slot $t is not proven: $why; no .meta written"
+	printf 'release=%s\nkey=arm64-brownie618\nmin_kernel_abi=%s\nimage_sha256=%s\nimage_size=%s\ninstalled_at=%s\n' \
+		"$rel" "$min" "$(tx digest)" "$(tx size)" "$(date +%s)" > "$STORE/slots/$t.meta.new" &&
+		mv -f "$STORE/slots/$t.meta.new" "$STORE/slots/$t.meta" && sync || die "cannot write the .meta"
+	echo "slotctl: slot $t .meta written"
+}
+
+# (w5) the txn stage staged: the image is verified and its .meta is on flash. The state is still installing.
+cmd_txn_stage() {
+	check; mode618 || die "txn-stage is for image-mode stores"
+	[ "$1" = staged ] || usage
+	[ -e "$(txn_file)" ] || die "no transaction"
+	t=$(tx slot)
+	[ "$(state_txn $t)" = "$(tx id)" ] || die "slot $t is not bound to this transaction"
+	[ "$(meta_get $t image_sha256)" = "$(tx digest)" ] && [ "$(meta_get $t image_size)" = "$(tx size)" ] || die "slot $t has no .meta for this transaction"
+	why=$(img_body $t full installing) || die "the image is not verified: $why"
+	[ "$(stage_rank "$(tx stage)")" -le 2 ] || die "transaction stage is already $(tx stage)"
+	put_stage staged || die "cannot write the stage"
+	echo "slotctl: transaction $(tx id): staged"
+}
+
+# (w6) the stage trial-set, THEN (w7) the slot on trial. Safe to run again after a cut (row 2).
+cmd_trial_set() {
+	check; mode618 || die "trial-set is for image-mode stores"
+	t=$1
+	valid_slot "$t" || usage
+	classify
+	case "$ROW" in
+	2) ;;
+	4) [ "$tstage" = trial-set ] && [ "$Y" = "$t" ] && { echo "slotctl: slot $t is already on trial"; return 0; }; die "trial-set: row 4, not row 2";;
+	*) die "trial-set needs a staged, verified image (row $ROW)";;
+	esac
+	[ "$Y" = "$t" ] || die "the transaction is for slot $Y"
+	[ "$tstage" = trial-set ] || put_stage trial-set || die "cannot write the stage"
+	set_state $t "trial $TRIES" && sync || die "cannot put slot $t on trial"
+	echo "slotctl: slot $t on trial $TRIES"
+}
+
+cmd_reconcile() {
+	mode618 || usage
+	check
+	classify
+	case "$ROW" in
+	0)
+		for f in "${STORE:?}"/slots/*.new "${STORE:?}/active.new" "${STORE:?}/tries.new" "${STORE:?}/$UPD_DIR"/*.new; do
+			[ -e "$f" ] && rm -f "$f"
+		done
+		[ ! -e "$(psw_file)" ] || drm "$(psw_file)"
+		act="steady";;
+	1) act="resume-or-cancel";;
+	2) act="resume";;
+	3) drm "$(txn_file)"; act="abandoned-start-retired";;
+	4) act="choice-resume-or-cancel";;
+	5) set_state $Y installing "" && sync || { echo "slotctl: reconcile: slot $Y could not be demoted; nothing else changed" >&2; return 1; }; act="not-ours-demoted";;
+	5a) act="not-ours-overwrite-target";;
+	6) set_state $Y installing && sync || { echo "slotctl: reconcile: slot $Y could not be marked installing; the transaction is kept" >&2; return 1; }
+	   retire_txn || { echo "slotctl: reconcile: the transaction could not be removed" >&2; return 1; }; act="cancel-finished";;
+	7|8|10)
+		if [ "$ROW" != 8 ] && [ "$(stage_rank "$tstage")" -lt 4 ]; then put_stage active-set; fi
+		act="armed";;
+	9) retire_txn; act="failed-trial-retired";;
+	11) retire_txn; act="committed-retired";;
+	12) set_state $Y installing "" && sync || { echo "slotctl: reconcile: slot $Y could not be frozen; the transaction is kept" >&2; return 1; }
+	    drm "$(txn_file)" && drm "$(psw_file)" || return 1; act="not-verified-frozen";;
+	*) echo "slotctl: the store is in no known state (row 13); nothing changed" >&2; echo "row 13 refuse"; return 2;;
+	esac
+	echo "row $ROW $act"
+}
+
+# Resume (row 4): (w8) txn active-set, (w9) active=Y, then pending-switch goes.
+cmd_resume() {
+	check; mode618 || die "resume is for image-mode stores"
+	classify
+	case "$ROW" in
+	4) put_stage active-set || die "cannot write the stage"
+	   set_active $Y && sync || die "cannot set active"
+	   [ "$(active)" = "$Y" ] || die "active did not read back"
+	   drm "$(psw_file)"
+	   echo "slotctl: slot $Y will boot next";;
+	7) [ "$(stage_rank "$tstage")" -ge 4 ] || put_stage active-set
+	   drm "$(psw_file)"; echo "slotctl: slot $Y is already armed";;
+	*) die "nothing to resume (row $ROW)";;
+	esac
+}
+
+# Cancel: (c1) active=X read back, a safe disarm; (c2) txn cancelling, THE commit point; (c3) Y installing;
+# (c4) pending-switch, then the txn removed. Only while the booted slot is X (rows 4, 7, 8).
+cmd_cancel() {
+	check; mode618 || die "cancel is for image-mode stores"
+	classify
+	case "$ROW" in
+	4|7|8) ;;
+	6) cmd_reconcile; return;;
+	1) retire_txn || die "cannot remove the transaction"; echo "slotctl: cancelled; slot $Y stays installing and is not booted"; return 0;;
+	*) die "no pending switch to cancel (row $ROW)";;
+	esac
+	set_active $B && sync && [ "$(active)" = "$B" ] || die "cannot disarm: not cancelled yet"
+	put_stage cancelling || die "not cancelled yet"
+	set_state $Y installing && sync || die "cancelled, but slot $Y could not be marked installing; reconcile finishes it"
+	retire_txn
+	echo "slotctl: cancelled; slot $Y is installing and not booted"
+}
+
+# retire: a committed (row 11) or failed (row 9) update's pending-switch (w12) and txn (w13)
+cmd_retire() {
+	check; mode618 || die "retire is for image-mode stores"
+	classify
+	case "$ROW" in 0) return 0;; 9|11) retire_txn; echo "slotctl: retired (row $ROW)";; *) die "nothing to retire (row $ROW)";; esac
+}
+
+# pending_block: true while a pending switch or an update transaction (any stage, a download included) exists (10.5)
+pending_block() {
+	[ -e "$(psw_file)" ] && return 0
+	[ -e "$(txn_file)" ] && case "$(tx stage)" in installing|staged|trial-set|active-set|cancelling) return 0;; esac
+	return 1
+}
 
 cmd_status() {
 	check
@@ -144,7 +593,14 @@ cmd_status() {
 	echo "booted: $(booted)"
 	[ -e "$STORE/rescue" ] && echo "rescue: next boot stays in the initramfs"
 	for s in a b; do
-		if [ -d "$STORE/slots/$s" ]; then
+		if mode618; then
+			# image slots: the state and the .meta, never a tree
+			if meta_has $s; then
+				echo "slot $s: $(state $s) — $(meta_get $s release)"
+			else
+				echo "slot $s: $(state $s) — no .meta"
+			fi
+		elif [ -d "$STORE/slots/$s" ]; then
 			echo "slot $s: $(state $s) — $(release $s)"
 		else
 			echo "slot $s: empty"
@@ -158,16 +614,17 @@ cmd_next() {
 	a=$(active)
 	if [ -z "$a" ]; then
 		for s in a b; do
-			if [ "$(state $s)" = good ]; then
+			if [ "$(estate $s)" = good ]; then
 				set_active $s; sync; echo "slotctl: no active slot; $s is good" >&2; echo $s; return 0
 			fi
 		done
 		echo "slotctl: no active slot and none good" >&2
 		return 1
 	fi
-	st=$(state $a)
+	st=$(estate $a)
 	case "$st" in
 	good)
+		hint_pending $a
 		echo $a; return 0;;
 	trial*)
 		n=${st#trial}; n=$((n))
@@ -182,7 +639,7 @@ cmd_next() {
 		echo "slotctl: active slot $a is $st" >&2;;
 	esac
 	o=$(other $a)
-	if [ "$(state $o)" = good ]; then
+	if [ "$(estate $o)" = good ]; then
 		set_active $o; sync
 		echo "slotctl: falling back to $o" >&2
 		echo $o; return 0
@@ -213,6 +670,7 @@ cmd_install() {
 		esac
 	done
 	[ -n "$tar" ] || usage
+	if mode618; then die "image-mode store: slots are SquashFS images streamed by the updater, not unpacked from a tarball"; fi
 	[ -f "$tar" ] || die "$tar: no such file"
 	[ ! -e "$INPLACE_MARK" ] || die "an in-place install is staged and would replace this at the next boot; slotctl inplace-cancel drops it first"
 	case "$tar" in *.gz|*.tgz) z=-z;; *.xz) z=-J;; *) z=;; esac
@@ -366,7 +824,9 @@ one_volume() {
 }
 
 cmd_inplace() {
-	mutating
+	check
+	mode618 && die "image-mode store: never single-slot, no in-place update"
+	take_update_lock
 	tar=$1
 	[ -f "$tar" ] || die "${tar:-<rootfs.tar.gz>}: no such file"
 	[ ! -e "$INPLACE_MARK" ] || die "an in-place install is already staged (inplace-cancel drops it)"
@@ -430,6 +890,7 @@ cmd_inplace_cancel() {
 
 cmd_inplace_apply() {
 	check
+	mode618 && return 0
 	[ -e "$INPLACE_MARK" ] || return 0
 	take_update_lock
 	t=$(mark slot); sum=$(mark sha256); size=$(mark size)
@@ -550,8 +1011,17 @@ cmd_commit() {
 	trial*) ;;
 	*) die "slot $s is $(state $s); use switch to put it back on trial";;
 	esac
-	set_state $s good
-	sync
+	# Image mode (10.6 step 7, w10): checked before the state changes; the caller writes `tries` only if this succeeds.
+	if mode618; then
+		why=$(img_body $s cheap good) || die "slot $s is not committed: $why"
+	fi
+	# image mode drops the transaction token (row 11 needs no token on Y); the other boards ignore the argument
+	if mode618; then
+		set_state $s good "" && sync || die "slot $s could not be committed: the state was not written"
+	else
+		set_state $s good ""
+		sync
+	fi
 	echo "slotctl: slot $s committed (good)"
 }
 
@@ -559,6 +1029,20 @@ cmd_switch() {
 	mutating
 	s=$1
 	valid_slot "$s" || usage
+	if mode618; then
+		# 10.5: checks first, every record untouched on a refusal. Positive trials and good slots only;
+		# never installing or bad; a legacy 4.9 slot a (no .meta) only under the return phase.
+		pending_block && die "a pending switch or an update transaction exists; resolve it first"
+		case "$(state $s)" in good|trial*) ;; *) die "slot $s is $(state $s); only a good or trial slot can be switched to";; esac
+		if [ -e "$(phase_file)" ] && ! meta_has $s; then :; else
+			why=$(img_check $s) || die "slot $s is refused: $why"
+			positive_tries "$(state $s)" || die "slot $s is on trial with no tries left; refused"
+			why=$(target_proof $s) || die "slot $s is refused: $why"
+		fi
+		set_active $s && sync || die "slot $s: active was not written"
+		echo "slotctl: next boot: slot $s ($(state $s))"
+		return 0
+	fi
 	[ -d "$STORE/slots/$s" ] || die "slot $s is empty"
 	case "$(state $s)" in
 	good|trial*) ;;
@@ -575,9 +1059,20 @@ cmd_rollback() {
 	[ -n "$s" ] || die "not booted from a slot"
 	o=$(other $s)
 	[ "$(state $o)" = good ] || die "slot $o is $(state $o), nothing good to roll back to; use switch"
-	set_state $s bad
-	set_active $o
-	sync
+	if mode618; then
+		# 10.5: the target is checked (good only, with its identity, a legacy 4.9 slot only under the return
+		# phase) and no update is pending BEFORE the running slot is marked bad; a refusal writes nothing.
+		pending_block && die "a pending switch or an update transaction exists; the pending trial is resolved by reconcile, not by rollback"
+		if [ -e "$(phase_file)" ] && ! meta_has $o; then :; else
+			why=$(img_check $o) || die "slot $o is refused: $why"
+			why=$(target_proof $o) || die "slot $o is refused: $why"
+		fi
+		set_state $s bad && set_active $o && sync || die "rollback did not complete: a record was not written; run it again"
+	else
+		set_state $s bad
+		set_active $o
+		sync
+	fi
 	echo "slotctl: slot $s marked bad; next boot: slot $o"
 }
 
@@ -589,6 +1084,45 @@ cmd_rescue() {
 		: > "$STORE/rescue"; echo "slotctl: next boot stays in the initramfs (rescue)"
 	fi
 	sync
+}
+
+# return49 (image mode only, INSTALLER-618 9.2): the front end of the wireless return. The mode file is read FIRST: a unit that
+# is installer-only or usb-only is refused with nothing written. Then the staged assets (gate in the return direction, auth,
+# FIT) and slot b are checked, and only then the phase goes requested -> armed (each aside, renamed, synced). It never reboots.
+cmd_return49() {
+	check
+	mode618 || die "return49 is for a 6.18 image-mode store only"
+	rd=$STORE/return-49
+	# the mode: `mode=X` on any line, else the first word of line 1. A mode file that is not understood refuses (fail closed).
+	if [ -e "$STORE/return-49-mode" ]; then
+		m=$(bx sed -n 's/^mode=\([^[:space:]]*\).*/\1/p' "$STORE/return-49-mode" 2>/dev/null | bx head -n 1)
+		[ -n "$m" ] || m=$(bx sed -n '1{s/[[:space:]].*//;p}' "$STORE/return-49-mode" 2>/dev/null)
+		case "$m" in
+		installer-only) die "This unit does not have room for the wireless way back. Use the TECHO5 installer on your computer to go back to 4.9.";;
+		*) die "This Dot 4 does not have room for any way back to 4.9 after this update. Going back would need a full reinstall over USB from a computer.";;
+		esac
+	fi
+	# The ramdisk publishes what it can do in /run/techo5/return-tools (like kernel-abi); a return that cannot be finished is never begun.
+	rt=${RETURN_TOOLS_FILE:-/run/techo5/return-tools}
+	bx grep -qx boot_b_writer "$rt" 2>/dev/null || die "this unit's boot ramdisk has no boot_b writer yet; the way back is not available"
+	[ ! -e "$(phase_file)" ] || die "a return is already in progress"
+	[ ! -e "$(txn_file)" ] && [ ! -e "$(psw_file)" ] || die "an update is pending; finish or cancel it first"
+	g=$STORE/migrating-618
+	[ "$(bx sed -n 's/^direction=//p' "$g" 2>/dev/null | bx head -n 1)" = return ] && [ "$(bx sed -n 's/^state=//p' "$g" 2>/dev/null | bx head -n 1)" = active ] ||
+		die "the return assets are not staged (no gate in the return direction, state active)"
+	fs=$(bx sed -n 's/^fit_sha256=//p' "$rd/auth" 2>/dev/null | bx head -n 1)
+	fz=$(bx sed -n 's/^fit_size=//p' "$rd/auth" 2>/dev/null | bx head -n 1)
+	id=$(bx sed -n 's/^id=//p' "$rd/auth" 2>/dev/null | bx head -n 1)
+	[ -n "$fs" ] && [ -n "$fz" ] && [ -n "$id" ] || die "return-49/auth is missing or incomplete"
+	ts=$(bx sed -n 's/^tree_list_sha256=//p' "$rd/auth" 2>/dev/null | bx head -n 1)
+	[ -n "$ts" ] && [ "$(sum_of "$rd/tree.list" 2>/dev/null)" = "$ts" ] || die "the staged tree.list does not match return-49/auth"
+	case "$id" in *[!A-Za-z0-9._-]*) die "return-49/auth names an unusable id";; esac
+	[ "$(sum_of "$rd/fit.img" 2>/dev/null)" = "$fs" ] && [ "$(bx wc -c < "$rd/fit.img" 2>/dev/null | bx tr -d ' ')" = "$fz" ] ||
+		die "the staged boot image does not match return-49/auth"
+	cmd_verify b > /dev/null 2>&1 || die "slot b is not good; the way back needs it as the fallback"
+	dput "$(phase_file)" "requested id=$id entry=wireless" || die "cannot write the phase"
+	dput "$(phase_file)" "armed id=$id entry=wireless" || die "cannot write the phase"
+	echo "slotctl: return armed; the next boot enters the ramdisk return mode"
 }
 
 while [ $# -gt 0 ]; do
@@ -614,5 +1148,15 @@ commit) cmd_commit;;
 switch) cmd_switch "$@";;
 rollback) cmd_rollback;;
 rescue) cmd_rescue "$@";;
+verify) cmd_verify "$@";;
+txn-begin) cmd_txn_begin "$@";;
+meta-write) cmd_meta_write "$@";;
+txn-stage) cmd_txn_stage "$@";;
+trial-set) cmd_trial_set "$@";;
+reconcile) cmd_reconcile;;
+resume) cmd_resume;;
+cancel) cmd_cancel;;
+retire) cmd_retire;;
+return49) cmd_return49;;
 *) usage;;
 esac

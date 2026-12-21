@@ -195,20 +195,26 @@ MARGIN = 8 * MIB + RETRY_MARGIN
 # One slot (5.0): the running release's tree is put in slot a from slot b. The folders a running system does not write to are
 # hard linked, as the daemon's delta updates do, the rest is copied, so it takes about 6 MB and no download.
 LINK_DIRS = ('usr', 'lib', 'bin', 'sbin')
-ONE_SLOT_FREE = 16 * MIB
+ONE_SLOT_FREE = 8 * MIB
+# Each script checks the live unit again under the lock (exit 68, nothing written): a script queued behind another run's must
+# not touch the slot that run has started. RUN_B: b runs, is active and good, and a has no state (after EMPTY_A). RUN_A: a runs,
+# is active and good.
+LIVE = '[ "$(cat /run/techo5/slot)" = {x} ] && [ "$(cat {s}/active)" = {x} ] && [ "$(cat {s}/slots/{x}.state)" = good ] || exit 68; '
+RUN_A, RUN_B = LIVE.format(x='a', s=STORE), LIVE.format(x='b', s=STORE)
+A_UNUSED = '[ ! -e %s/slots/a.state ] || exit 68; ' % STORE
 SPARE_PROBE = ('[ -d %s/slots/b ] && [ -n "$(ls -A %s/slots/b)" ] && echo TREE || echo EMPTY; '
                'grep -q " %s/slots/b " /proc/mounts && echo MOUNT || echo PLAIN' % (STORE, STORE, STORE))
-EMPTY_A = 'rm -f {s}/a.state {s}/a.flash && sync && rm -rf {s}/a && sync'.format(s=STORE + '/slots')
-COPY_B_TO_A = ('cd {s} && mkdir a && chmod 755 a || exit 9; for e in b/* b/.[!.]* b/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; '
+EMPTY_A = RUN_B + 'rm -f {s}/a.state {s}/a.flash && sync && rm -rf {s}/a && sync'.format(s=STORE + '/slots')
+COPY_B_TO_A = RUN_B + A_UNUSED + ('cd {s} && mkdir a && chmod 755 a || exit 9; for e in b/* b/.[!.]* b/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; '
                'case "${{e#b/}}" in {link}) cp -al "$e" a/ || exit 9;; *) cp -a "$e" a/ || exit 9;; esac; done; sync'
                ).format(s=STORE + '/slots', link='|'.join(LINK_DIRS))
 # owner, mode, type and link target of every entry, then the sha256 of every file
 COMPARE_SLOTS = ('l() {{ ( cd {s}/$1 && find . -xdev -type d -exec stat -c "%f %u %g %n" {{}} + && find . -xdev ! -type d -exec stat -c "%f %u %g %s %N" {{}} + '
                  '&& find . -xdev -type f -exec sha256sum {{}} + ) > /tmp/b618slot.$1 || return 1; sort /tmp/b618slot.$1 | sha256sum | cut -d" " -f1; '
                  'wc -l < /tmp/b618slot.$1; rm -f /tmp/b618slot.$1; }}; l a && l b && echo CMP_END').format(s=STORE + '/slots')
-TRY_A = ("printf 'trial 2\\n' > {s}/slots/a.state.new && mv -f {s}/slots/a.state.new {s}/slots/a.state && sync && "
+TRY_A = RUN_B + A_UNUSED + ("printf 'trial 2\\n' > {s}/slots/a.state.new && mv -f {s}/slots/a.state.new {s}/slots/a.state && sync && "
          "printf 'a\\n' > {s}/active.new && mv -f {s}/active.new {s}/active && sync").format(s=STORE)
-DROP_B = 'rm -f {s}/b.state {s}/b.flash && sync && rm -rf {s}/b && mkdir {s}/b && sync'.format(s=STORE + '/slots')
+DROP_B = RUN_A + 'rm -f {s}/b.state {s}/b.flash && sync && rm -rf {s}/b && mkdir {s}/b && sync'.format(s=STORE + '/slots')
 
 TAR_PATHS = ('/data/techo5-linux', '/store/techo5', '/data/misc/echolocal')
 HOLD = '/run/techo5/hold'
@@ -2165,10 +2171,11 @@ class Install(ReturnFront, UsbRoute):
         confirm_go(self.a.yes, lines, 'ONE-SLOT')
         if self.slot_need == 'move-to-a':
             self.say('moving the running version to slot a')
-            self.one_slot_write(EMPTY_A, 'emptying slot a', gate)
             df = self.sh('df -k /data | tail -1', 'reading free space').split()
             if len(df) < 4 or not df[3].isdigit() or int(df[3]) * 1024 < ONE_SLOT_FREE:
-                fail('not enough free space on /data to put the running version in slot a (%d MiB needed)' % (ONE_SLOT_FREE // MIB))
+                fail('not enough free space on /data to put the running version in slot a (%d MiB needed). Both versions are still '
+                     'there; nothing was removed' % (ONE_SLOT_FREE // MIB))
+            self.one_slot_write(EMPTY_A, 'emptying slot a', gate)
             self.one_slot_write(COPY_B_TO_A, 'putting the running version in slot a', gate)
             got = self.sh(COMPARE_SLOTS, 'comparing the two slots').split()
             if len(got) != 5 or got[4] != 'CMP_END' or got[:2] != got[2:4] or not got[1].isdigit() or int(got[1]) < 1:
@@ -2194,6 +2201,8 @@ class Install(ReturnFront, UsbRoute):
 
     def one_slot_write(self, script, what, gate):
         rc = self.locked(script, what, states=gate)
+        if rc == 68:
+            fail('%s: the Dot no longer runs the slot this run started from, or another run changed it; nothing was written' % what)
         if rc != 0:
             fail('%s did not complete (status %s); run this again when the Dot answers' % (what, rc))
 

@@ -414,6 +414,11 @@ class FakeUnit:
             return 0, b''
         one = {inst.EMPTY_A: 'empty-a', inst.COPY_B_TO_A: 'copy', inst.TRY_A: 'try-a', inst.DROP_B: 'drop-b'}.get(script)
         if one:
+            run = 'a' if one == 'drop-b' else 'b'
+            st = self.fs.get
+            if self.slot != run or st(S + '/active') != run.encode() + b'\n' or st(S + '/slots/%s.state' % run) != b'good\n' or \
+                    (one in ('copy', 'try-a') and self.has(S + '/slots/a.state')):
+                return 68, b''              # the scripts' own check; test_the_real_shell_scripts runs the real one
             self.writes.append(('slot', one))
             cut = self.tick('slot')
             if cut == 'before':
@@ -432,7 +437,6 @@ class FakeUnit:
                 if not half:
                     self.fs[S + '/active'] = b'a\n'
             else:
-                assert self.slot == 'a' and self.fs[S + '/slots/a.state'] == b'good\n', 'slot b removed too early'
                 self.fs.pop(S + '/slots/b.state', None)
                 if not half:
                     self.drop(S + '/slots/b')
@@ -1319,6 +1323,52 @@ class OneSlot(Base):
                 self.assertEqual((u.slot, u.tree('a'), u.tree('b')), ('a', run, {}), (n, how))
                 self.gate_gone(u)
 
+    def test_a_second_run_cannot_remove_what_the_first_one_started(self):
+        # run A is held just before each of its slot writes while run B resumes the same gate and finishes
+        for script in (inst.EMPTY_A, inst.COPY_B_TO_A, inst.TRY_A):
+            u = FakeUnit().second_slot()
+            want = u.tree('b')
+            one = self.make(u, one_slot=True)
+            real, done = one.locked, []
+
+            def held(s, *a, **k):
+                if s == script and not done:
+                    done.append(1)
+                    two = self.make(u, one_slot=True)
+                    two.release_inner = lambda: None        # B still holds the gate when A's write gets the lock
+                    two.go()
+                return real(s, *a, **k)
+            one.locked = held
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(Fail):
+                one.go()
+            self.assertTrue(done)
+            self.assertEqual((u.slot, u.tree('a'), u.fs[S + '/active'], u.fs[S + '/slots/a.state']), ('a', want, b'a\n', b'good\n'))
+            self.quiet(u)
+            self.done_state(u)
+
+    def test_a_stale_drop_b_cannot_remove_a_running_b(self):
+        u = FakeUnit().second_slot('a')
+        one = self.make(u, one_slot=True)
+        real = one.locked
+
+        def held(s, *a, **k):
+            if s == inst.DROP_B:
+                u.fs[S + '/active'], u.slot = b'b\n', 'b'
+            return real(s, *a, **k)
+        one.locked = held
+        want = u.tree('b')
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Fail) as cm:
+            one.go()
+        self.assertIn('nothing was written', str(cm.exception))
+        self.assertEqual(u.tree('b'), want)
+
+    def test_no_room_keeps_both_versions(self):
+        u = FakeUnit().second_slot()
+        u.avail_kb = 8000
+        a = u.tree('a')
+        self.refused(u, 'nothing was removed')
+        self.assertEqual((self.steps(u), u.tree('a'), u.fs[S + '/slots/a.state']), ([], a, b'good\n'))
+
     def test_the_real_shell_scripts(self):
         import subprocess
         store = os.path.join(self.tmp, 'store')
@@ -1341,12 +1391,31 @@ class OneSlot(Base):
         if bb and os.access(bb, os.X_OK) and subprocess.run([bb, 'true'], stderr=subprocess.DEVNULL).returncode == 0:
             shells.append([bb, 'sh'])
 
+        slotfile = os.path.join(self.tmp, 'slot')
+
+        def live(slot, active, a=None, b='good'):
+            for p, v in ((slotfile, slot), (os.path.join(store, 'active'), active), (os.path.join(slots, 'a.state'), a),
+                         (os.path.join(slots, 'b.state'), b)):
+                if v is None:
+                    if os.path.exists(p):
+                        os.remove(p)
+                    continue
+                with open(p, 'w') as fh:
+                    fh.write(v + '\n')
+
         def sh(script, rc=0):
-            r = subprocess.run(shell + ['-c', script.replace(S, store)], stdout=subprocess.PIPE)
+            r = subprocess.run(shell + ['-c', script.replace(S, store).replace('/run/techo5/slot', slotfile)], stdout=subprocess.PIPE)
             self.assertEqual(r.returncode, rc, script)
             return r.stdout.decode().split()
         for shell in shells:
             self.assertEqual(sh(inst.SPARE_PROBE), ['TREE', 'PLAIN'])
+            for st in (('a', 'a', 'good'), ('b', 'a', 'good'), ('a', 'b', 'good'), ('b', 'b', 'good', 'bad')):
+                live(*st)
+                sh(inst.EMPTY_A, 68)
+                self.assertTrue(os.path.exists(os.path.join(slots, 'a/etc/conf')))
+            live('b', 'b', 'good')
+            sh(inst.COPY_B_TO_A, 68)
+            sh(inst.TRY_A, 68)
             sh(inst.EMPTY_A)
             self.assertFalse(os.path.exists(os.path.join(slots, 'a')) or os.path.exists(os.path.join(slots, 'a.state')))
             sh(inst.COPY_B_TO_A)
@@ -1364,6 +1433,11 @@ class OneSlot(Base):
             self.assertNotEqual(got[0], got[2])
             sh(inst.TRY_A)
             self.assertEqual((rt(os.path.join(slots, 'a.state')), rt(os.path.join(store, 'active'))), ('trial 2\n', 'a\n'))
+        for st in (('b', 'b', 'good'), ('b', 'a', 'good'), ('a', 'a', 'trial 1'), ('a', 'b', 'good')):
+            live(*st)
+            sh(inst.DROP_B, 68)
+            self.assertTrue(os.path.exists(os.path.join(slots, 'b/etc/conf')))
+        live('a', 'a', 'good')
         sh(inst.DROP_B)
         self.assertEqual(os.listdir(os.path.join(slots, 'b')), [])
         self.assertEqual(rt(os.path.join(slots, 'a/usr/bin/echod')), 'newusr/bin/echod')

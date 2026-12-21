@@ -1336,7 +1336,7 @@ class OneSlot(Base):
                 if s == script and not done:
                     done.append(1)
                     two = self.make(u, one_slot=True)
-                    two.release_inner = lambda: None        # B still holds the gate when A's write gets the lock
+                    two.release_inner = lambda *a: None     # B still holds the gate when A's write gets the lock
                     two.go()
                 return real(s, *a, **k)
             one.locked = held
@@ -1346,6 +1346,89 @@ class OneSlot(Base):
             self.assertEqual((u.slot, u.tree('a'), u.fs[S + '/active'], u.fs[S + '/slots/a.state']), ('a', want, b'a\n', b'good\n'))
             self.quiet(u)
             self.done_state(u)
+
+    def race(self, u, when, start_second):
+        """Run A, with a whole run B (its exit included) started just before (or after) A's MOVE_B_TO_A."""
+        a, seen = self.make(u, one_slot=True), []
+        real = a.locked
+
+        def locked(s, *x, **k):
+            if s != inst.MOVE_B_TO_A or seen:
+                return real(s, *x, **k)
+            seen.append(1)
+            if when == 'before':
+                start_second()
+                return real(s, *x, **k)
+            rc = real(s, *x, **k)
+            start_second()
+            return rc
+        a.locked = locked
+        err = None
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                a.go()
+            except Fail as e:
+                err = e
+        self.assertTrue(seen)
+        return err
+
+    def test_a_contender_after_the_trial_is_set_keeps_the_gate(self):
+        u = FakeUnit().second_slot()
+        run = u.tree('b')
+
+        def second():
+            self.assertEqual(u.fs[S + '/slots/a.state'], b'trial 2\n')
+            self.refused(u, 'waits for a restart', one_slot=True)
+            self.assertTrue(u.has(inst.GATE))
+        err = self.race(u, 'after', second)
+        self.assertIsNotNone(err)                       # the older run lost the gate: it may not remove slot b
+        self.assertTrue(u.has(inst.GATE))
+        self.assertEqual(u.tree('b'), run)
+        if u.slot == 'b':
+            u.power_cycle()
+        self.quiet(u, one_slot=True)
+        self.assertEqual((u.slot, u.tree('a'), u.tree('b')), ('a', run, {}))
+        self.gate_gone(u)
+
+    def test_the_older_of_two_runs_cannot_write_or_drop_the_gate(self):
+        u = FakeUnit().second_slot()
+        run = u.tree('b')
+        b = self.make(u, one_slot=True)
+
+        def second():                                   # B has taken the gate and passed its checks, and waits
+            b.load_inputs()
+            b.connect_checks()
+            b.load_gate_ours()
+            b.take_gate()
+        err = self.race(u, 'before', second)
+        self.assertIn('gate on the unit is not in the state', str(err))
+        self.assertEqual((self.steps(u), u.slot, u.boots), ([], 'b', 1))
+        self.assertEqual(kv_of(u.fs[inst.GATE].decode())['id'], b.mid)      # A left B's gate alone
+        with contextlib.redirect_stdout(io.StringIO()):
+            b.preflight(spare_ok=True)
+            b.one_slot()
+            b.release_inner()
+        self.assertEqual((u.slot, u.tree('a'), u.tree('b')), ('a', run, {}))
+        self.gate_gone(u)
+
+    def test_release_gate_waits_for_the_trial(self):
+        u = FakeUnit().second_slot()
+        u.cut = (2, 'after')                            # the gate, then the whole move to a; the power goes before the restart
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(PowerCut):
+            self.run_inst(u, one_slot=True)
+        u.cut = None
+        self.assertEqual(u.fs[S + '/slots/a.state'], b'trial 2\n')
+        self.refused(u, 'the gate stays', release_gate=True)
+        self.assertTrue(u.has(inst.GATE))
+        u.power_cycle()
+        self.quiet(u, release_gate=True)
+        self.gate_gone(u)
+
+    def test_an_update_waiting_for_a_restart_does_not_leave_our_gate(self):
+        u = FakeUnit().second_slot()
+        u.slot = 'a'                                    # an ordinary update, not ours: a fresh run is refused and cleans up
+        self.refused(u, 'waits for a restart')
+        self.gate_gone(u)
 
     def test_a_stale_drop_b_cannot_remove_a_running_b(self):
         u = FakeUnit().second_slot('a')

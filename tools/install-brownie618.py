@@ -202,7 +202,7 @@ SPARE_PROBE = ('[ -d %s/slots/b ] && [ -n "$(ls -A %s/slots/b)" ] && echo TREE |
                'grep -q " %s/slots/b " /proc/mounts && echo MOUNT || echo PLAIN' % (STORE, STORE, STORE))
 # Both scripts check the live unit again under the lock (exit 68, nothing written): a script queued behind another run's must not
 # touch the slot that run has started. MOVE_B_TO_A empties a, copies b, compares the two and puts a on trial under ONE lock, so
-# no other run can change a between the compare and the trial. It stops with a stateless (never started) at the first failure.
+# no other run can change a between the compare and the trial. A failure before the trial leaves a without a state (never started).
 LIVE = '[ "$(cat /run/techo5/slot)" = {x} ] && [ "$(cat {s}/active)" = {x} ] && [ "$(cat {s}/slots/{x}.state)" = good ] || exit 68; '
 RUN_A, RUN_B = LIVE.format(x='a', s=STORE), LIVE.format(x='b', s=STORE)
 EMPTY_A = 'cd {s} && rm -f a.state a.flash && sync && rm -rf a && sync && mkdir a && chmod 755 a || exit 9; '.format(s=STORE + '/slots')
@@ -1617,6 +1617,7 @@ class Install(ReturnFront, UsbRoute):
         self._lost = False
         self.pending = set()
         self.faults = {}
+        self.keep_trial = False     # the gate was taken over from another run, or this run put slot a on trial
         self.slot_need = None       # None, 'drop-b' or 'move-to-a': what one_slot() has to do before the move
         self.kind = None            # 'standard' or 'returned-49'
         self.mid = None             # the move id (gate, intent)
@@ -2181,6 +2182,7 @@ class Install(ReturnFront, UsbRoute):
             old = self.boot_id()
             if not old:
                 fail('could not read the boot id before the restart; nothing was changed')
+            self.keep_trial = True
             self.one_slot_write(MOVE_B_TO_A, 'putting the running version in slot a', gate)
             if self.rd(STORE + '/slots/a.state') != 'trial 2\n' or self.rd(STORE + '/active') != 'a\n':
                 fail('slot a did not go on trial')
@@ -3078,13 +3080,31 @@ class Install(ReturnFront, UsbRoute):
         if self.dry:
             note('dry run: the gate (state %s) can be released' % self.gate_state)
             return True
+        self.keep_trial = True          # a refusal below must not remove the gate on the way out
         self.vols = self.discover()
         self.release_inner()
         note('the gate was removed; nothing had been written to the unit\'s volumes')
         return True
 
-    def release_inner(self):
+    def take_gate(self):
+        """A run that resumes in opened or preflight makes the gate its own under a new id. A run that is still going with the
+        old id can then write nothing more, and cannot remove the gate on its way out."""
+        text = self.gate_text(self.gate_state)
+        new = secrets.token_hex(8)
+        self.put(GATE, text.replace('id=%s\n' % self.mid, 'id=%s\n' % new, 1), (self.gate_state,), 'taking over the gate')
+        self.mid, self.keep_trial = new, True
+
+    def trial_open(self):
+        """The start from another slot is not settled: the active slot is on trial, or is not the one running."""
+        act = (self.rd(STORE + '/active') or '').strip()
+        rc, out = self.sh_rc('cat /run/techo5/slot')
+        return rc != 0 or out.decode().strip() != act or not (self.rd('%s/slots/%s.state' % (STORE, act)) or '').startswith('good')
+
+    def release_inner(self, keep_trial=True):
         state = self.gate_state
+        if keep_trial and state in ('opened', 'preflight') and self.running == '49' and self.trial_open():
+            fail('the Dot has not settled on the slot it starts next, so the gate stays. Give it five minutes (restart it if it still '
+                 'runs the old slot), then run this again')
         kind = 'returned-49' if self.exists(CHOSE_49) else 'standard'
         if state == 'prepared':
             self.load_intent()
@@ -3102,7 +3122,7 @@ class Install(ReturnFront, UsbRoute):
                 if self.gate_state == 'backup' and self.bdir and os.path.isdir(self.bdir) and \
                         not os.path.isfile(os.path.join(self.bdir, 'SHA256SUMS')):
                     shutil.rmtree(self.bdir, ignore_errors=True)       # the partial set this run began
-                self.release_inner()
+                self.release_inner(self.keep_trial)
                 note('the gate was removed again (nothing was written to the unit\'s volumes)')
         except Fail as e:
             print('the gate could not be removed (%s); run --release-gate' % e, file=sys.stderr)
@@ -3274,6 +3294,8 @@ class Install(ReturnFront, UsbRoute):
             self.open_gate()
         elif self.gate_state not in ('opened', 'preflight') or self.running != '49':
             fail('a move is already under way on the unit (gate state %s); run the installer without --one-slot' % self.gate_state)
+        else:
+            self.take_gate()
         with no_interrupt():
             self.preflight(spare_ok=True)
             if self.slot_need:
@@ -3347,6 +3369,7 @@ class Install(ReturnFront, UsbRoute):
             self.cleanup_done()
             return
         if self.running == '49' and g_state in ('opened', 'preflight'):
+            self.take_gate()
             self.run_prefix('preflight')
             return
         if g_state == 'backup':

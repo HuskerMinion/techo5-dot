@@ -350,9 +350,15 @@ def write_cpio(entries):
     return bytes(out)
 
 
+# The rescue's SSH programs: kept from the unit's own image with the libraries below. They come from an Alpine
+# package, and a build with a newer one would change them, which CRITICAL refuses (dropbear 2026.95 did).
+KEPT_PROGRAMS = ('usr/sbin/dropbear', 'usr/bin/dropbearkey')
+
+
 def extract_current_rescue(old_rd, out_dir):
-    """Extract bin/busybox.static and the libraries critical_deps() finds from the unit's current
-    boot_b ramdisk into out_dir, returning (busybox_path_or_None, libs_cpio_path_or_None, lib_count)."""
+    """Extract bin/busybox.static, the SSH programs (KEPT_PROGRAMS) and the libraries critical_deps() finds
+    from the unit's current boot_b ramdisk into out_dir, returning (busybox_path_or_None,
+    kept_cpio_path_or_None, count of entries kept)."""
     if not old_rd:
         return None, None, 0
     entries = cpio_entries(old_rd)
@@ -365,8 +371,8 @@ def extract_current_rescue(old_rd, out_dir):
         os.chmod(busybox_path, 0o755)
     deps = critical_deps(old_rd)
     lib_items = []
-    for name in sorted(deps):
-        if not name.startswith(LIBDIRS) or critical(name):
+    for name in sorted(deps | set(KEPT_PROGRAMS)):
+        if name not in KEPT_PROGRAMS and (not name.startswith(LIBDIRS) or critical(name)):
             continue
         ent = entries.get(name)
         if not ent:

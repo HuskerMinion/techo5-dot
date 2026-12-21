@@ -1203,6 +1203,7 @@ class ReturnFront:
             self.request_and_arm(entry)
         elif ph[0] == 'requested':
             self.check_staged(auth)
+            self.still_fresh()
             self.rput(PHASE, 'armed id=%s entry=%s\n' % (self.mid, entry), ('active',), ('requested',), 'the phase (armed)')
         elif ph[0] == 'armed':
             self.check_staged(auth)

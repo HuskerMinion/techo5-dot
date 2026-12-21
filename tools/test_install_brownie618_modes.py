@@ -930,10 +930,13 @@ class WayBackDownload(Release):
                     i = self.make(u, way_back=True, hook_seconds=3)
                     i.wallclock = lambda: end
                 boots = u.boots
+                armed = []                  # every phase put on the unit from here on
+                real_put = i.put
+                i.put = lambda path, data, *a, **kw: (armed.append(data) if path == inst.PHASE else None, real_put(path, data, *a, **kw))[1]
                 with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Fail) as cm:
                     i.go()
                 self.assertIn('expired', str(cm.exception))
-                self.assertEqual((u.boots, u.running), (boots, '618'))
+                self.assertEqual((u.boots, u.running, armed), (boots, '618', []))
                 for p in (inst.GATE, inst.PHASE, inst.RETURN_AUTH, inst.RETURN_TREE_TAR):
                     self.assertFalse(u.has(p), p)
                 self.expires = '2031-01-01T00:00:00Z'

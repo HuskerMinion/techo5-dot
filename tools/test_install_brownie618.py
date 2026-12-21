@@ -176,6 +176,7 @@ class FakeUnit:
         self.slot_b_mount = False
         self.bad_a = False          # slot a never gets healthy on trial: the unit falls back to b
         self.damage_copy = False
+        self.torn_at = 'empty'      # where a cut lands inside MOVE_B_TO_A: empty, copy or state
         self.two = False
 
     def second_slot(self, active='b', a_state=b'good\n', b_state=b'good\n'):
@@ -412,34 +413,36 @@ class FakeUnit:
                 self.lose_reply = None
                 return 255, b''
             return 0, b''
-        one = {inst.EMPTY_A: 'empty-a', inst.COPY_B_TO_A: 'copy', inst.TRY_A: 'try-a', inst.DROP_B: 'drop-b'}.get(script)
+        one = {inst.MOVE_B_TO_A: 'move', inst.DROP_B: 'drop-b'}.get(script)
         if one:
             run = 'a' if one == 'drop-b' else 'b'
             st = self.fs.get
-            if self.slot != run or st(S + '/active') != run.encode() + b'\n' or st(S + '/slots/%s.state' % run) != b'good\n' or \
-                    (one in ('copy', 'try-a') and self.has(S + '/slots/a.state')):
+            if self.slot != run or st(S + '/active') != run.encode() + b'\n' or st(S + '/slots/%s.state' % run) != b'good\n':
                 return 68, b''              # the scripts' own check; test_the_real_shell_scripts runs the real one
             self.writes.append(('slot', one))
             cut = self.tick('slot')
             if cut == 'before':
                 raise PowerCut()
-            half = cut == 'torn'
-            if one == 'empty-a':
-                self.fs.pop(S + '/slots/a.state', None)
-                for k in sorted(self.tree('a'))[:1 if half else None]:
-                    del self.fs[S + '/slots/a/' + k]
-            elif one == 'copy':
-                assert not self.tree('a')
-                for k, v in sorted(self.tree('b').items())[:1 if half else None]:
-                    self.fs[S + '/slots/a/' + k] = b'?' if self.damage_copy else v
-            elif one == 'try-a':
-                self.fs[S + '/slots/a.state'] = b'trial 2\n'
-                if not half:
-                    self.fs[S + '/active'] = b'a\n'
-            else:
+            if one == 'drop-b':
                 self.fs.pop(S + '/slots/b.state', None)
-                if not half:
+                if cut != 'torn':
                     self.drop(S + '/slots/b')
+            else:
+                at = self.torn_at if cut == 'torn' else None
+                self.fs.pop(S + '/slots/a.state', None)
+                for k in sorted(self.tree('a'))[:1 if at == 'empty' else None]:
+                    del self.fs[S + '/slots/a/' + k]
+                if at == 'empty':
+                    raise PowerCut()
+                for k, v in sorted(self.tree('b').items())[:1 if at == 'copy' else None]:
+                    self.fs[S + '/slots/a/' + k] = b'?' if self.damage_copy else v
+                if at == 'copy':
+                    raise PowerCut()
+                if self.damage_copy:
+                    return 10, b''
+                self.fs[S + '/slots/a.state'] = b'trial 2\n'
+                if at != 'state':
+                    self.fs[S + '/active'] = b'a\n'
             if cut:
                 raise PowerCut()
             return 0, b''
@@ -505,8 +508,6 @@ class FakeUnit:
             return self.slot if self.running == '49' else 'b'
         if cmd == inst.SPARE_PROBE:
             return '%s\n%s\n' % ('TREE' if self.tree('b') else 'EMPTY', 'MOUNT' if self.slot_b_mount else 'PLAIN')
-        if cmd == inst.COMPARE_SLOTS:
-            return ''.join('%s\n%d\n' % (sha(repr(sorted(self.tree(x).items())).encode()), len(self.tree(x))) for x in 'ab') + 'CMP_END\n'
         if cmd == inst.CHIPS_PROBE:
             return self.chips
         if cmd.startswith('S=%s; ok=1;' % S):
@@ -1216,7 +1217,7 @@ class OneSlot(Base):
         run = u.tree('b')
         before = self.snap(u)
         i, _ = self.quiet(u)
-        self.assertEqual(self.steps(u), ['empty-a', 'copy', 'try-a', 'drop-b'])
+        self.assertEqual(self.steps(u), ['move', 'drop-b'])
         self.assertEqual(u.tree('a'), run)          # the version that ran, not the older one slot a held
         self.assertEqual(u.tree('b'), {})
         self.done_state(u)
@@ -1310,10 +1311,10 @@ class OneSlot(Base):
         clean = FakeUnit().second_slot()
         self.quiet(clean, one_slot=True)
         for n in range(1, clean.nwrites + 1):
-            for how in ('before', 'torn', 'after'):
+            for how, at in (('before', None), ('torn', 'empty'), ('torn', 'copy'), ('torn', 'state'), ('after', None)):
                 u = FakeUnit().second_slot()
                 run = u.tree('b')
-                u.cut = (n, how)
+                u.cut, u.torn_at = (n, how), at
                 with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(PowerCut):
                     self.run_inst(u, one_slot=True)
                 u.cut = None
@@ -1324,8 +1325,8 @@ class OneSlot(Base):
                 self.gate_gone(u)
 
     def test_a_second_run_cannot_remove_what_the_first_one_started(self):
-        # run A is held just before each of its slot writes while run B resumes the same gate and finishes
-        for script in (inst.EMPTY_A, inst.COPY_B_TO_A, inst.TRY_A):
+        # run A is held just before its slot write while run B resumes the same gate and finishes
+        for script in (inst.MOVE_B_TO_A,):
             u = FakeUnit().second_slot()
             want = u.tree('b')
             one = self.make(u, one_slot=True)
@@ -1378,6 +1379,13 @@ class OneSlot(Base):
         with contextlib.redirect_stdout(io.StringIO()):
             i.go()
         self.assertEqual(u.slot, 'a')
+        i = self.make(u, one_slot=True)                 # and again, with slot a alone
+        i.a.t49_bytes = i.a.s49_new_bound = None
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            i.go()
+        self.assertIn('already', out.getvalue())
+        self.gate_gone(u)
 
     def test_a_slow_start_says_b_is_kept(self):
         u = FakeUnit().second_slot()
@@ -1403,13 +1411,17 @@ class OneSlot(Base):
         store = os.path.join(self.tmp, 'store')
         slots = os.path.join(store, 'slots')
         for x, tag in (('a', 'old'), ('b', 'new')):
-            for d in ('usr/bin', 'etc', 'proc', 'bin', 'tmp'):
+            for d in ('usr/bin', 'etc/techo5', 'proc', 'bin', 'sbin', 'tmp'):
                 os.makedirs(os.path.join(slots, x, d))
             for f in ('usr/bin/echod', 'etc/conf', 'bin/busybox.static', '.ash_history'):
                 with open(os.path.join(slots, x, f), 'w') as fh:
                     fh.write(tag + f)
             os.link(os.path.join(slots, x, 'usr/bin/echod'), os.path.join(slots, x, 'usr/bin/btbridge'))
             os.symlink('busybox.static', os.path.join(slots, x, 'bin/sh'))
+            for f, mode in (('sbin/init', 0o755), ('etc/techo5/boot.sh', 0o644)):
+                with open(os.path.join(slots, x, f), 'w') as fh:
+                    fh.write(tag)
+                os.chmod(os.path.join(slots, x, f), mode)
             os.symlink('/nowhere', os.path.join(slots, x, 'dangling'))
             os.chmod(os.path.join(slots, x, 'tmp'), 0o1777)
             os.chmod(os.path.join(slots, x), 0o755)
@@ -1445,28 +1457,30 @@ class OneSlot(Base):
             self.assertEqual(sh(inst.SPARE_PROBE), ['TREE', 'PLAIN'])
             for st in (('a', 'a', 'good'), ('b', 'a', 'good'), ('a', 'b', 'good'), ('b', 'b', 'good', 'bad')):
                 live(*st)
-                sh(inst.EMPTY_A, 68)
-                self.assertTrue(os.path.exists(os.path.join(slots, 'a/etc/conf')))
+                sh(inst.MOVE_B_TO_A, 68)
+                self.assertEqual(rt(os.path.join(slots, 'a.state')), 'good\n')
+            # a copy that stops, and one that differs: never on trial, and the next run starts over
+            for a, b, rc in (('cp -a "$e"', 'false "$e"', 9), ('cp -al "$e"', 'false "$e"', 9),
+                             (inst.COMPARE_SLOTS, 'printf xxx > a/etc/conf; ' + inst.COMPARE_SLOTS, 10)):
+                live('b', 'b', 'good')
+                self.assertIn(a, inst.MOVE_B_TO_A)
+                sh(inst.MOVE_B_TO_A.replace(a, b), rc)
+                self.assertFalse(os.path.exists(os.path.join(slots, 'a.state')))
+                self.assertEqual(rt(os.path.join(store, 'active')), 'b\n')
+            # two runs at once under the real lock: one moves, the other finds the unit changed and writes nothing
             live('b', 'b', 'good')
-            sh(inst.COPY_B_TO_A, 68)
-            sh(inst.TRY_A, 68)
-            sh(inst.EMPTY_A)
-            self.assertFalse(os.path.exists(os.path.join(slots, 'a')) or os.path.exists(os.path.join(slots, 'a.state')))
-            sh(inst.COPY_B_TO_A)
-            got = sh(inst.COMPARE_SLOTS)
-            self.assertEqual((got[:2], got[4]), (got[2:4], 'CMP_END'))
+            locked = (LOCK_PRE + inst.MOVE_B_TO_A).replace(S, store).replace('/run/techo5/slot', slotfile)
+            env = dict(os.environ, PATH=applets) if shell[0] == bb else None
+            two = [subprocess.Popen(shell + ['-c', locked], stdout=subprocess.PIPE, env=env) for _ in range(2)]
+            for t in two:
+                t.communicate()
+            self.assertEqual(sorted(t.returncode for t in two), [0, 68])
+            self.assertEqual((rt(os.path.join(slots, 'a.state')), rt(os.path.join(store, 'active'))), ('trial 2\n', 'a\n'))
             st = [os.stat(os.path.join(slots, x, 'usr/bin/echod')) for x in 'ab']
             self.assertEqual(st[0].st_ino, st[1].st_ino)            # linked, not copied
             self.assertNotEqual(os.stat(os.path.join(slots, 'a/etc/conf')).st_ino, os.stat(os.path.join(slots, 'b/etc/conf')).st_ino)
             self.assertEqual(os.readlink(os.path.join(slots, 'a/dangling')), '/nowhere')
             self.assertEqual(rt(os.path.join(slots, 'a/.ash_history')), 'new.ash_history')
-            sh(inst.COPY_B_TO_A, 9)                                 # never into a tree that is there
-            with open(os.path.join(slots, 'a/etc/conf'), 'w') as fh:
-                fh.write('xxx' + 'etc/conf')                        # same size, other bytes
-            got = sh(inst.COMPARE_SLOTS)
-            self.assertNotEqual(got[0], got[2])
-            sh(inst.TRY_A)
-            self.assertEqual((rt(os.path.join(slots, 'a.state')), rt(os.path.join(store, 'active'))), ('trial 2\n', 'a\n'))
         for st in (('b', 'b', 'good'), ('b', 'a', 'good'), ('a', 'a', 'trial 1'), ('a', 'b', 'good')):
             live(*st)
             sh(inst.DROP_B, 68)

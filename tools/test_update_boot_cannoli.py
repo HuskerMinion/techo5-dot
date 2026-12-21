@@ -36,6 +36,11 @@ def newc(files):
     return out + b'070701' + b''.join(b'%08x' % v for v in (0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(nm), 0)) + nm
 
 
+def unique_names(cmd):
+    # the per-attempt suffixes (pid + random) of the staged tarball and the old-image temp file
+    return re.sub(r'(\.tar\.gz|\.tmp)\.\d+\.[0-9a-f]{12}', r'\1', cmd)
+
+
 class FakeTool:
     """build-cannoli-image.py stands in: an image is 'FIT' + marker + body, the ramdisk is the part after it."""
     @staticmethod
@@ -115,7 +120,7 @@ class FakeUnit:
         self.bad_stage_marker = False
 
     def remote(self, cmd):
-        cmd = cmd.replace(ubc.ubi.LOCKED, '', 1)
+        cmd = unique_names(cmd.replace(ubc.ubi.LOCKED, '', 1))
         self.sent.append(cmd)
         if "grep -c '[b]oot_b-write.sh'" in cmd:
             return 0, ('1' if self.running else '0') + ('\nheld' if self.locked else '')
@@ -278,7 +283,7 @@ class FakeUnit:
         self.volume = image + b'\xff' * (self.room - len(image))
 
     def run(self, argv, **kw):
-        cmd = argv[-1].replace(ubc.ubi.LOCKED, '', 1)
+        cmd = unique_names(argv[-1].replace(ubc.ubi.LOCKED, '', 1))
         self.sent.append(cmd)
         if 'stdout' in kw and hasattr(kw['stdout'], 'write') and cmd.startswith('head -c'):
             kw['stdout'].write(self.volume[:int(cmd.split()[2])])

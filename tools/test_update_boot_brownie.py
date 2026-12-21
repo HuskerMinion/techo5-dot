@@ -101,6 +101,11 @@ STOCK_BOOT_8888 = FIT + (8 + len(b'brownie-8888-stock-boot')).to_bytes(4, 'big')
 TECHO5B_UBOOT = FIT + (8 + len(b'brownie-techo5b-loader')).to_bytes(4, 'big') + b'brownie-techo5b-loader'
 
 
+def unique_names(cmd):
+    # the per-attempt suffixes (pid + random) of the staged tarball and the old-image temp file
+    return re.sub(r'(\.tar\.gz|\.tmp)\.\d+\.[0-9a-f]{12}', r'\1', cmd)
+
+
 class FakeTool:
     STOCK_BOOT_SHA256 = sha(STOCK_BOOT)
     BOOT_VOLUME = 60 * 1024
@@ -159,7 +164,7 @@ class FakeUnit:
         self.corrupt_bootslot = False
 
     def remote(self, cmd):
-        cmd = cmd.replace(ubb.ubi.LOCKED, '', 1)
+        cmd = unique_names(cmd.replace(ubb.ubi.LOCKED, '', 1))
         self.sent.append(cmd)
         if "grep -c '[b]oot_b-write.sh'" in cmd:
             return 0, ('1' if self.running else '0') + ('\nheld' if self.locked else '')
@@ -331,7 +336,7 @@ class FakeUnit:
         self.volume = image + b'\xff' * (self.room - len(image))
 
     def run(self, argv, **kw):
-        cmd = argv[-1].replace(ubb.ubi.LOCKED, '', 1)
+        cmd = unique_names(argv[-1].replace(ubb.ubi.LOCKED, '', 1))
         self.sent.append(cmd)
         if 'stdout' in kw and hasattr(kw['stdout'], 'write') and cmd.startswith('head -c'):
             kw['stdout'].write(self.volume[:int(cmd.split()[2])])

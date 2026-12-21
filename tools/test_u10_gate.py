@@ -403,10 +403,10 @@ class UbiStagingLock(unittest.TestCase):
 
     def test_every_store_write_is_behind_the_prefix(self):
         src = open(os.path.join(HERE, 'update_boot_ubi.py')).read()
-        for frag in ("locked('cat > %s.tmp' % PREV)", "locked('mv -f %s.tmp %s && sync' % (PREV, PREV))",
-                     "locked('cat > %s' % INCOMING_TAR)", "locked('mkdir -p %s && rm -f %s' % (INCOMING_DIR, INCOMING_TAR))"):
+        for frag in ("locked('cat > %s' % prev_tmp)", "locked('mv -f %s %s && sync' % (prev_tmp, PREV))",
+                     "locked('cat > %s' % stage_tar)", "locked('mkdir -p %s' % INCOMING_DIR)"):
             self.assertIn(frag, src)
-        self.assertLess(src.index("locked('cat > %s.tmp' % PREV)"), src.index("ssh + ['cat > %s' % NEXT]"))
+        self.assertLess(src.index("locked('cat > %s' % prev_tmp)"), src.index("ssh + ['cat > %s' % NEXT]"))
 
 
 class UbiRefused(unittest.TestCase):
@@ -529,6 +529,46 @@ class UbiCleanupLock(unittest.TestCase):
         for m in re.finditer(r"rm -f[^\n]*", body):
             self.assertNotIn('INPLACE_TAR', m.group(0))
             self.assertNotIn('INPLACE_MARK', m.group(0))
+
+    def test_concurrent_attempts_keep_their_own_staged_tar(self):
+        ubi = self.ubi
+        from techo5lib import Fail
+        data = b'tarball'
+        tmp = os.path.join(self.d.name, 'rel.tar.gz')
+        open(tmp, 'wb').write(data)
+        tar_info = {'path': tmp, 'sha256': 'f' * 64, 'size': len(data), 'unpacked': 1, 'release': 'r'}
+        unit_info = {'booted': 'a', 'running': 1}
+        second = []
+        real_run = subprocess.run
+
+        def fix(cmd):
+            u = ubi
+            return cmd.replace(u.UPDATE_LOCK, self.ul).replace(u.GATE, self.gate).replace(u.STORE, self.store).replace(
+                '-le %d' % u.LOCK_WAIT, '-le 2')
+
+        def run(argv, **kw):
+            return real_run(['sh', '-c', fix(argv[-1])], input=kw.get('input'), stdin=kw.get('stdin'),
+                            capture_output=True, text=kw.get('text'))
+
+        def remote(cmd):
+            if cmd.startswith('sha256sum <') and not second:
+                # a second, lock-respecting attempt uploads its own tar before the first one's hash is read
+                tok = ubi.INCOMING_TAR + '.999.abcdefabcdef'
+                r = run(['ssh', ubi.locked('cat > %s' % tok)], input=b'second')
+                self.assertEqual(r.returncode, 0)
+                second.append(fix(tok))
+                return 0, 'bad'
+            return self.remote(cmd)
+        orig = ubi.subprocess.run
+        ubi.subprocess.run = run
+        self.addCleanup(setattr, ubi.subprocess, 'run', orig)
+        with self.assertRaises(Fail):
+            ubi.stage_tarball(['ssh'], remote, tar_info, unit_info, b'#!/bin/sh\n')
+        self.assertTrue(os.path.exists(second[0]), 'the second attempt\'s tar must survive')
+        self.assertEqual(open(second[0], 'rb').read(), b'second')
+        left = [n for n in os.listdir(os.path.join(self.store, 'incoming')) if n.startswith('techo5-stage')]
+        # the first attempt's own file is gone; a pre-existing fixed-name file and the second attempt's stay
+        self.assertEqual(sorted(left), ['techo5-stage.tar.gz', 'techo5-stage.tar.gz.999.abcdefabcdef'])
 
     def test_a_refused_staging_write_reports_the_reason(self):
         ubi = self.ubi

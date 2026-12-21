@@ -389,7 +389,7 @@ class UbiStagingLock(unittest.TestCase):
         open(self.gate, 'w').close()
         r = self.run_staged('echo old > %s' % self.target)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn('migrating-618', r.stdout)
+        self.assertIn('migrating-618', r.stderr)
         self.assertFalse(os.path.exists(self.target))
 
     def test_lock_held_elsewhere_stops_the_write(self):
@@ -398,7 +398,7 @@ class UbiStagingLock(unittest.TestCase):
         fcntl.flock(f, fcntl.LOCK_EX)
         r = self.run_staged('echo old > %s' % self.target)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn('update lock is held', r.stdout)
+        self.assertIn('update lock is held', r.stderr)
         self.assertFalse(os.path.exists(self.target))
 
     def test_every_store_write_is_behind_the_prefix(self):
@@ -451,6 +451,94 @@ class UbiRefused(unittest.TestCase):
         self.assertIn('migrating-618', msg)
         self.assertNotIn('NOT updated', msg)
         self.assertNotIn('Do not reboot', msg)
+
+
+@unittest.skipUnless(os.name == 'posix' and shutil.which('flock') and shutil.which('sh'), 'flock required')
+class UbiCleanupLock(unittest.TestCase):
+    """Persistent cleanup runs under the update lock and gate, and touches only this attempt's files."""
+    def setUp(self):
+        import update_boot_ubi as ubi
+        self.ubi = ubi
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        self.store = os.path.join(self.d.name, 'store')
+        os.makedirs(self.store)
+        for a in ('PREV', 'INCOMING_TAR', 'INPLACE_TAR', 'INPLACE_MARK'):
+            setattr(self, a, getattr(ubi, a).replace(ubi.STORE, self.store))
+        self.ul = os.path.join(self.store, '.update.lock')
+        self.gate = os.path.join(self.store, 'migrating-618')
+        os.makedirs(os.path.join(self.store, 'incoming'))
+        for p in (self.PREV + '.tmp', self.PREV, self.INCOMING_TAR, self.INPLACE_TAR, self.INPLACE_MARK):
+            open(p, 'w').write('x')
+        self.notes = []
+        ubi.note = self.notes.append
+        self.addCleanup(setattr, ubi, 'note', ubi.note)
+
+    def remote(self, cmd):
+        u = self.ubi
+        cmd = cmd.replace(u.UPDATE_LOCK, self.ul).replace(u.GATE, self.gate).replace(u.STORE, self.store)
+        cmd = cmd.replace('-le %d' % u.LOCK_WAIT, '-le 2')
+        r = subprocess.run(['sh', '-c', cmd], capture_output=True, text=True,
+                           timeout=20)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_cleanup_removes_only_this_attempts_files(self):
+        self.assertTrue(self.ubi.cleanup(self.remote, [self.INCOMING_TAR, self.PREV + '.tmp']))
+        self.assertFalse(os.path.exists(self.INCOMING_TAR))
+        self.assertFalse(os.path.exists(self.PREV + '.tmp'))
+        for p in (self.INPLACE_TAR, self.INPLACE_MARK, self.PREV):
+            self.assertTrue(os.path.exists(p), p)
+
+    def test_gate_up_at_cleanup_removes_nothing_and_says_so(self):
+        open(self.gate, 'w').close()
+        self.assertFalse(self.ubi.cleanup(self.remote, [self.INCOMING_TAR, self.PREV + '.tmp']))
+        for p in (self.INCOMING_TAR, self.PREV + '.tmp', self.INPLACE_TAR, self.INPLACE_MARK):
+            self.assertTrue(os.path.exists(p), p)
+        self.assertTrue(any('left in place' in n and 'migrating-618' in n for n in self.notes), self.notes)
+
+    def test_lock_held_at_cleanup_removes_nothing(self):
+        f = open(self.ul, 'a+')
+        self.addCleanup(f.close)
+        fcntl.flock(f, fcntl.LOCK_EX)
+        self.assertFalse(self.ubi.cleanup(self.remote, [self.PREV + '.tmp']))
+        self.assertTrue(os.path.exists(self.PREV + '.tmp'))
+        self.assertTrue(any('left in place' in n for n in self.notes))
+
+    def test_forget_previous_removal_is_locked_and_gated(self):
+        src = open(os.path.join(HERE, 'update_boot_ubi.py')).read()
+        self.assertIn("remote(locked('rm -f %s' % PREV))", src)
+        for setup in ('gate', 'lock'):
+            if setup == 'gate':
+                open(self.gate, 'w').close()
+            else:
+                os.unlink(self.gate)
+                f = open(self.ul, 'a+')
+                self.addCleanup(f.close)
+                fcntl.flock(f, fcntl.LOCK_EX)
+            rc, out = self.remote(self.ubi.locked('rm -f %s' % self.ubi.PREV))
+            self.assertNotEqual(rc, 0, setup)
+            self.assertIn('REFUSED', out)
+            self.assertTrue(os.path.exists(self.PREV), setup)
+
+    def test_stage_tarball_never_removes_slotctls_staged_files(self):
+        src = open(os.path.join(HERE, 'update_boot_ubi.py')).read()
+        a = src.index('def stage_tarball')
+        b = src.index('def live_volume_sha256')
+        body = src[a:b]
+        import re
+        for m in re.finditer(r"rm -f[^\n]*", body):
+            self.assertNotIn('INPLACE_TAR', m.group(0))
+            self.assertNotIn('INPLACE_MARK', m.group(0))
+
+    def test_a_refused_staging_write_reports_the_reason(self):
+        ubi = self.ubi
+        open(self.gate, 'w').close()
+        pre = ubi.LOCKED.replace(ubi.UPDATE_LOCK, self.ul).replace(ubi.GATE, self.gate)
+        r = subprocess.run(['sh', '-c', pre + 'cat > %s.tmp' % self.PREV], input=b'x', capture_output=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('migrating-618', ubi.refusal(r, 'default'))
+        self.assertEqual(ubi.refusal(subprocess.CompletedProcess([], 1, b'', b''), 'default'), 'default')
+        self.assertIn('refusal(r', open(os.path.join(HERE, 'update_boot_ubi.py')).read())
 
 
 def ubi_const(name):

@@ -1190,7 +1190,7 @@ class Update(unittest.TestCase):
         with self.assertRaises(techo5lib.Fail) as e:
             self.go_stage()
         self.assertIn('slotctl inplace failed', str(e.exception))
-        for p in (ubc.INCOMING_TAR, ubc.INPLACE_TAR, ubc.INPLACE_MARK, ubc.STAGE_SLOTCTL):
+        for p in (ubc.INCOMING_TAR, ubc.STAGE_SLOTCTL):
             self.assertNotIn(p, self.unit.files)
 
         self.unit = FakeUnit()
@@ -1198,8 +1198,10 @@ class Update(unittest.TestCase):
         with self.assertRaises(techo5lib.Fail) as e:
             self.go_stage()
         self.assertIn('marker', str(e.exception))
-        for p in (ubc.INCOMING_TAR, ubc.INPLACE_TAR, ubc.INPLACE_MARK, ubc.STAGE_SLOTCTL):
+        for p in (ubc.INCOMING_TAR, ubc.STAGE_SLOTCTL):
             self.assertNotIn(p, self.unit.files)
+        # slotctl owns its staged inplace files: this tool never removes them.
+        self.assertTrue(any(p in self.unit.files for p in (ubc.INPLACE_TAR, ubc.INPLACE_MARK)))
 
     def test_stage_interrupt_or_ssh_drop_after_inplace_keeps_staged_and_prints_hint(self):
         hint = 'the update may be staged on the unit: check with `slotctl status` there, and `slotctl inplace-cancel` drops it'

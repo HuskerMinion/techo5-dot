@@ -40,7 +40,7 @@ LOCK_WAIT = 30
 # Every step that writes into the store (the saved old image, the incoming tarball) runs behind this prefix: the
 # update lock first (bounded wait, flock -n loop: busybox flock has no -w), then the gate looked at again under it.
 # Nothing persistent is written without both. The private write lock (LOCK) comes after.
-LOCKED = ('refuse() { echo "REFUSED: $1; nothing was written"; exit 1; }; '
+LOCKED = ('refuse() { echo "REFUSED: $1; nothing was written" >&2; exit 1; }; '
           '( umask 077; : >> %(ul)s ) || refuse "cannot create the update lock"; exec 7>> %(ul)s; t=0; '
           'while ! flock -x -n 7; do t=$((t+1)); [ $t -le %(w)d ] || '
           'refuse "the update lock is held by another update or flock is missing"; sleep 1; done; '
@@ -51,6 +51,28 @@ LOCKED = ('refuse() { echo "REFUSED: $1; nothing was written"; exit 1; }; '
 def locked(cmd):
     """cmd, run on the unit with the update lock held and the gate clear."""
     return LOCKED + cmd
+
+
+def refusal(r, default):
+    """The unit's REFUSED reason from a finished ssh run (its stderr), else default."""
+    err = (getattr(r, 'stderr', b'') or b'')
+    err = err.decode('utf-8', 'replace') if isinstance(err, bytes) else str(err)
+    for line in err.splitlines():
+        if line.startswith('REFUSED:'):
+            return line
+    return default
+
+
+def cleanup(remote, paths):
+    """Remove files THIS attempt wrote into the store (never slotctl's staged inplace files), under the update
+    lock with the gate looked at again. If the lock or gate refuses, nothing is removed and the files are named.
+    Returns True when removed."""
+    rc, out = remote(locked('rm -f %s' % ' '.join(paths)))
+    if rc != 0:
+        warn = 'left in place on the unit (%s): %s' % (', '.join(paths), out.strip() or 'exit %d' % rc)
+        note(warn)
+        return False
+    return True
 SCRIPT = STAGE + '/boot_b-write.sh'
 MARGIN = 4 << 20
 
@@ -939,41 +961,43 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
     inplace_sent = False
     try:
         with open(tar_info['path'], 'rb') as f:
-            r = subprocess.run(ssh + [locked('cat > %s' % INCOMING_TAR)], stdin=f)
+            r = subprocess.run(ssh + [locked('cat > %s' % INCOMING_TAR)], stdin=f, stderr=subprocess.PIPE)
         if r.returncode != 0:
-            remote('rm -f %s' % INCOMING_TAR)
+            why = refusal(r, '')
+            cleanup(remote, [INCOMING_TAR])
             cleaned = True
-            fail('copying %s to the unit failed; %s' % (os.path.basename(tar_info['path']), tail))
+            fail('%s; %s' % (why, tail) if why else
+                 'copying %s to the unit failed; %s' % (os.path.basename(tar_info['path']), tail))
 
         rc, out = remote('sha256sum < %s' % INCOMING_TAR)
         if rc != 0 or out.split()[:1] != [tar_info['sha256']]:
-            remote('rm -f %s' % INCOMING_TAR)
+            cleanup(remote, [INCOMING_TAR])
             cleaned = True
             fail('the copied tarball on the unit does not match sha256 %s (got %s); partial copy removed; %s'
                  % (tar_info['sha256'], (out.split()[:1] or ['none'])[0], tail))
 
         rc, out = remote('mkdir -p -m 700 %s' % STAGE)
         if rc != 0:
-            remote('rm -f %s' % INCOMING_TAR)
+            cleanup(remote, [INCOMING_TAR])
             cleaned = True
             fail('could not prepare %s on the unit (%s); %s' % (STAGE, out or 'no output', tail))
 
         r = subprocess.run(ssh + ['cat > %s' % STAGE_SLOTCTL], input=slotctl_bytes)
         if r.returncode != 0:
-            remote('rm -f %s %s' % (INCOMING_TAR, STAGE_SLOTCTL))
+            cleanup(remote, [INCOMING_TAR]); remote('rm -f %s' % STAGE_SLOTCTL)
             cleaned = True
             fail('copying slotctl to the unit failed; %s' % tail)
 
         slotctl_sha = hashlib.sha256(slotctl_bytes).hexdigest()
         rc, out = remote('sha256sum < %s' % STAGE_SLOTCTL)
         if rc != 0 or out.split()[:1] != [slotctl_sha]:
-            remote('rm -f %s %s' % (INCOMING_TAR, STAGE_SLOTCTL))
+            cleanup(remote, [INCOMING_TAR]); remote('rm -f %s' % STAGE_SLOTCTL)
             cleaned = True
             fail('the copied slotctl on the unit does not match sha256 %s; %s' % (slotctl_sha, tail))
 
         rc, out = remote('chmod 700 %s' % STAGE_SLOTCTL)
         if rc != 0:
-            remote('rm -f %s %s' % (INCOMING_TAR, STAGE_SLOTCTL))
+            cleanup(remote, [INCOMING_TAR]); remote('rm -f %s' % STAGE_SLOTCTL)
             cleaned = True
             fail('could not make %s executable (%s); %s' % (STAGE_SLOTCTL, out or 'no output', tail))
 
@@ -984,9 +1008,9 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
         if rc == 255:
             fail('lost SSH connection during slotctl inplace (%s)' % (out or 'exit 255'))
         if rc != 0:
-            rm_rc, _ = remote('rm -f %s %s %s %s.tmp %s' % (
-                INCOMING_TAR, INPLACE_TAR, INPLACE_MARK, INPLACE_MARK, STAGE_SLOTCTL))
-            if rm_rc == 0:
+            # slotctl owns its inplace.pending / inplace.tar.gz (it removes its own on failure): not touched here.
+            remote('rm -f %s' % STAGE_SLOTCTL)
+            if cleanup(remote, [INCOMING_TAR]):
                 cleaned = True
                 fail('slotctl inplace failed (%s); %s' % (out or 'exit %d' % rc, tail))
             fail('slotctl inplace failed (%s); cleanup could not be confirmed' % (out or 'exit %d' % rc))
@@ -1008,9 +1032,9 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
                      and mark.get('sha256') == tar_info['sha256']
                      and mark.get('size') == str(tar_info['size']))
         if not marker_ok:
-            rm_rc, _ = remote('rm -f %s %s %s %s.tmp %s' % (
-                INCOMING_TAR, INPLACE_TAR, INPLACE_MARK, INPLACE_MARK, STAGE_SLOTCTL))
-            if rm_rc == 0:
+            # slotctl owns its inplace.pending / inplace.tar.gz (it removes its own on failure): not touched here.
+            remote('rm -f %s' % STAGE_SLOTCTL)
+            if cleanup(remote, [INCOMING_TAR]):
                 cleaned = True
                 fail('the in-place marker (%s) did not verify (%s); staged files removed; %s'
                      % (INPLACE_MARK, mark_out.replace('\n', '; ') or 'empty', tail))
@@ -1025,7 +1049,7 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
                 note('the update may be staged on the unit: check with `slotctl status` there, '
                      'and `slotctl inplace-cancel` drops it')
             else:
-                remote('rm -f %s %s' % (INCOMING_TAR, STAGE_SLOTCTL))
+                cleanup(remote, [INCOMING_TAR]); remote('rm -f %s' % STAGE_SLOTCTL)
 
     if boot_b_written:
         note('after the new release boots healthy, run --forget-previous to free %s (~12 MB) from the store' % PREV)
@@ -1203,16 +1227,18 @@ def _stage_and_write(a, ssh, remote, dev, writer_cmd, cur, new, want, image, pre
     if rc != 0 or not out.strip().isdigit() or int(out.strip()) * 1024 < len(cur) + MARGIN:
         fail('the store has no room for a copy of the old image (%s KB free); nothing was written' % out.strip())
     with open(prev_local, 'rb') as f:
-        if subprocess.run(ssh + [locked('cat > %s.tmp' % PREV)], stdin=f).returncode != 0:
-            remote('rm -f %s.tmp' % PREV)
-            fail('sending the old image to the store failed; nothing was written')
+        r = subprocess.run(ssh + [locked('cat > %s.tmp' % PREV)], stdin=f, stderr=subprocess.PIPE)
+        if r.returncode != 0:
+            why = refusal(r, '')
+            cleanup(remote, [PREV + '.tmp'])
+            fail(why or 'sending the old image to the store failed; nothing was written')
     rc, out = remote('sha256sum < %s.tmp' % PREV)
     if rc != 0 or out.split()[:1] != [hashlib.sha256(cur).hexdigest()]:
-        remote('rm -f %s.tmp' % PREV)
+        cleanup(remote, [PREV + '.tmp'])
         fail('the old image in the store does not match; nothing was written')
     rc, out = remote(locked('mv -f %s.tmp %s && sync' % (PREV, PREV)))
     if rc != 0:
-        remote('rm -f %s.tmp' % PREV)
+        cleanup(remote, [PREV + '.tmp'])
         fail('moving the old image into place failed; nothing was written')
     rc, out = remote("mkdir -p -m 700 %s; df -Pk %s | tail -n 1 | awk '{print $4}'" % (STAGE, STAGE))
     if rc != 0 or not out.strip().isdigit() or int(out.strip()) * 1024 < len(new) + MARGIN:
@@ -1328,7 +1354,8 @@ def forget_previous(a, remote, check_boot_slot=None):
     m = re.search(r'^booted: (\w)$', out, re.M)
     if not m or not re.search(r'^slot %s: good\b' % m.group(1), out, re.M):
         fail('the booted slot is not good yet (it commits after 90 s up); the previous image stays')
-    rc, _ = remote('rm -f %s' % PREV)
+    rc, out = remote(locked('rm -f %s' % PREV))
     if rc != 0:
-        fail('could not remove %s from the unit (ssh exit %d); nothing else was changed' % (PREV, rc))
+        fail('could not remove %s from the unit (%s); it was left in place; nothing else was changed'
+             % (PREV, out.strip() or 'ssh exit %d' % rc))
     note('removed %s from the unit; the copy on this computer stays' % PREV)

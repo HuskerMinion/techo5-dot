@@ -45,6 +45,24 @@ class Base(unittest.TestCase):
         return r.stdout
 
 
+class EveryBoard(unittest.TestCase):
+    def test_every_boot_script_uses_the_shared_time_servers(self):
+        linux, seen = os.path.join(HERE, 'linux'), 0
+        for d in sorted(os.listdir(linux)):
+            path = os.path.join(linux, d, 'etc', 'techo5', 'boot.sh')
+            if not d.startswith('rootfs') or not os.path.exists(path):
+                continue
+            with open(path, encoding='utf-8') as f:
+                src = f.read()
+            if 'ntpd -n -q' not in src:
+                continue
+            seen += 1
+            for want in ('. /etc/techo5/ntp.sh', 'ntpd -n -q $(t5_ntp_peers)', 't5_ntp_keep'):
+                self.assertIn(want, src, d)
+            self.assertNotIn('-p time.cloudflare.com', src, d)
+        self.assertGreaterEqual(seen, 6)
+
+
 class LeaseScript(Base):
     def bound(self, ntpsrv, event='bound'):
         # ifconfig, route and the resolver are stubbed: only the option 42 part is under test.

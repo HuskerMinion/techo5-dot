@@ -576,7 +576,7 @@ roll back on their own if the new one does not come up healthy.
 > release after dot-v1.0.103 updates run in place, after one step from a computer: see
 > [Updates with Fire OS kept](docs/install-cannoli.md#updates-with-fire-os-kept-in-place)
 > ([#113](https://github.com/HuskerMinion/techo5-dot/issues/113)). From the release after dot-v1.0.110 the
-> root filesystem is smaller (about 93 MB unpacked, from 101.8 MB), so an in-place update needs about 110.7 MB
+> root filesystem is smaller (about 93 MB unpacked, from 101.8 MB), so an in-place update needs about 110.5 MB
 > of room instead of 120.3 MB and a unit that still has Fire OS's preinstalled packs has room to update in
 > place too ([#1073](https://github.com/HuskerMinion/techo5/issues/1073); these numbers are the Echo Dot 5th
 > gen's). If an update still says there isn't enough room, see

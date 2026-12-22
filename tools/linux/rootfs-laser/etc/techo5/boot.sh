@@ -425,9 +425,9 @@ fi
 # The clock starts in 1970: several time servers, the home's own first, in the background, then ntpd
 # keeps running (as on the Dot 3).
 gw=$($BB route -n 2>/dev/null | $BB awk '$1 == "0.0.0.0" { print $2; exit }')
-own=$($BB head -n 1 /data/misc/echolocal/ntp-server 2>/dev/null | $BB tr -cd 'A-Za-z0-9.:-')
+. /etc/techo5/ntp.sh
 ( n=0
-	until $BB timeout -s KILL 40 $BB ntpd -n -q ${own:+-p "$own"} -p time.cloudflare.com -p time.google.com -p 0.pool.ntp.org -p 1.pool.ntp.org ${gw:+-p "$gw"} > /run/techo5/ntpd.log 2>&1; do
+	until $BB timeout -s KILL 40 $BB ntpd -n -q $(t5_ntp_peers) > /run/techo5/ntpd.log 2>&1; do
 		n=$((n + 1))
 		[ $n -ge 30 ] && { echo "techo5-laser boot: clock not set yet, no time server answered; ntpd keeps trying" > /dev/kmsg; break; }
 		$BB sleep 60
@@ -437,7 +437,7 @@ own=$($BB head -n 1 /data/misc/echolocal/ntp-server 2>/dev/null | $BB tr -cd 'A-
 		: > /run/techo5/ntp-set
 		echo "techo5-laser boot: clock $($BB date)" > /dev/kmsg
 	fi
-	exec $BB ntpd -n -S /etc/techo5/ntp-event.sh ${own:+-p "$own"} -p time.cloudflare.com -p time.google.com -p 0.pool.ntp.org -p 1.pool.ntp.org ${gw:+-p "$gw"} > /dev/null 2>&1 ) &
+	t5_ntp_keep ) &
 
 # --- The services' own users (as on the Dot 2 and 3).
 $BB grep -q '^messagebus:' /etc/group || echo 'messagebus:x:101:messagebus' >> /etc/group
@@ -492,7 +492,8 @@ fi
 # other keeps both. Before the daemon starts, which looks for the sensor once.
 LIGHT_IRQS=/proc/interrupts
 LIGHT_DRIVER=/sys/bus/i2c/drivers/tsl2x7x
-light_irqs() { $BB awk '/TSL2X7X_event/ { print $2; exit }' "$LIGHT_IRQS" 2>/dev/null; }
+# Every core's column is added up: the interrupt may be taken on either.
+light_irqs() { $BB awk '/TSL2X7X_event/ { n = 0; for (i = 2; $i ~ /^[0-9]+$/; i++) n += $i; print n; exit }' "$LIGHT_IRQS" 2>/dev/null; }
 light_sensor_check() {
 	[ -e "$LIGHT_DRIVER/2-0039" ] || return 0
 	was=$(light_irqs)

@@ -732,9 +732,13 @@ class Image(unittest.TestCase):
 
 class Arm64Extras(unittest.TestCase):
     """AirPlay 2, Spotify Connect and Amazon's wake engine helpers in the arm64 images that carry them
-    (ARM64_BOARDS 'extras'): all there with their licenses, and a build without one of them stops."""
+    (ARM64_BOARDS 'parts'): all there with their licenses, and a build without one of them stops."""
 
-    BOARDS = [b for b, cfg in build.ARM64_BOARDS.items() if cfg['extras']]
+    BOARDS = list(build.ARM64_BOARDS)
+    FILES = {'airplay': ('usr/local/bin/techo5-shairport-sync', 'usr/local/bin/techo5-nqptp'),
+             'spotify': ('usr/local/bin/techo5-librespot',),
+             'wake': ('usr/local/lib/techo5/pryon_stream', 'usr/local/lib/techo5/vendorwake-exec'),
+             'adopt': ('usr/local/sbin/techo5-vendor-wake-adopt',)}
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -751,22 +755,27 @@ class Arm64Extras(unittest.TestCase):
 
     def test_the_image_carries_them(self):
         import tarfile
-        self.assertIn('brownie618', self.BOARDS)
+        self.assertEqual(build.ARM64_BOARDS['brownie618']['parts'], ('airplay', 'spotify', 'wake', 'adopt'))
+        self.assertIn('airplay', build.ARM64_BOARDS['churro']['parts'])
+        self.assertIn('spotify', build.ARM64_BOARDS['churro']['parts'])
         for board in self.BOARDS:
+            parts = build.ARM64_BOARDS[board]['parts']
             inputs, daemon = arm64_inputs(os.path.join(self.d, board), board)
             out = self.build(board, arm64_extra_files(self.d), daemon, inputs)
             with tarfile.open(out, 'r:gz') as tf:
                 members = {m.name.rstrip('/'): m for m in tf}
-                for p in ('usr/local/bin/techo5-shairport-sync', 'usr/local/bin/techo5-nqptp',
-                          'usr/local/bin/techo5-librespot', 'usr/local/lib/techo5/pryon_stream',
-                          'usr/local/lib/techo5/vendorwake-exec', 'usr/local/sbin/techo5-vendor-wake-adopt'):
+                for p in [f for part in parts for f in self.FILES[part]]:
                     self.assertIn(p, members, board)
                     self.assertEqual(members[p].mode & 0o755, 0o755, p)
                     self.assertEqual((members[p].uid, members[p].gid), (0, 0), p)
                 for p in ('usr/local/lib/techo5/vendorwake.wasm.gz', 'usr/local/lib/techo5/wasm_exec.js'):
-                    self.assertIn(p, members, board)
+                    self.assertEqual(p in members, 'wake' in parts, (board, p))
                 for lic in ('shairport-sync', 'ffmpeg', 'nqptp', 'librespot'):
                     self.assertTrue(any(n.startswith('usr/share/licenses/%s/' % lic) for n in members), lic)
+                # Nothing of Amazon's.
+                self.assertFalse([n for n in members if 'libpryon' in n or n.startswith(('system/', 'vendor/'))])
+                if 'adopt' not in parts:
+                    continue
                 # The adopt script is the UBI boards', not the Dot 2's (which reads its eMMC).
                 with open(os.path.join(HERE, 'linux', 'rootfs-618ubi', 'usr', 'local', 'sbin',
                                        'techo5-vendor-wake-adopt'), 'rb') as f:
@@ -774,14 +783,15 @@ class Arm64Extras(unittest.TestCase):
                 self.assertEqual(tf.extractfile(members['usr/local/sbin/techo5-vendor-wake-adopt']).read(), want)
                 self.assertIn(b'system_a', want)
                 self.assertNotIn(b'mmcblk', want)
-                # Nothing of Amazon's.
-                self.assertFalse([n for n in members if 'libpryon' in n or n.startswith(('system/', 'vendor/'))])
 
     def test_a_missing_one_stops_the_build(self):
         for board in self.BOARDS:
             inputs, daemon = arm64_inputs(os.path.join(self.d, board), board)
-            for name in ('techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot', 'pryon_stream',
-                         'vendorwake-exec', 'vendorwake.wasm.gz', 'wasm_exec.js'):
+            parts = build.ARM64_BOARDS[board]['parts']
+            names = ['techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot']
+            if 'wake' in parts:
+                names += ['pryon_stream', 'vendorwake-exec', 'vendorwake.wasm.gz', 'wasm_exec.js']
+            for name in names:
                 extras = arm64_extra_files(tempfile.mkdtemp(dir=self.d))
                 os.remove(extras[name])
                 with self.assertRaises(SystemExit) as e:
@@ -800,6 +810,14 @@ class Arm64Extras(unittest.TestCase):
             with self.assertRaises(SystemExit) as e:
                 self.build('brownie618', extras, daemon, inputs)
             self.assertIn('is not a %s program' % want, str(e.exception.code), name)
+
+    def test_the_release_checks_the_echo_pop_for_them(self):
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        churro = rsrc[rsrc.index('--board churro --daemon'):rsrc.index('== delta packs')]
+        for part in build.ARM64_BOARDS['churro']['parts']:
+            for path in self.FILES[part]:
+                self.assertIn("'%s'" % path.rsplit('/', 1)[1], churro, path)
 
     def test_the_armv7_receivers_in_bin_are_not_taken(self):
         src = open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8').read()

@@ -27,8 +27,9 @@ into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's when bu
 base and packages (fetch-churro-inputs.py, in inputs-churro/), echod built for arm64 with -tags
 dot,cannoli,churro, its boot scripts (rootfs-churro, over the Dot 2's) and the MT7663 Wi-Fi/Bluetooth firmware
 in /lib/firmware. Every driver is in the kernel, so no modules, no btbridge (hci0 is native), no wmtup, no
-ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's. No receivers built here
-(shairport-sync, nqptp): AirPlay is Alpine's classic shairport-sync. No ext4 tools (UBIFS only).
+ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's. It takes AirPlay 2 (arm64
+programs) and Spotify Connect (the 32-bit librespot) as --board brownie618 does (below). No ext4 tools (UBIFS
+only).
 
 btbridge, on every board but the Echo Pop, and ubiblock, on the Echo Dot 5th gen, are echod itself:
 /usr/local/bin/btbridge and /usr/local/bin/ubiblock are hard links to /usr/local/bin/echod, which runs
@@ -42,7 +43,8 @@ the links are links.
 --board brownie618 builds the Echo Dot 4th gen's (MT8512, arm64) for TECHO5's Linux 6.18 kernel from the
 same aarch64 inputs (inputs-churro/), with echod built for arm64 (-tags dot,cannoli,brownie) and its own
 overlay (rootfs-brownie618, which adopts speaker tuning read-only from system_a via mtd-utils-ubi's ubiblock).
-It also carries what the 4.9 Dot 4 does, and the build stops when any of it is missing (ARM64_BOARDS 'extras'):
+It also carries what the 4.9 Dot 4 does, and the build stops when any of it is missing (ARM64_BOARDS 'parts';
+--board churro takes AirPlay 2 and librespot the same way):
 AirPlay 2 as arm64 programs (techo5's build-shairport-sync.sh -a arm64: bin/techo5-shairport-sync-arm64 and
 bin/techo5-nqptp-arm64), and, as 32-bit programs that run under the 6.18 kernel's CONFIG_COMPAT, librespot
 (bin/techo5-librespot) and Amazon's wake engine helpers (pryon_stream, vendorwake-exec and the setup page's
@@ -523,19 +525,20 @@ def main(argv=None):
     print('rootfs for release %s -> %s' % (a.release, a.out))
 
 
-# The arm64 boards on TECHO5's Linux 6.18. 'extras': the image carries AirPlay 2, Spotify Connect and Amazon's
-# wake engine helpers (arm64_extras), and its adopt script for a UBI board (rootfs-618ubi); the build stops
-# when one is missing.
+# The arm64 boards on TECHO5's Linux 6.18. 'parts': what the image carries besides Alpine, the daemon and the
+# models, and the build stops when one of them is missing (arm64_extras): 'airplay' (AirPlay 2), 'spotify'
+# (librespot), 'wake' (Amazon's wake engine helpers), 'adopt' (the script that copies Amazon's engine from a UBI
+# board's own Fire OS, rootfs-618ubi).
 ARM64_BOARDS = {
     'churro': {
-        'extras': False,
+        'parts': ('airplay', 'spotify'),
         'overlay': 'rootfs-churro',
         'release': 'techo5-churro',
         'default_out': 'churro-rootfs.tar.gz',
         'tags': 'dot,cannoli,churro',
     },
     'brownie618': {
-        'extras': True,
+        'parts': ('airplay', 'spotify', 'wake', 'adopt'),
         'overlay': 'rootfs-brownie618',
         'release': 'techo5-brownie',
         'default_out': 'brownie618-rootfs.tar.gz',
@@ -557,9 +560,9 @@ def elf_kind(path):
     return head[4], int.from_bytes(head[18:20], 'little')
 
 
-def arm64_extras(a):
-    """AirPlay 2, Spotify Connect and Amazon's wake engine helpers for an arm64 board: mkrootfs.py's arguments
-    and the image paths they make. AirPlay 2's two are arm64 programs, linked against the image's libraries. The
+def arm64_extras(a, parts):
+    """AirPlay 2, Spotify Connect and Amazon's wake engine helpers, those of them in parts, for an arm64 board:
+    mkrootfs.py's arguments and the image paths they make. AirPlay 2's two are arm64 programs, linked against the image's libraries. The
     rest are 32-bit ARM and run under the kernel's CONFIG_COMPAT: librespot is static, pryon_stream loads the
     32-bit libraries of the unit's own Fire OS, and vendorwake-exec installs a seccomp filter that allows the
     32-bit ARM calls only (an arm64 build of it would be killed by its own filter). Stops the build, naming
@@ -567,18 +570,20 @@ def arm64_extras(a):
     j = os.path.join
     shairport = a.shairport or j(REPO, 'bin', 'techo5-shairport-sync-arm64')
     nqptp = a.nqptp or j(REPO, 'bin', 'techo5-nqptp-arm64')
-    pryon_stream, vendorwake_exec = resolve_vendorwake(a.pryon_stream, a.vendorwake_exec, a.techo5)
-    reader = os.path.dirname(os.path.abspath(pryon_stream))
+    pryon_stream = vendorwake_exec = None
+    if 'wake' in parts:
+        pryon_stream, vendorwake_exec = resolve_vendorwake(a.pryon_stream, a.vendorwake_exec, a.techo5)
     build_vw = "TECHO5's tools/vendorwake/build.sh (Android NDK; NDK=/path/to/ndk)"
     build_ap = "TECHO5's tools/linux/build-shairport-sync.sh -a arm64"
-    programs = (
+    programs = [
         # source, image path, the kind it must be, how to make it
         (shairport, 'usr/local/bin/techo5-shairport-sync', ELF_ARM64, build_ap),
         (nqptp, 'usr/local/bin/techo5-nqptp', ELF_ARM64, build_ap),
         (a.librespot, 'usr/local/bin/techo5-librespot', ELF_ARM, "TECHO5's tools/linux/build-librespot.sh"),
-        (pryon_stream, VENDORWAKE_DESTS[0][1].lstrip('/'), ELF_ARM, build_vw),
-        (vendorwake_exec, VENDORWAKE_DESTS[1][1].lstrip('/'), ELF_ARM, build_vw),
-    )
+    ]
+    if 'wake' in parts:
+        programs += [(pryon_stream, VENDORWAKE_DESTS[0][1].lstrip('/'), ELF_ARM, build_vw),
+                     (vendorwake_exec, VENDORWAKE_DESTS[1][1].lstrip('/'), ELF_ARM, build_vw)]
     args, dests, problems = [], [], []
     for src, dest, kind, how in programs:
         name = dest.rsplit('/', 1)[1]
@@ -589,19 +594,20 @@ def arm64_extras(a):
                             % (name, src, '64-bit arm64' if kind == ELF_ARM64 else '32-bit ARM', how))
         args += ['--add', '%s=/%s' % (src, dest)]
         dests.append(dest)
-    for name in VENDORWAKE_READER:
-        src = j(reader, name)
+    for name in VENDORWAKE_READER if 'wake' in parts else ():
+        src = j(os.path.dirname(os.path.abspath(pryon_stream)), name)
         if not os.path.isfile(src):
             problems.append('%s is missing (%s): build it with %s' % (name, src, build_vw))
         args += ['--data', '%s=/usr/local/lib/techo5/%s' % (src, name)]
         dests.append('usr/local/lib/techo5/' + name)
     if problems:
-        sys.exit('the %s image needs all of AirPlay 2, Spotify Connect and the wake engine helpers:\n  %s'
-                 % (a.board, '\n  '.join(problems)))
+        sys.exit('the %s image is not built without all of its parts:\n  %s' % (a.board, '\n  '.join(problems)))
     for name in ('shairport-sync', 'ffmpeg', 'nqptp', 'librespot'):  # ffmpeg: linked into shairport-sync
         for f in sorted(glob.glob(j(HERE, 'licenses', name, '*'))):
             args += ['--data', '%s=/usr/share/licenses/%s/%s' % (f, name, os.path.basename(f))]
-    return args, dests + ['usr/local/sbin/techo5-vendor-wake-adopt']
+    if 'adopt' in parts:
+        dests.append('usr/local/sbin/techo5-vendor-wake-adopt')
+    return args, dests
 
 
 def main_churro(a, argv=None):
@@ -644,12 +650,12 @@ def main_churro(a, argv=None):
         commit = subprocess.run(['git', '-C', REPO, 'rev-parse', '--short', 'HEAD'], stdout=subprocess.PIPE).stdout.decode().strip()
     except OSError:
         commit = 'unknown'
-    extra_args, extra_dests = arm64_extras(a) if cfg['extras'] else ([], [])
+    extra_args, extra_dests = arm64_extras(a, cfg['parts'])
     tmp = tempfile.mkdtemp()
     try:
         overlay = j(tmp, 'overlay')
         shutil.copytree(j(HERE, 'rootfs'), overlay, symlinks=True)
-        if cfg['extras']:
+        if 'adopt' in cfg['parts']:
             # Over the Dot 2's adopt script, which reads its eMMC.
             shutil.copytree(j(HERE, 'rootfs-618ubi'), overlay, symlinks=True, dirs_exist_ok=True)
         shutil.copytree(j(HERE, cfg['overlay']), overlay, symlinks=True, dirs_exist_ok=True)

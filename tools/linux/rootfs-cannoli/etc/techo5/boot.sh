@@ -55,6 +55,8 @@ for k in protected_symlinks:1 protected_hardlinks:1 protected_fifos:2 protected_
 	[ -w "$f" ] && echo "${k##*:}" > "$f" 2>/dev/null
 done
 [ -w /proc/sys/kernel/dmesg_restrict ] && echo 1 > /proc/sys/kernel/dmesg_restrict
+# Kernel addresses hidden from everyone, root included (as on the Echo Pop); echod's security check wants it.
+[ -w /proc/sys/kernel/kptr_restrict ] && echo 2 > /proc/sys/kernel/kptr_restrict
 mounted /sys || $BB mount -t sysfs sysfs /sys
 mounted /dev || $BB mount -t devtmpfs devtmpfs /dev 2>/dev/null || $BB mount -t tmpfs -o mode=0755 tmpfs /dev
 # /dev/null has to be the device, first thing on the fresh /dev: everything from here on writes to

@@ -528,6 +528,19 @@ class Image(unittest.TestCase):
         self.assertLess(boot.index(panic_line), boot.index(oops_line))
         self.assertLess(boot.index(oops_line), boot.index('mounted /sys'))
 
+    def test_every_boot_script_hides_kernel_addresses(self):
+        linux = os.path.join(HERE, 'linux')
+        line = '\n[ -w /proc/sys/kernel/kptr_restrict ] && echo 2 > /proc/sys/kernel/kptr_restrict\n'
+        seen = 0
+        for name in sorted(os.listdir(linux)):
+            path = os.path.join(linux, name, 'etc', 'techo5', 'boot.sh')
+            if not os.path.isfile(path):
+                continue
+            seen += 1
+            with self.subTest(name), open(path, encoding='utf-8') as f:
+                self.assertEqual(f.read().count(line), 1)
+        self.assertGreaterEqual(seen, 7)
+
     def test_brownie618_boot_script_and_adopt_audio(self):
         import re
         import subprocess

@@ -250,7 +250,9 @@ TWO_SLOTS = RUN_A + ('if [ ! -e {s}/slot-volumes ]; then [ -e {k}/slot-volumes ]
                      'rm -rf {k} && sync').format(s=STORE, k=KEPT_49)
 DROP_B = RUN_A + B_MOUNTED + ' && exit 69; ' + 'rm -f {s}/b.state {s}/b.flash && sync && rm -rf {s}/b && mkdir {s}/b && sync'.format(s=STORE + '/slots')
 # The gate goes only when the unit runs the slot it starts next and that slot is good, checked under the same lock as the removal.
+# Not between RETIRE and its restart either: an update would then go into a slot b that the next start no longer mounts.
 RELEASE_SETTLED = ('x=$(cat /run/techo5/slot) && [ "$(cat {s}/active)" = "$x" ] && [ "$(cat {s}/slots/$x.state)" = good ] || exit 68; '
+                   '[ -e {s}/slot-volumes ] || ! ' + B_MOUNTED + ' || exit 68; '
                    'rm -rf {m} && sync && rm -f {g} && sync').format(s=STORE, m=MOVE_DIR, g=GATE)
 # "prepared" ends in one of two ways, each one script under one lock behind the gate guard, so two runs cannot do half of both.
 # AUTHORIZE_GO: the intent says go, then the gate. The intent decides (5.1): after a cut between the two the move is in "go".
@@ -419,7 +421,7 @@ def fdt_props(data):
                 out['/'.join(path), name] = data[at + 8:at + 8 + size]
                 at = align(at + 8 + size, 4)
             elif token == 9:
-                return out
+                return None if path else out
             elif token != 4:
                 return None
     except (struct.error, ValueError, IndexError):
@@ -2092,8 +2094,9 @@ class Install(ReturnFront, UsbRoute):
         (update-boot.py updates boot_b alone), and system_a holding the second root slot. It is the fallback and is never written."""
         v = self.vols
         n = self.image_length(v['uboot_a'])
-        if n is None or self.remote_sha(v['uboot_a']['dev'], n) != STANDARD_UBOOT_B_SHA256 or not self.ff_tail(v['uboot_a'], n):
-            fail('slot A does not hold TECHO5\'s own 4.9 loader (uboot_a); nothing was written')
+        # or the 6.18 loader, which starts 4.9 as well: a way back keeps it in uboot_b, and techo5-only then copies it
+        if n is None or self.remote_sha(v['uboot_a']['dev'], n) not in (STANDARD_UBOOT_B_SHA256, UBOOT_618_SHA256) or not self.ff_tail(v['uboot_a'], n):
+            fail('slot A does not hold TECHO5\'s own loader (uboot_a); nothing was written')
         fits = {}
         for name in ('boot_a', 'boot_b'):
             n = self.image_length(v[name])
@@ -3570,8 +3573,8 @@ class Install(ReturnFront, UsbRoute):
         if keep_trial and state in ('opened', 'preflight') and self.running == '49':
             rc = self.locked(RELEASE_SETTLED, 'removing the gate', states=(state,))
             if rc == 68:
-                fail('the Dot has not settled on the slot it starts next, so the gate stays. Give it five minutes (restart it if it '
-                     'still runs the old slot), then run this again')
+                fail('the Dot has not settled on the slot it starts next, so the gate stays. Restart it, give it five '
+                     'minutes, then run this again')
             if rc != 0 or self.exists(GATE) or self.exists(MOVE_DIR):
                 fail('removing the gate did not complete (status %s); run --release-gate' % rc)
             self.gate_state = None
@@ -3838,6 +3841,8 @@ class Install(ReturnFront, UsbRoute):
         if self.exists(INPLACE_PENDING):
             fail('an in-place update is pending (inplace.pending); finish or remove it first')
         rec = self.read_records()
+        if rec['slot-volumes-618'] is not None:
+            fail('the store still has records of 6.18 (slot-volumes-618): the way back to 4.9 did not finish; nothing was changed')
         if rec['active'] != 'a\n' or rec['slots/a.state'] != 'good\n' or self.sh('cat /run/techo5/slot', 'reading the slot').strip() != 'a':
             fail('the store is not "active a, a good"; give the Dot five minutes and run this again')
         if (rec['tries'] or '').strip() not in HEALTHY_TRIES:
@@ -3864,7 +3869,7 @@ class Install(ReturnFront, UsbRoute):
         with no_interrupt():
             self.one_slot_write(TWO_SLOTS, 'putting the second slot back', gate)
             self.restart_49(gate)
-            if not self.exists(MARKER_OLD) or self.sh(SPARE_PROBE, 'reading slot b').split() != ['TREE', 'MOUNT']:
+            if not self.exists(MARKER_OLD) or self.sh(SPARE_PROBE, 'reading slot b').split()[1:] != ['MOUNT']:
                 fail('the second slot did not come back')
             self.release_inner()
         note('the Dot has both TECHO5 slots again')

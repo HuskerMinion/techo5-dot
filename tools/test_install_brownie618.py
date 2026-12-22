@@ -506,6 +506,8 @@ class FakeUnit:
             act = self.fs.get(S + '/active', b'').decode().strip()
             if act != self.slot or self.fs.get(S + '/slots/%s.state' % act) != b'good\n':
                 return 68, b''
+            if self.slot_b_mount and S + '/slot-volumes' not in self.fs and inst.B_MOUNTED in script:
+                return 68, b''
             self.writes.append(('rm', (inst.MOVE_DIR, inst.GATE)))
             cut = self.tick('rm')
             if cut == 'before':
@@ -2050,6 +2052,49 @@ class Techo5Only(Base):
             self.quiet(u)                       # and it can still move
             self.done_state(u)
 
+    def test_a_second_slot_that_never_held_a_release(self):
+        u = FakeUnit().techo5_only('a')             # techo5-only just ran: system_a is formatted and empty, b has no records
+        u.drop(S + '/slots/b')
+        u.drop(S + '/slots/b.state')
+        u.drop(S + '/slots/b.flash')
+        self.quiet(u, one_slot=True)
+        self.quiet(u, restore_two_slots=True)
+        self.assertEqual((u.slot_b_mount, u.tree('b'), u.fs[S + '/slot-volumes']), (True, {}, b''))
+        self.assertNotIn(S + '/slots/b.state', u.fs)
+        self.gate_gone(u)
+        self.quiet(u)
+        self.done_state(u)
+
+    def test_the_gate_stays_until_the_retired_slot_is_unmounted(self):
+        u = FakeUnit().techo5_only('a')
+        i = self.make(u, one_slot=True)
+        i.restart_49 = lambda gate: (_ for _ in ()).throw(PowerCut())       # the computer is lost right after RETIRE
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(PowerCut):
+            i.go()
+        self.assertTrue(u.slot_b_mount and S + '/slot-volumes' not in u.fs)
+        self.refused(u, 'Restart it', release_gate=True)
+        self.assertTrue(u.has(inst.GATE))
+        u.power_cycle()
+        self.quiet(u, release_gate=True)
+        self.gate_gone(u)
+
+    def test_a_unit_that_went_back_and_then_became_techo5_only(self):
+        make_original(self.backups, unit_id())
+        u = FakeUnit(returned=True).techo5_only('a')
+        u.set_vol('uboot_a', UBOOT618)              # techo5-only copied the loader the way back keeps
+        for f, v in ((inst.WAYBACK + '/boot_b.img', T5_BOOT_B),):
+            u.fs[f] = v
+        u.fs[inst.WAYBACK + '/SHA256SUMS'] = ''.join('%s  %s\n' % (sha(u.fs[inst.WAYBACK + '/' + n]), n) for n in inst.WAYBACK_FILES).encode()
+        before = self.snap(u)
+        self.quiet(u, choose_618=True)
+        self.done_state(u)
+        self.a_untouched(u, before)
+
+    def test_a_misc_that_reads_short_is_refused(self):
+        u = FakeUnit().techo5_only()
+        del u.vols['misc'][100:]
+        self.refused(u, 'misc')
+
     def test_a_cut_while_they_come_back(self):
         def one():
             u = FakeUnit().techo5_only('a')
@@ -2096,6 +2141,7 @@ class Techo5Only(Base):
         chk('tries', lambda u: u.fs.__setitem__(S + '/tries', b'2\n'))
         chk('inplace', lambda u: u.fs.__setitem__(inst.INPLACE_PENDING, b'x'))
         chk('return', lambda u: u.fs.__setitem__(inst.PHASE, b'armed\n'))
+        chk('records of 6.18', lambda u: u.fs.__setitem__(inst.MARKER_618, b'system_b\n'))
         chk('runs 6.18', lambda u: setattr(u, 'running', '618'))
         chk('already under way', lambda u: u.fs.__setitem__(inst.GATE, b'id=q\nowner=installer\ndirection=move\nstate=go\n'))
         self.refused(FakeUnit(), 'nothing to put back', restore_two_slots=True)
@@ -2115,6 +2161,7 @@ class Techo5Only(Base):
         import subprocess
         store = os.path.join(self.tmp, 'store')
         slots, keep, mark = (os.path.join(store, n) for n in ('slots', 'techo5-only-49', 'slot-volumes'))
+        gate = os.path.join(store, 'migrating-618')
         slotfile, mounts = os.path.join(self.tmp, 'slot'), os.path.join(self.tmp, 'mounts')
         shells = [(['sh'], None)]
         bb = os.environ.get('TECHO5_BUSYBOX')
@@ -2185,7 +2232,11 @@ class Techo5Only(Base):
             self.assertTrue(os.path.exists(os.path.join(b, 'etc/conf')))
             two = state()
             put(os.path.join(keep, 'b.state'), 'stale\n')           # from an earlier time
+            put(gate, 'id=x\n')
             sh(inst.RETIRE)
+            sh(inst.RELEASE_SETTLED, 68)                            # retired but still mounted: only a restart settles it
+            self.assertTrue(os.path.exists(gate))
+            os.remove(gate)
             one = state()
             self.assertEqual({k: v for k, v in one.items() if 'techo5-only' in k},
                              {'techo5-only-49/slot-volumes': '', 'techo5-only-49/b.state': 'good\n', 'techo5-only-49/b.flash': '9\n'})

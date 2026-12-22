@@ -95,7 +95,9 @@ everything on your computer from Amazon's public 8349 OTA, which it fetches from
   python3 tools/linux/build-dot-rootfs.py --board brownie --daemon <echod-brownie> --release <version> \
       --out build/techo5-brownie-rootfs.tar.gz
   ```
-  It has no Bluetooth. That needs [Linux 6.18](#dot-4-on-linux-618).
+  Bluetooth needs one more step first, because Amazon's 4.9 kernel has no Bluetooth stack.
+  `tools/linux/build-brownie-bt-modules.sh` builds it as modules. Its header lists what it needs. The root filesystem
+  build picks them up from `build/brownie-bt-modules`.
 - **Keep the unit off Wi-Fi** under Fire OS until it is installed.
 
 ## Run it
@@ -164,7 +166,9 @@ excursion limiter (#913).
 
 Known limits:
 
-- Bluetooth and the 3.5 mm jack don't work on this 4.9 system. Both work on [Linux 6.18](#dot-4-on-linux-618).
+- Bluetooth and the 3.5 mm jack work on this 4.9 system in releases after dot-v1.0.113. I've tried both on one Dot 4:
+  a phone playing to the Dot, and the sound moving to the jack and back. The Dot playing to a Bluetooth speaker and the
+  Bluetooth proxy are untested on 4.9.
 - With Fire OS kept, userdata holds one slot, so Home Assistant updates replace the running slot in place
   instead of A/B (no automatic rollback to the old version; see "Updates with Fire OS kept (in place)"
   below). A Dot running TECHO5 only (below) updates A/B with rollback as usual.
@@ -326,7 +330,7 @@ OS's own files on userdata are left as they were.
 
 ## Dot 4 on Linux 6.18
 
-This moves a Dot 4 that already runs TECHO5 to Linux 6.18. Bluetooth speakers and the 3.5 mm jack work there. It works over Wi-Fi from your computer. You don't open the Dot
+This moves a Dot 4 that already runs TECHO5 to Linux 6.18. Bluetooth speakers and the 3.5 mm jack work there. The move works over Wi-Fi from your computer. You don't open the Dot
 again and you don't need the USB wires.
 
 **It needs a release that carries the 6.18 files, and none does yet.** I've run it on one Dot 4 so far: the move to 6.18, the way

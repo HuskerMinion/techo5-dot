@@ -36,7 +36,7 @@
 
 TECHO5 Dot replaces Fire OS and Alexa on ten Amazon Echo speakers (Dots, Echos, the Input and the Pop) with a small Alpine Linux system and one daemon, `echod`. Each becomes a local Home Assistant voice satellite: it hears the wake word on the device, talks to Home Assistant over its encrypted native API, and sends nothing to Amazon. It uses the internet only to check this repo for ed25519-signed updates and set its clock. It's a sibling of [TECHO5](https://github.com/HuskerMinion/techo5), which does the same for the Echo Show 5; both run the same daemon source, built per device.
 
-TECHO5 Dot's daemon began as [EchoLocal](https://github.com/ygelfand/echolocal)'s Echo Dot 2 daemon by Yuri Gelfand (MIT), which first made the Echo Dot 2 an ESPHome-native Home Assistant satellite. It has since been developed far beyond it as TECHO5's `echod`. EchoLocal's license and notice are kept in [NOTICE](NOTICE).
+TECHO5 Dot's daemon began as [EchoLocal](https://github.com/ygelfand/echolocal)'s Echo Dot 2 daemon by Yuri Gelfand (MIT), which first made the Echo Dot 2 an ESPHome-native Home Assistant satellite. It has grown a great deal since, as TECHO5's `echod`. Most of EchoLocal's original code is still in it, including the wake word engine, the audio client and the service framework. See [NOTICE](NOTICE) for the full attribution.
 
 It's a hobby project, not a product. Expect rough edges, and keep your backups.
 

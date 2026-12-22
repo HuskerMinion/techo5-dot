@@ -31,7 +31,8 @@ What it does, stopping at the first thing not right:
      into it, waiting for a healthy boot
   5. with --techo5-only, runs techo5-only on the Dot: slot A gets TECHO5's boot image and loader too
      (copied on the unit, from slot B), and Fire OS's system (system_a) is wiped to become the store's
-     second root filesystem slot. Fire OS is gone after it; back it up first if it may be wanted
+     second root filesystem slot. --keep-vendor-wake copies Amazon's wake engine before the wipe
+     (also offered at an interactive install). Fire OS is gone after it; back it up first if it may be wanted
 
 --dry-run does 1 and 2 and touches no unit. --select-a writes only misc's slot A block (the way back to
 Fire OS). Linux; Python 3, mksquashfs, cpio and fastboot, run with firebreak's virtual environment (it
@@ -591,6 +592,47 @@ def load_push():
     return mod
 
 
+def ask_keep_vendor_wake():
+    note("TECHO5 only erases Fire OS. Amazon's wake engine can be copied now, or imported from the OTA later.")
+    if not interactive():
+        note("Use --keep-vendor-wake to copy it before the conversion.")
+        return False
+    while True:
+        answer = input("   Keep Amazon's wake engine and Alexa models (about 30-65 MB)? [y/N]: ").strip().lower()
+        if answer in ('y', 'yes'):
+            return True
+        if answer in ('', 'n', 'no'):
+            return False
+
+
+def convert_techo5_only(console, keep_vendor_wake):
+    """Use the root filesystem's existing adopter before letting techo5-only erase system_a."""
+    if keep_vendor_wake:
+        note("keeping Amazon's wake engine before the conversion")
+        # A previous adoption, including one from a file, has an atomically published manifest.
+        # Keep that copy (and any extra words/locales) on a reinstall, even if Fire OS is gone.
+        present = ('test -s /store/techo5/vendor-wake/manifest.json && '
+                   'test -s /store/techo5/vendor-wake/system/lib/libpryon.so')
+        out = console.run('if %s; then echo "Amazon wake engine already present"; '
+                          'else /usr/local/sbin/techo5-vendor-wake-adopt && %s; fi; '
+                          'echo VENDOR-WAKE-EXIT=$?' % (present, present), 150) or ''
+        for line in out.splitlines():
+            if line.strip() and not line.startswith('VENDOR-WAKE-EXIT='):
+                note(line)
+        if 'VENDOR-WAKE-EXIT=0' not in out.splitlines():
+            fail("could not keep Amazon's wake engine. TECHO5 still runs, and the TECHO5-only conversion "
+                 "was not attempted. Retry adoption while Fire OS is available, or import from the OTA "
+                 "using the setup page (docs/install-ganache.md).")
+    out = console.run('techo5-only --yes 2>&1; echo TECHO5-ONLY-EXIT=$?', 180) or ''
+    ok = 'TECHO5-ONLY-EXIT=0' in out.splitlines()
+    for line in out.splitlines():
+        if line.strip() and 'TECHO5-ONLY-EXIT' not in line and (not ok or line.startswith('techo5-only')):
+            note(line)
+    if not ok:
+        fail('techo5-only did not finish (see above); TECHO5 still runs, and running techo5-only on '
+             'the Dot again does what is left')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--firebreak', required=True, help="a firebreak checkout (Gamer92000's, with the laser route), uv synced")
@@ -609,6 +651,9 @@ def main():
     ap.add_argument('--techo5-only', action='store_true',
                     help='after the install, TECHO5 in both boot slots and Fire OS\'s system as a second root '
                          'filesystem slot (techo5-only on the unit): Fire OS is gone')
+    ap.add_argument('--keep-vendor-wake', action='store_true',
+                    help="with --techo5-only, keep Amazon's wake engine and Alexa models before erasing Fire OS "
+                         "(about 30-65 MB of the store; asked at an interactive install)")
     a = ap.parse_args()
     a.work = os.path.abspath(a.work)
     # Always firebreak's own environment, so another firebreak installed elsewhere is never the one used.
@@ -636,6 +681,8 @@ def main():
     install = not (a.dry_run or a.select_a)
     if a.techo5_only and not install:
         fail('--techo5-only goes with an install, not with --dry-run or --select-a')
+    if a.keep_vendor_wake and not a.techo5_only:
+        fail('--keep-vendor-wake goes with --techo5-only')
     pub = name = None
     if install:
         if not a.rootfs:
@@ -655,6 +702,8 @@ def main():
         if CONTROL.search(name):
             fail('the name cannot hold control characters')
         check_serial_access()
+        if a.techo5_only and not a.keep_vendor_wake:
+            a.keep_vendor_wake = ask_keep_vendor_wake()
     os.makedirs(a.work, exist_ok=True)
     images = build(a, a.work)
     if a.dry_run:
@@ -697,14 +746,7 @@ def main():
     ip = address(console.run(ADDRESS, 10)) or ip
     if a.techo5_only:
         step('5. TECHO5 only: both boot slots, Fire OS\'s system as the second root filesystem slot')
-        out = console.run('techo5-only --yes 2>&1; echo TECHO5-ONLY-EXIT=$?', 180) or ''
-        ok = 'TECHO5-ONLY-EXIT=0' in out
-        for line in out.splitlines():
-            if line.strip() and 'TECHO5-ONLY-EXIT' not in line and (not ok or line.startswith('techo5-only')):
-                note(line)
-        if not ok:
-            fail('techo5-only did not finish (see above); TECHO5 still runs, and running techo5-only on '
-                 'the Dot again does what is left')
+        convert_techo5_only(console, a.keep_vendor_wake)
         # Slot b is mounted on system_a from the next boot: reboot into that, and see it healthy again.
         console.run('sync; reboot', 5)
         note('rebooting so slot b is on system_a')

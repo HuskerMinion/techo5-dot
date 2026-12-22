@@ -9,9 +9,9 @@ LP5036 on the units seen so far. **The unit does not need rooting first**: the i
 unlock itself, through the preloader's USB download window on the board's pads, which opens before
 anything on the NAND is read, so stock, rooted or half-installed units all start the same way. Every unit
 needs the pads once; after that TECHO5 gives root over SSH and USB, and new root filesystems go in over
-the network. **Installed end to end on three units so far**
-([techo5-dot#112](https://github.com/HuskerMinion/techo5-dot/issues/112)), one of them by this guide
-from a factory-reset Fire OS (2026-12-21). Please open an issue with what worked and what didn't.
+the network. **Installed end to end on four units so far**
+([techo5-dot#112](https://github.com/HuskerMinion/techo5-dot/issues/112)), two of them by this guide
+(2026-12-21 and 2026-12-22). Please open an issue with what worked and what didn't.
 
 Why it has an installer of its own: each MT8512 Echo's preloader only takes a U-Boot signed for that
 product, so the Echo Dot 4th gen's loaders are refused here. This one builds the access and techo5b
@@ -95,8 +95,8 @@ If FTVDB is down, it takes the same file from Amazon's own server.
       --out build/techo5-brownie-rootfs.tar.gz
   ```
   The clock is lit by the daemon ([below](#the-clock-display)): a root filesystem whose echod predates the
-  clock display leaves it dark, and everything else works the same. Releases after
-  dot-v1.0.113 carry Bluetooth, untested on this model.
+  clock display leaves it dark, and everything else works the same. Bluetooth and the 3.5 mm jack need a
+  release after dot-v1.0.113.
 - **Keep the unit off Wi-Fi** under Fire OS until it is installed.
 
 ## Run it
@@ -162,13 +162,14 @@ display with an echod that has it ([below](#the-clock-display)).
 
 Known limits:
 
-- Bluetooth and the 3.5 mm jack are untested on this model. They work on the Echo Dot 4th gen without a
-  clock in releases after dot-v1.0.113, and this model runs the same root filesystem.
+- Bluetooth and the 3.5 mm jack need a release after dot-v1.0.113. Tried on one unit (2026-12-22): a phone
+  playing to the Dot, the jack in and out, and spoken replies through both. Playing to a Bluetooth speaker
+  and the Bluetooth proxy are untested.
 - The clock stays dark on a board whose clock is on another LED chip than the LP5036.
 - With Fire OS kept, userdata holds one slot, so Home Assistant updates replace the running slot in place
   instead of A/B (no automatic rollback to the old version; see "Updates with Fire OS kept (in place)"
   below). A Dot running TECHO5 only (below) updates A/B with rollback as usual.
-- Installed on three units so far.
+- Installed on four units so far.
 
 ## The clock display
 

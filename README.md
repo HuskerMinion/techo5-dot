@@ -50,7 +50,7 @@ It's a hobby project, not a product. Expect rough edges, and keep your backups.
 | [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Three units, hand install only; no Bluetooth audio yet | [install-crumpet.md](docs/install-crumpet.md) |
 | [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on one unit | [Echo Input](#echo-input) |
 | [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on two units | [install-brownie.md](docs/install-brownie.md) |
-| [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on three units | [install-ganache.md](docs/install-ganache.md) |
+| [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on four units | [install-ganache.md](docs/install-ganache.md) |
 | [Echo 4th gen](#echo-4th-gen) (2020) | L4S3RE | `laser` | Working on one unit | [install-laser.md](docs/install-laser.md) |
 | [Echo Dot 5th gen](#echo-dot-5th-gen) (2022) | C2N6L4 | `cannoli` | In daily use on several units across board revisions | [install-cannoli.md](docs/install-cannoli.md) |
 | [Echo Pop](#echo-pop) (2023) | C2H4R9 | `churro` | Working on one unit; factory 2023 units only | [install-churro.md](docs/install-churro.md) |
@@ -396,18 +396,19 @@ Details, including [in-place updates](docs/install-brownie.md#updates-with-fire-
 
 <img src="images/ganache.png" alt="GANACHE" width="90" align="right">
 
-The Echo Dot 4th gen with clock is the 2020 model B7W644 (`ganache`), an Echo Dot 4th gen with a four-digit LED clock. Installed on three units so far, using FacMak's loaders ([techo5-dot#112](https://github.com/HuskerMinion/techo5-dot/issues/112)).
+The Echo Dot 4th gen with clock is the 2020 model B7W644 (`ganache`), an Echo Dot 4th gen with a four-digit LED clock. Installed on four units so far, using FacMak's loaders ([techo5-dot#112](https://github.com/HuskerMinion/techo5-dot/issues/112)).
 
 What works:
 
 - Wake word and Assist
 - The speaker, microphones and Wi-Fi
 - The clock on boards with a TI LP5036. It shows the time, a running timer's time left, and dots for a running timer and a set alarm. Brightness, adaptive brightness and 12- or 24-hour format are set in Home Assistant ([TECHO5's setup guide](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#the-clock-on-an-echo-dot-4th-gen-with-clock)).
+- Music from a phone over Bluetooth, and the 3.5 mm jack, in releases after dot-v1.0.113
 
 What doesn't yet:
 
 - The clock on a board whose clock uses another LED chip.
-- Bluetooth and the 3.5 mm jack work on the Echo Dot 4th gen in releases after dot-v1.0.113. This model runs the same root filesystem, but nobody has tried them on it yet.
+- Playing to a Bluetooth speaker and the Bluetooth proxy are untested.
 
 What's different:
 

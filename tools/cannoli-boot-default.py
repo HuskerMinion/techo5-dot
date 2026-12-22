@@ -246,7 +246,9 @@ import sys
 from firebreak.mediatek import bl2
 data = open(sys.argv[1], 'rb').read()
 print('listening for BL2: plug the power in now', flush=True)
-with bl2.listen(float(sys.argv[2])) as port:
+heard = bl2.listen(float(sys.argv[2]))
+# A newer firebreak returns Heard(port, after), an older one the port itself (whose .port is its name).
+with heard.port if hasattr(heard, 'after') else heard as port:
     bl2.upload(port, data)
 print('uploaded', flush=True)
 '''

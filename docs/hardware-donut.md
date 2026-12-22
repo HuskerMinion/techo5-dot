@@ -12,7 +12,7 @@ The Echo Input (`cupcake`) is this board without a speaker, and runs the same im
 
 | Item | Value |
 |---|---|
-| Model (on the label) | D9N29T (2018). **Not** the 2019 refresh (`crumpet`, C78MP8) or the model with a clock (`doebrite`) |
+| Model (on the label) | D9N29T (2018). **Not** the 2019 refresh (C78MP8, [`crumpet`](hardware-crumpet.md)) or the model with a clock (`doebrite`) |
 | Fire OS `ro.product.device` / `ro.product.model` | `donut_puffin` / `AEODN` |
 | `/proc/idme/device_type_id` | `A32DOYMUN6DTXA` (what the installer and `update-boot.py` go by) |
 | USB ids | BROM `0e8d:0003`, preloader `0e8d:2000`, TWRP `18d1:4ee2`, Fire OS adb `0e8d:201c`, TECHO5's console `1d6b:0104` |

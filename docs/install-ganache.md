@@ -162,8 +162,8 @@ display with an echod that has it ([below](#the-clock-display)).
 
 Known limits:
 
-- Bluetooth is not working yet (the stack needs building for the 4.9 kernel).
-- The 3.5 mm jack is not wired.
+- Bluetooth and the 3.5 mm jack are untested on this model. They work on the Echo Dot 4th gen without a
+  clock in releases after dot-v1.0.113, and this model runs the same root filesystem.
 - The clock stays dark on a board whose clock is on another LED chip than the LP5036.
 - With Fire OS kept, userdata holds one slot, so Home Assistant updates replace the running slot in place
   instead of A/B (no automatic rollback to the old version; see "Updates with Fire OS kept (in place)"

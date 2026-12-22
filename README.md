@@ -518,8 +518,9 @@ the daemon, as
 [TECHO5's setup guide](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#the-clock-on-an-echo-dot-4th-gen-with-clock)
 describes: the time, a running timer's time left, and a dot each for a running timer and a set alarm, with
 its brightness, adaptive brightness and 12- or 24-hour format in Home Assistant. A root filesystem whose
-daemon predates the clock display leaves the clock dark. Known limits: as on the Echo Dot 4th gen,
-Bluetooth is not working yet and the 3.5 mm jack is not wired.
+daemon predates the clock display leaves the clock dark. Bluetooth and the 3.5 mm jack work on the Echo
+Dot 4th gen in releases after dot-v1.0.113. The model with clock runs the same root filesystem, but nobody
+has tried them on it yet.
 
 - **Works:** the wake word and Assist, the speaker, the microphones and Wi-Fi, and the clock on a board
   with a TI LP5036.

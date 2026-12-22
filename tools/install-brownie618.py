@@ -74,7 +74,7 @@ import time
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from techo5lib import Fail, Release, default_dir, fail, interactive, note, run_main, step, verify_manifest  # noqa: E402
+from techo5lib import CONSOLE_TECHO5, Fail, Release, default_dir, fail, interactive, note, run_main, step, verify_manifest  # noqa: E402
 
 REPO = 'HuskerMinion/techo5-dot'
 # What a release calls the 6.18 files: the kernel FIT is one of its signed assets, the root filesystem image the manifest's rootfs

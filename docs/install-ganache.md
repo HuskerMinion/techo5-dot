@@ -95,8 +95,8 @@ If FTVDB is down, it takes the same file from Amazon's own server.
       --out build/techo5-brownie-rootfs.tar.gz
   ```
   The clock is lit by the daemon ([below](#the-clock-display)): a root filesystem whose echod predates the
-  clock display leaves it dark, and everything else works the same. It has no Bluetooth stack yet (none is
-  built for the 4.9 kernel).
+  clock display leaves it dark, and everything else works the same. Releases after
+  dot-v1.0.113 carry Bluetooth, untested on this model.
 - **Keep the unit off Wi-Fi** under Fire OS until it is installed.
 
 ## Run it

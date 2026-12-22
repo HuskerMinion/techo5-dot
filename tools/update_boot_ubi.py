@@ -983,6 +983,12 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
     stage_tar = stage_name()
     stage_ctl = '%s.%d.%s' % (STAGE_SLOTCTL, os.getpid(), secrets.token_hex(6))
     step('staging %s for in-place unpack at the next boot' % os.path.basename(tar_info['path']))
+    # Leftovers of runs that were cut off go first: they may be what fills the store.
+    rc, out = remote(locked('mkdir -p %s' % INCOMING_DIR))
+    if rc == 0:
+        sweep_stale(remote, INCOMING_DIR, STAGE_RX, stage_tar)
+    if rc != 0:
+        fail('could not prepare %s on the unit (%s); %s' % (INCOMING_DIR, out or 'no output', tail))
     if recheck_room:
         rc, out = remote("df -Pk %s | tail -n 1 | awk '{print $4}'" % STORE)
         if rc != 0 or not out.strip().isdigit():
@@ -991,12 +997,6 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
         err = in_place_room(live_free, unit_info['running'], tar_info['size'], tar_info['unpacked'])
         if err:
             fail('%s; %s' % (err, tail))
-
-    rc, out = remote(locked('mkdir -p %s' % INCOMING_DIR))
-    if rc == 0:
-        sweep_stale(remote, INCOMING_DIR, STAGE_RX, stage_tar)
-    if rc != 0:
-        fail('could not prepare %s on the unit (%s); %s' % (INCOMING_DIR, out or 'no output', tail))
 
     cleaned = False
     inplace_sent = False
@@ -1077,8 +1077,8 @@ def stage_tarball(ssh, remote, tar_info, unit_info, slotctl_bytes, recheck_room=
             remote('rm -f %s' % stage_ctl)
             if cleanup(remote, [stage_tar]):
                 cleaned = True
-                fail('the in-place marker (%s) did not verify (%s); the marker was left: check slotctl status, and slotctl inplace-cancel drops it; %s'
-                     % (INPLACE_MARK, mark_out.replace('\n', '; ') or 'empty', tail))
+                fail('the in-place marker (%s) did not verify (%s); the marker was left: check slotctl status, and slotctl inplace-cancel drops it%s'
+                     % (INPLACE_MARK, mark_out.replace('\n', '; ') or 'empty', '; boot_b was updated' if boot_b_written else ''))
             fail('the in-place marker (%s) did not verify (%s); cleanup could not be confirmed'
                  % (INPLACE_MARK, mark_out.replace('\n', '; ') or 'empty'))
 
@@ -1265,10 +1265,10 @@ def _stage_and_write(a, ssh, remote, dev, writer_cmd, cur, new, want, image, pre
                      sync_after_write=False, quiet_done=False):
     prev_tmp = '%s.tmp.%d.%s' % (PREV, os.getpid(), secrets.token_hex(6))
     step('keeping the old image on the unit and staging the new one')
+    sweep_stale(remote, STORE, r'^boot_b-prev\.img\.tmp\.[0-9]+\.[0-9a-f]{12}$', prev_tmp)
     rc, out = remote("df -Pk %s | tail -n 1 | awk '{print $4}'" % STORE)
     if rc != 0 or not out.strip().isdigit() or int(out.strip()) * 1024 < len(cur) + MARGIN:
         fail('the store has no room for a copy of the old image (%s KB free); nothing was written' % out.strip())
-    sweep_stale(remote, STORE, r'^boot_b-prev\.img\.tmp\.[0-9]+\.[0-9a-f]{12}$', prev_tmp)
     with open(prev_local, 'rb') as f:
         r = subprocess.run(ssh + [locked('cat > %s' % prev_tmp)], stdin=f, stderr=subprocess.PIPE)
         if r.returncode != 0:
@@ -1304,7 +1304,7 @@ def _stage_and_write(a, ssh, remote, dev, writer_cmd, cur, new, want, image, pre
         'trap \'rmdir %(lock)s\' EXIT\n'
         'rm -f %(res)s\n'
         'refuse() { echo "REFUSED: $1; nothing was written" > %(res)s; exit 1; }\n'
-        'umask 077; : >> %(ulock)s || refuse "cannot create the update lock"\n'
+        'umask 077; ( : >> %(ulock)s ) || refuse "cannot create the update lock"\n'
         'exec 7>> %(ulock)s\n'
         't=0; while ! flock -x -n 7; do t=$((t+1)); [ $t -le %(wait)d ] || '
         'refuse "the update lock is held by another update or flock is missing"; sleep 1; done\n'

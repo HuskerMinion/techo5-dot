@@ -25,7 +25,7 @@ Keep its backups, and please open an issue with what worked and what didn't.
 > ([#113](https://github.com/HuskerMinion/techo5-dot/issues/113)). A unit that still has Fire OS's
 > preinstalled packs on userdata could not update in place to dot-v1.0.109 and dot-v1.0.110 either ("the new
 > root filesystem needs ... bytes once unpacked"). From the release after dot-v1.0.110 the root filesystem
-> is smaller: an in-place update needs about 110.7 MB of room where dot-v1.0.110 needed 120.3 MB, which fits
+> is smaller: an in-place update needs about 110.5 MB of room where dot-v1.0.110 needed 120.3 MB, which fits
 > such a unit. If an update still says there isn't enough room, see
 > [If an update still says there isn't enough room](#if-an-update-still-says-there-isnt-enough-room)
 > ([#1073](https://github.com/HuskerMinion/techo5/issues/1073)).
@@ -475,7 +475,7 @@ Bluetooth mesh daemon and some test and command-line tools are left out too. Not
 takes the need down to about 110.5 MB.
 
 What this means if your Echo Dot 5th gen keeps Fire OS: from the release after dot-v1.0.110, an update in
-place needs about 110.7 MB of room (the tree, a tenth more and 8 MB) where dot-v1.0.110 needed 120.3 MB. On a
+place needs about 110.5 MB of room (the tree, a tenth more and 8 MB) where dot-v1.0.110 needed 120.3 MB. On a
 unit set up like the one in [#1073](https://github.com/HuskerMinion/techo5/issues/1073), which had 111.5 MB
 for dot-v1.0.110, the smaller release fits, with under 1 MB to spare (a little more once the smaller tarball is
 the one downloaded), so anything else that takes room on the store can still stop it. It has been installed on an Echo Dot 5th gen both into an empty slot and in place over

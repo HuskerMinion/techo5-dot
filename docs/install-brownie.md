@@ -329,7 +329,8 @@ OS's own files on userdata are left as they were.
 This moves a Dot 4 that already runs TECHO5 to Linux 6.18. Bluetooth speakers and the 3.5 mm jack work there. It works over Wi-Fi from your computer. You don't open the Dot
 again and you don't need the USB wires.
 
-**It has not run on a device yet.** I've only tested it against a simulated Dot. Don't use it until this line is gone.
+**It needs a release that carries the 6.18 files, and none does yet.** I've run it on one Dot 4 so far: the move to 6.18, the way
+back to 4.9, and 6.18 again. That Dot had no Fire OS left on it.
 
 Your settings, Home Assistant key and Fire OS in slot A stay as they are. You can go back to 4.9 later, also over Wi-Fi.
 

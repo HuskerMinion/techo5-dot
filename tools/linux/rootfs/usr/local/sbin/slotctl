@@ -299,23 +299,29 @@ identity_ok() {
 
 # target_proof <slot>: what a switch or rollback needs before it changes any record (10.5): the full sha256 of the image
 # equal to the .meta digest (written only after a verified download), and a read-only
-# mount of the image with the init's identity check. Slot a: a loop mount of slots/a.img; slot b: its ubiblock node. When
-# no mount is possible (no free loop device, no ubiblock node) the slot is refused: the hash alone never decides. Prints why not.
+# mount of the image with the init's identity check. Slot a: a loop mount of slots/a.img; slot b: its ubiblock node.
+# Only a start from slot b (or an update into it) makes that node, so on a start from slot a it is made here for the check and removed
+# after it. When no mount is possible (no free loop device, no ubiblock node) the slot is refused: the hash alone never decides. Prints why not.
 # target_proof <slot> [<sha256> <size>]: the digest and size default to the slot's .meta (meta-write gives the transaction's).
 target_proof() {
 	_pp=$(image_path $1) && [ -r "$_pp" ] || { echo "no image"; return 1; }
 	_ps=${3:-$(meta_get $1 image_size)}; _pd=${2:-$(meta_get $1 image_sha256)}
 	[ "$(sum_n "$_pp" "$_ps")" = "$_pd" ] || { echo "image sha256 differs from .meta"; return 1; }
-	_ld=
+	_ld=; _mk=
 	if [ "$1" = a ]; then
 		_dv=$(bx losetup -f 2>/dev/null) && [ -n "$_dv" ] || { echo "no free loop device to mount slots/a.img"; return 1; }
 		bx losetup -r "$_dv" "$_pp" 2>/dev/null || { echo "cannot attach slots/a.img to $_dv read-only"; return 1; }
 		_ld=$_dv
 	else
 		_dv=${SLOT_B_BLK:-/dev/ubiblock${_pp#/dev/ubi}}
-		[ -e "$_dv" ] || { echo "no ubiblock node for slot b ($_dv)"; return 1; }
+		if [ ! -e "$_dv" ]; then
+			"$UBIBLOCK" create "$_pp" >/dev/null 2>&1 || { echo "no ubiblock node for slot b ($_dv), and it cannot be made"; return 1; }
+			_mk=$_pp; _w=0
+			while [ ! -e "$_dv" ] && [ $_w -lt 5 ]; do bx mdev -s 2>/dev/null; [ -e "$_dv" ] || sleep 1; _w=$((_w+1)); done
+			[ -e "$_dv" ] || { "$UBIBLOCK" remove "$_mk" >/dev/null 2>&1; echo "no ubiblock node for slot b ($_dv)"; return 1; }
+		fi
 	fi
-	_mp=$(bx mktemp -d 2>/dev/null) || { [ -z "$_ld" ] || bx losetup -d "$_ld" 2>/dev/null; echo "no temporary mount point"; return 1; }
+	_mp=$(bx mktemp -d 2>/dev/null) || { [ -z "$_ld" ] || bx losetup -d "$_ld" 2>/dev/null; [ -z "$_mk" ] || "$UBIBLOCK" remove "$_mk" >/dev/null 2>&1; echo "no temporary mount point"; return 1; }
 	_pr=0
 	if bx mount -t squashfs -o ro "$_dv" "$_mp" 2>/dev/null; then
 		identity_ok "$_mp" || _pr=2
@@ -324,6 +330,7 @@ target_proof() {
 		_pr=1
 	fi
 	[ -z "$_ld" ] || bx losetup -d "$_ld" 2>/dev/null
+	[ -z "$_mk" ] || "$UBIBLOCK" remove "$_mk" >/dev/null 2>&1
 	rmdir "$_mp" 2>/dev/null
 	case "$_pr" in
 	0) return 0;;
@@ -710,6 +717,7 @@ INPLACE_MARGIN=8388608
 
 # The ramdisk's applets may not be linked into PATH, so its busybox is tried by name too.
 BBX=${BBX:-/bin/busybox.static}
+UBIBLOCK=${UBIBLOCK:-/usr/local/bin/ubiblock}
 bx() {
 	if command -v "$1" >/dev/null 2>&1; then
 		"$@"

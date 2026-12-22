@@ -940,8 +940,12 @@ class MountEnv:
                        'if [ "$1" = -r ]; then echo "$3" > "$T5_MAP/$(basename $2)"; exit 0; fi\nexit 0\n',
             'mount': 'echo "mount $*" >> "$T5_MLOG"\nfor a; do dev=$mp; mp=$a; done\n'
                      '[ -f "$T5_MAP/$(basename $dev)" ] && dev=$(cat "$T5_MAP/$(basename $dev)")\n'
-                     '[ -d "$dev.tree" ] || exit 32\ncp -a "$dev.tree/." "$mp"\n',
-            'umount': 'echo "umount $*" >> "$T5_MLOG"\nexit 0\n',
+                     '[ -d "$dev.tree" ] || exit 32\ncp -a "$dev.tree/." "$mp"\n: > "$T5_MAP/mounted"\n',
+            'umount': 'echo "umount $*" >> "$T5_MLOG"\nrm -f "$T5_MAP/mounted"\nexit 0\n',
+            # the kernel makes the node only when $T5_MAP/ubiblock-ok exists, and keeps a mounted one; mdev does nothing here
+            'ubiblock': 'echo "ubiblock $*" >> "$T5_MLOG"\n[ -e "$T5_MAP/ubiblock-ok" ] || exit 1\n'
+                        'case $1 in create) [ -e "$T5_MAP/ubiblock-nonode" ] || : > "$SLOT_B_BLK";; remove) [ ! -e "$T5_MAP/mounted" ] || exit 1; rm -f "$SLOT_B_BLK";; esac\n',
+            'mdev': 'exit 0\n',
         }
         for n, body in scripts.items():
             p = os.path.join(self.dir, n)
@@ -955,6 +959,7 @@ class MountEnv:
             e['T5_MLOG'] = self.log
             e['T5_MAP'] = self.dir + '/map'
             e['SLOT_B_BLK'] = env.bdev + '.blk'
+            e['UBIBLOCK'] = self.dir + '/ubiblock'
             return e
         env.env = env_fn
 
@@ -1063,6 +1068,51 @@ class FixRound2(Base):
         self.assertFalse(os.path.exists(e.bdev + '.blk'))
         r = self.refused('switch', 'b')
         self.assertNotIn('hash only', r.stderr)
+
+    # a start from slot a leaves system_b without its ubiblock device: the proof makes it and takes it away again
+    def from_a(self):
+        e = self.e
+        e.booted('a')
+        e.slot('a', 'good')
+        e.put('active', 'a')
+        e.slot('b', 'good')
+        m = MountEnv(e)
+        make_tree(e.bdev + '.blk.tree')
+        open(m.dir + '/map/ubiblock-ok', 'w').close()
+        return m
+
+    def ubiblock_calls(self, m):
+        return [l for l in m.lines() if l.startswith('ubiblock ')]
+
+    def test_from_slot_a_the_block_device_of_slot_b_is_made_for_the_check_and_removed(self):
+        for cmd, state_a in ((('switch', 'b'), 'good'), (('rollback',), 'bad')):
+            with self.subTest(cmd):
+                self.setUp()
+                m = self.from_a()
+                r = self.e.ctl(*cmd)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.e.get('active'), 'b')
+                self.assertEqual(self.e.get('slots/a.state'), state_a)
+                self.assertEqual(self.ubiblock_calls(m), ['ubiblock create ' + self.e.bdev, 'ubiblock remove ' + self.e.bdev])
+                self.assertLess(m.lines().index('ubiblock create ' + self.e.bdev), [i for i, l in enumerate(m.lines()) if l.startswith('mount ')][0])
+                self.assertFalse(os.path.exists(self.e.bdev + '.blk'))
+
+    def test_a_block_device_that_was_there_is_left_alone(self):
+        m = self.from_a()
+        open(self.e.bdev + '.blk', 'w').close()
+        self.assertEqual(self.e.ctl('switch', 'b').returncode, 0)
+        self.assertEqual(self.ubiblock_calls(m), [])
+        self.assertTrue(os.path.exists(self.e.bdev + '.blk'))
+
+    def test_a_made_block_device_is_removed_after_a_refusal_too(self):
+        m = self.from_a()
+        shutil.rmtree(self.e.bdev + '.blk.tree')
+        make_tree(self.e.bdev + '.blk.tree', key='x')
+        self.refused('rollback')
+        self.assertFalse(os.path.exists(self.e.bdev + '.blk'))
+        open(m.dir + '/map/ubiblock-nonode', 'w').close()      # made, but its node never shows up
+        self.refused('rollback')
+        self.assertEqual(self.ubiblock_calls(m)[-1], 'ubiblock remove ' + self.e.bdev)
 
     # meta-write proof (10.3 step 5)
     def mw_setup(self):

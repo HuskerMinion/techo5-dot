@@ -339,8 +339,10 @@ the console, pick **USB Serial Device** for it in Device Manager.
 The Echo Dot 3rd gen (2018, model D9N29T, `donut`) is a different machine from the Dot 2: a MediaTek
 MT8516, four microphones, and Wi-Fi and Bluetooth on an MT7668. It uses the same release, installer and
 update channel, with its own build of the daemon and its own root filesystem. Supported, tested on one
-unit so far. Details are in [docs/hardware-donut.md](docs/hardware-donut.md). The 2019 refresh and the
-model with a clock are other boards and aren't supported.
+unit so far. Details are in [docs/hardware-donut.md](docs/hardware-donut.md). The 2019 refresh
+(C78MP8, `crumpet`) runs the same root filesystem but has no installer yet:
+[docs/install-crumpet.md](docs/install-crumpet.md) says how far it is. The model with a clock is another board and isn't
+supported.
 
 Tested on that unit: voice with Home Assistant, all four microphones, the speaker, the headphone jack,
 the buttons, mute and its light, the light ring, Wi-Fi, Bluetooth (a phone plays to it), the Bluetooth
@@ -676,6 +678,8 @@ on MakerWorld, made by us and printed and tested on our units.
   unlock and USB.
 - [docs/hardware-donut.md](docs/hardware-donut.md): the Echo Dot 3rd gen: its board, partitions,
   boot image, Wi-Fi, audio and Bluetooth modules.
+- [docs/hardware-crumpet.md](docs/hardware-crumpet.md): the 2019 Echo Dot 3rd gen: its storage, partitions and
+  boot image. [docs/install-crumpet.md](docs/install-crumpet.md): what an install does, updates and the ways back.
 - [docs/hardware-cupcake.md](docs/hardware-cupcake.md): the Echo Input: what it shares with the Echo
   Dot 3rd gen, what differs, and what is still to be checked on a unit.
 - [docs/hardware-cannoli.md](docs/hardware-cannoli.md): the Echo Dot 5th gen: its board, why it is

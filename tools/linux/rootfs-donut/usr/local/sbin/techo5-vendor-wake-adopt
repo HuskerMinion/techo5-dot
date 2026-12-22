@@ -1,7 +1,8 @@
 #!/bin/sh
 # techo5-vendor-wake-adopt [--locales en-US,en-GB] [--words COMPUTER,ECHO]: adopt Amazon's Pryon wake-word
 # engine and Alexa models from Fire OS's active A/B system partition on the Echo Dot
-# 3rd gen (donut) and Echo Input (cupcake) into /store/techo5/vendor-wake, on demand.
+# 3rd gen (donut) and Echo Input (cupcake) into /store/techo5/vendor-wake, on demand. The Echo Dot 3rd
+# gen of 2019 (crumpet) has it in a UBI volume instead, system_a (SquashFS through ubiblock).
 #
 # Run as root by echod when the owner picks Amazon's wake word engine, so adoption
 # happens immediately without waiting for a reboot. Also touches vendor-wake.on so
@@ -63,6 +64,13 @@ valid_locales() {
 	return 0
 }
 
+ubivol() {
+	for _d in /sys/class/ubi/ubi*_*; do
+		[ "$(bb cat "$_d/name" 2>/dev/null)" = "$1" ] && { bb basename "$_d"; return 0; }
+	done
+	return 1
+}
+
 unmount_system() {
 	# Only what really came off counts: a ubiblock under a mount that is still there is left alone.
 	if [ -n "$MOUNTED" ]; then
@@ -71,6 +79,10 @@ unmount_system() {
 		else
 			echo "techo5-vendor-wake-adopt: Fire OS system still mounted at $MNT" >&2
 		fi
+	fi
+	if [ -z "$MOUNTED" ] && [ -n "$MADE_BLK" ]; then
+		/usr/local/bin/echod ubiblock remove "/dev/$UBI_VOL" 2>/dev/null || true
+		MADE_BLK=
 	fi
 	if [ -z "$MOUNTED" ] && [ -n "$MNT_MADE" ]; then
 		bb rmdir "$MNT" 2>/dev/null || true
@@ -173,18 +185,46 @@ while bb grep -q " $MNT " /proc/mounts; do
 done
 
 
-# Fire OS's system slot is the active A/B one, which the bootloader names on the command line.
-SYSNUM=13
-[ "$(bb sed -n 's/.*androidboot.slot_suffix=_\([ab]\).*/\1/p' /proc/cmdline)" = b ] && SYSNUM=14
-SYSTEM=/dev/mmcblk0p$SYSNUM
-[ -b "$SYSTEM" ] || bb mknod -m 600 "$SYSTEM" b 179 "$SYSNUM" 2>/dev/null || true
+UBI_VOL=
+MADE_BLK=
+if [ "$(bb tr -d '\000 ' < /proc/idme/device_type_id 2>/dev/null)" = A1RABVCI4QCIKC ]; then
+	# The 2019 Dot 3: Fire OS stays in slot A, and TECHO5's own files are where slot B's system was.
+	UBI_VOL=$(ubivol system_a) || { echo "no Fire OS system on this unit" >&2; exit 5; }
+	[ -e "/dev/$UBI_VOL" ] || bb mdev -s
+	SYSTEM=/dev/ubiblock${UBI_VOL#ubi}
+	if [ ! -e "/sys/block/${SYSTEM#/dev/}" ]; then
+		/usr/local/bin/echod ubiblock create "/dev/$UBI_VOL" 2>/dev/null || { echo "no Fire OS system on this unit" >&2; exit 5; }
+		MADE_BLK=1
+	fi
+	i=0
+	while [ "$i" -lt 5 ] && [ ! -b "$SYSTEM" ]; do
+		bb mdev -s
+		bb sleep 1
+		i=$((i + 1))
+	done
+else
+	# Fire OS's system slot is the active A/B one, which the bootloader names on the command line.
+	SYSNUM=13
+	[ "$(bb sed -n 's/.*androidboot.slot_suffix=_\([ab]\).*/\1/p' /proc/cmdline)" = b ] && SYSNUM=14
+	SYSTEM=/dev/mmcblk0p$SYSNUM
+	[ -b "$SYSTEM" ] || bb mknod -m 600 "$SYSTEM" b 179 "$SYSNUM" 2>/dev/null || true
+fi
+
+# mount_fireos: Fire OS's system at MNT, read-only: ext4 on the eMMC, SquashFS on the 2019 Dot 3's NAND.
+mount_fireos() {
+	if [ -n "$UBI_VOL" ]; then
+		bb mount -t squashfs -o ro,nosuid,nodev,noexec "$SYSTEM" "$MNT" 2>/dev/null
+	else
+		bb mount -t ext4 -o ro,noatime,nosuid,nodev,noexec,noload "$SYSTEM" "$MNT" 2>/dev/null
+	fi
+}
 
 [ -L "$MNT" ] && bb rm -f "$MNT"
 bb mkdir -p -m 700 "$MNT"
 bb chmod 700 "$MNT"
 MNT_MADE=1
 
-if [ ! -b "$SYSTEM" ] || ! bb mount -t ext4 -o ro,noatime,nosuid,nodev,noexec,noload "$SYSTEM" "$MNT" 2>/dev/null; then
+if [ ! -b "$SYSTEM" ] || ! mount_fireos; then
 	echo "no Fire OS system on this unit" >&2
 	exit 5
 fi

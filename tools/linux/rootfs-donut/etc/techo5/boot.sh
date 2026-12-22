@@ -6,6 +6,11 @@
 # userdata, not the cache partition (32 MB here); Wi-Fi is Amazon's MT7668 SDIO modules and firmware,
 # adopted once from Fire OS's system partition, where the Dot 2 has its combo chip and wmtup; the USB
 # console has a Linux Foundation id; Bluetooth is not brought up yet.
+#
+# The Echo Dot 3 of 2019 (crumpet) is the same Dot with a 32-bit kernel and raw NAND in place of the eMMC, and
+# boots here too. Its ramdisk (init-crumpet) says which it is and hands /data and /store over mounted: one
+# UBIFS volume of TECHO5's own, Fire OS's system_b. It has no MISC to write to, so the try count is a file
+# in the store, and Fire OS's system is a SquashFS UBI volume.
 BB=/bin/busybox.static
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
@@ -49,6 +54,14 @@ $BB mount -t devpts devpts /dev/pts 2>/dev/null
 $BB mount -t tmpfs -o mode=1777,size=1m tmpfs /dev/shm 2>/dev/null
 # The initramfs wrote which slot this is into /run before switching; read it before the tmpfs hides it.
 SLOT=$($BB cat /run/techo5/slot 2>/dev/null)
+# Likewise which board this is, where it is not the Dot 3 of 2018 or the Input, and the flag with which the
+# 2019 one's ramdisk says it finishes an in-place update: the daemon's updater reads it from
+# /run/techo5/inplace and without it never stages one. Taken out of the slot as they are read: they live on
+# the slot's own disk under the tmpfs, where a later boot by another ramdisk must not find them.
+CRUMPET=
+[ "$($BB cat /run/techo5/board 2>/dev/null)" = crumpet ] && CRUMPET=1
+INPLACE=$($BB cat /run/techo5/inplace 2>/dev/null)
+$BB rm -f /run/techo5/board /run/techo5/inplace
 # 0755, not the 1777 a tmpfs gets without a mode: root's scripts and the daemon use fixed names in
 # /run (the DHCP script, pid files), and the root filesystem runs users other than root (TECHO5's
 # feature/addons).
@@ -66,6 +79,7 @@ $BB mkdir -p /run/techo5
 # user left would be written through as root.
 $BB chmod 700 /run/techo5
 [ -n "$SLOT" ] && echo "$SLOT" > /run/techo5/slot
+[ -n "$INPLACE" ] && echo "$INPLACE" > /run/techo5/inplace
 
 $BB --install -s 2>/dev/null
 for t in slotctl wifi-set to-twrp techo5-net; do $BB ln -sfn /usr/local/sbin/$t /usr/sbin/$t; done
@@ -74,15 +88,94 @@ for t in slotctl wifi-set to-twrp techo5-net; do $BB ln -sfn /usr/local/sbin/$t 
 SYSNUM=13
 [ "$($BB sed -n 's/.*androidboot.slot_suffix=_\([ab]\).*/\1/p' /proc/cmdline)" = b ] && SYSNUM=14
 SYSTEM=/dev/mmcblk0p$SYSNUM
-$BB mknod -m 600 $MISC b 179 8 2>/dev/null
-$BB mknod -m 600 $RECOVERY b 179 12 2>/dev/null
-$BB mknod -m 600 $SYSTEM b 179 $SYSNUM 2>/dev/null
-$BB mknod -m 600 $DATA b 179 16 2>/dev/null
+SYSNAME=system_$SYSNUM
+if [ -n "$CRUMPET" ]; then
+	# Slot A is Fire OS's, whichever slot this boot came from.
+	SYSNAME=system_a
+else
+	$BB mknod -m 600 $MISC b 179 8 2>/dev/null
+	$BB mknod -m 600 $RECOVERY b 179 12 2>/dev/null
+	$BB mknod -m 600 $SYSTEM b 179 $SYSNUM 2>/dev/null
+	$BB mknod -m 600 $DATA b 179 16 2>/dev/null
+fi
 $BB mdev -s
 echo 7 4 1 7 > /proc/sys/kernel/printk
 
 say() { echo "techo5-donut boot: $*"; }
-say "slot $($BB cat /run/techo5/slot 2>/dev/null) release $($BB cat /etc/techo5-release 2>/dev/null)"
+say "slot $($BB cat /run/techo5/slot 2>/dev/null) release $($BB cat /etc/techo5-release 2>/dev/null)${CRUMPET:+ on crumpet}"
+
+# mount_system: Fire OS's system, read-only at /android; umount_system lets go of it. On the 2019 Dot 3 it
+# is a SquashFS on a UBI volume, which a ubiblock device (echod's own, cmd/internal/ubiblock) lets us mount
+# and leave as it was.
+SYSVOL=
+mount_system() {
+	local d i=0
+	if [ -z "$CRUMPET" ]; then
+		$BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null
+		return
+	fi
+	SYSVOL=
+	for d in /sys/class/ubi/ubi*_*; do
+		[ "$($BB cat $d/name 2>/dev/null)" = "$SYSNAME" ] && SYSVOL=${d##*/}
+	done
+	[ -n "$SYSVOL" ] || return 1
+	[ -e /dev/$SYSVOL ] || $BB mdev -s
+	d=/dev/ubiblock${SYSVOL#ubi}
+	[ -e /sys/block/${d#/dev/} ] || /usr/local/bin/echod ubiblock create /dev/$SYSVOL || return 1
+	while [ $i -lt 5 ] && [ ! -b $d ]; do $BB mdev -s; $BB sleep 1; i=$((i + 1)); done
+	$BB mount -t squashfs -o ro $d /android 2>/dev/null && return 0
+	/usr/local/bin/echod ubiblock remove /dev/$SYSVOL
+	return 1
+}
+umount_system() {
+	$BB umount /android
+	[ -z "$CRUMPET" ] || /usr/local/bin/echod ubiblock remove /dev/$SYSVOL
+}
+
+# tries_set <text>: the 2019 Dot 3's try count, a file in the store, written under the short boot lock (the
+# one slotctl next and commit take), best effort: a lock held for 3 seconds, or no flock, only costs a
+# warning. As on the Echo Dot 5th gen.
+tries_set() {
+	(
+		if ( : >> $S/.update.lock.boot ) 2>/dev/null; then
+			exec 8>> $S/.update.lock.boot
+			_n=0
+			while :; do
+				$BB flock -x -n 8 2>/dev/null && break
+				_r=$?
+				_n=$((_n + 1))
+				if [ "$_r" -eq 127 ] || [ "$_n" -gt 3 ]; then
+					echo "tries: warning: the boot lock is not available; writing the counter without it" >&2
+					break
+				fi
+				$BB sleep 1
+			done
+		fi
+		echo "$1" > $S/tries.tmp && $BB mv -f $S/tries.tmp $S/tries
+	)
+}
+
+# keep_rescue_net: wpa_supplicant and the libraries it loads kept in the store, for the rescue of the 2019
+# Dot 3's ramdisk, which has no room for them (build-crumpet-image.py). Hard links to this slot's files, which
+# take no room and outlive the slot; made by the slot's path in the store, since / is another mount of the same
+# volume and a link may not cross mounts. A copy where no link can be made. Only what differs is written.
+keep_rescue_net() {
+	local f r t d=$S/rescue-net n=0
+	$BB mkdir -p $d
+	for f in /sbin/wpa_supplicant /sbin/wpa_cli \
+		$(/lib/ld-musl-armhf.so.1 --list /sbin/wpa_supplicant 2>/dev/null | $BB sed -n 's/.* => \(\/usr\/lib\/[^ ]*\) .*/\1/p'); do
+		t=$d/${f##*/}
+		r=$S/slots/$SLOT$($BB readlink -f "$f")
+		[ -f "$r" ] && [ "$($BB stat -c %i "$r")" = "$($BB stat -c %i "$t" 2>/dev/null)" ] && continue
+		$BB rm -f "$t.tmp"
+		if ! { $BB cmp -s "$f" "$r" && $BB ln "$r" "$t.tmp" 2>/dev/null; }; then
+			$BB cmp -s "$f" "$t" && continue
+			$BB cp -L "$f" "$t.tmp" && $BB chmod 755 "$t.tmp" || continue
+		fi
+		$BB mv -f "$t.tmp" "$t" && n=$((n + 1))
+	done
+	[ $n -gt 0 ] && { $BB sync; say "rescue's wpa_supplicant kept in the store: $n files"; }
+}
 
 # --- Userdata first: the store is on it.
 # commit=60: ext4 commits its journal every 60 s rather than every 5 s. eMMC wears with what is written
@@ -92,6 +185,7 @@ say "slot $($BB cat /run/techo5/slot 2>/dev/null) release $($BB cat /etc/techo5-
 # lose up to 60 s of writes nothing synced, such as routine log lines. No lazytime: the Dot 2's 3.18
 # kernel does not know it. A userdata already mounted without it is remounted with it, and a mount
 # that refuses it is made again with the options it had before.
+if [ -z "$CRUMPET" ]; then
 [ -r /lib/techo5-fsck.sh ] && . /lib/techo5-fsck.sh && t5_fsck_dev "$DATA"
 { $BB mount -t ext4 -o noatime,commit=60 $DATA /data 2>/dev/null ||
 	$BB mount -t ext4 -o noatime $DATA /data 2>/dev/null; } && $BB mkdir -p /data/techo5-linux
@@ -107,6 +201,7 @@ if [ -f /data/techo5-linux/fsck-next-boot ] && command -v e2fsck >/dev/null 2>&1
 fi
 [ -d /data/techo5-linux ] && command -v t5_fsck_flush_log >/dev/null 2>&1 && t5_fsck_flush_log /data/techo5-linux
 $BB grep -q ' /data ext4 .*commit=60' /proc/mounts || $BB mount -o remount,noatime,commit=60 /data 2>/dev/null
+fi
 say "userdata $([ -d /data/techo5-linux ] && echo mounted || echo unavailable)"
 [ ! -L /data/techo5-linux ] && $BB chmod 700 /data/techo5-linux 2>/dev/null
 # And the logs in it are root's alone too, whatever made them before; links left there go.
@@ -117,7 +212,7 @@ done
 # The installer makes the store from TWRP, where all of it came out writable by every user (#75):
 # on the Dot 3 and the Input it sits on userdata (/data is 0771), so only root may enter or write it.
 [ ! -L $STOREDIR ] && $BB chmod 700 $STOREDIR 2>/dev/null
-$BB mount --bind $STOREDIR /store 2>/dev/null
+$BB grep -q ' /store ' /proc/mounts || $BB mount --bind $STOREDIR /store 2>/dev/null
 lock_store() {
 	local p
 	for p in $S/slots/*.state; do
@@ -128,6 +223,7 @@ lock_store() {
 	for p in /store $S $S/slots $S/slots/a $S/slots/b $S/firmware $S/firmware/* \
 		$S/modules $S/modules/* $S/audio-algorithms $S/audio-algorithms/* \
 		$S/vendor-wake $S/vendor-wake/* \
+		$S/rescue-net $S/rescue-net/* $S/tries \
 		$S/linux.img $S/linux-prev.img $S/twrp.img $S/back-to-linux.sh \
 		$S/.techo5-store $S/active $S/slots/*.state; do
 		[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod go-w "$p" 2>/dev/null
@@ -205,6 +301,7 @@ if [ -d $g ]; then
 	echo "TECHO5" > $g/iManufacturer 2>/dev/null
 	case "$($BB tr -d '\000 ' < /proc/idme/device_type_id 2>/dev/null)" in
 	A1JJ0KFC4ZPNJ3) echo "Echo Input Linux" > $g/iProduct 2>/dev/null ;;
+	A1RABVCI4QCIKC) echo "Echo Dot 3 2019 Linux" > $g/iProduct 2>/dev/null ;;
 	*) echo "Echo Dot 3 Linux" > $g/iProduct 2>/dev/null ;;
 	esac
 	sn=$($BB sed -n 's/.*androidboot.serialno=\([^ ]*\).*/\1/p' /proc/cmdline)
@@ -229,13 +326,13 @@ FW=$S/firmware
 MODS=$S/modules
 if [ -d $S ] && { [ ! -e $FW/WIFI_RAM_CODE_MT7668.bin ] || [ ! -e $MODS/wlan_mt76x8_sdio.ko ]; }; then
 	$BB mkdir -p $FW $MODS
-	if $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
+	if mount_system; then
 		$BB cp /android/system/vendor/firmware/* $FW/ 2>/dev/null
 		for m in wlan_mt76x8_sdio_prealloc wlan_mt76x8_sdio btmtksdio; do
 			$BB cp /android/system/lib/modules/$m.ko $MODS/ 2>/dev/null
 		done
-		$BB umount /android
-		say "Wi-Fi driver and firmware adopted from system_$SYSNUM: $($BB ls $FW $MODS | $BB tr '\n' ' ')"
+		umount_system
+		say "Wi-Fi driver and firmware adopted from $SYSNAME: $($BB ls $FW $MODS | $BB tr '\n' ' ')"
 	else
 		say "no system partition to adopt the Wi-Fi driver from"
 	fi
@@ -299,22 +396,22 @@ if [ -n "$need_aa" ] || [ -n "$need_vw" ]; then
 		$BB rm -rf $AA.new
 		$BB mkdir -p $AA.new
 	fi
-	if $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
+	if mount_system; then
 		[ -n "$need_aa" ] && $BB cp /android/system/vendor/etc/audio-algorithms/* $AA.new/ 2>/dev/null
 		[ -n "$need_vw" ] && adopt_vendor_wake /android/system
-		$BB umount /android
+		umount_system
 	elif [ -n "$need_vw" ]; then
-		say "vendor-wake: system_$SYSNUM would not mount"
+		say "vendor-wake: $SYSNAME would not mount"
 	fi
 	if [ -n "$need_aa" ]; then
 		if [ -e $AA.new/AFE.cfg ]; then
 			$BB rm -rf $AA
 			$BB mv $AA.new $AA
 			$BB sync
-			say "audio coefficients adopted from system_$SYSNUM: $($BB ls $AA | $BB wc -l) files"
+			say "audio coefficients adopted from $SYSNAME: $($BB ls $AA | $BB wc -l) files"
 		else
 			$BB rm -rf $AA.new
-			say "no audio coefficients on system_$SYSNUM: the speaker plays untuned"
+			say "no audio coefficients on $SYSNAME: the speaker plays untuned"
 		fi
 	fi
 	lock_store
@@ -327,6 +424,9 @@ if [ -e $AA/AFE.cfg ]; then
 	done
 	say "audio coefficients at /vendor/etc/audio-algorithms"
 fi
+
+# The 2019 Dot 3's driver comes up with the chip's own address, the same on every unit: the unit's is in idme.
+[ -n "$CRUMPET" ] && [ -e /sys/class/net/wlan0 ] && /usr/local/sbin/techo5-wlan-mac > /dev/null
 
 # --- The network: the one set with wifi-set, or the one Fire OS saved (usr/local/sbin/techo5-net).
 # T5_V6_EARLY: on a network with no IPv4 at all, stop waiting for a lease once it is plainly IPv6 only
@@ -399,15 +499,19 @@ fi
 # build-bt-modules.sh): with them btbridge turns /dev/stpbt into hci0 through /dev/vhci, and BlueZ,
 # bluez-alsa and echod's BLE proxy run on hci0 as on the Dot 2 (usr/local/sbin/techo5-bt). Without
 # them echod's BLE proxy reads /dev/stpbt itself.
+# The 2019 Dot 3's kernel is 32-bit and takes modules of its own.
+BTMODS=/usr/lib/techo5/modules${CRUMPET:+/crumpet}
 if [ -e $MODS/btmtksdio.ko ] && [ -e /sys/class/net/wlan0 ]; then
 	$BB insmod $MODS/btmtksdio.ko 2>/dev/null
 	i=0
 	while [ $i -lt 10 ] && [ ! -e /dev/stpbt ]; do $BB mdev -s; $BB sleep 1; i=$((i + 1)); done
 	say "bluetooth radio $([ -e /dev/stpbt ] && echo up || echo missing)"
-	if [ -e /dev/stpbt ]; then
+	if [ -e /dev/stpbt ] && [ ! -e $BTMODS/bluetooth.ko ]; then
+		say "bluetooth: no stack for this kernel in the image: BLE only, and no Bluetooth audio"
+	elif [ -e /dev/stpbt ]; then
 		# rfcomm: the Echo Wall Clock talks over an RFCOMM socket (techo5-dot#117).
 		for m in cmac bluetooth hci_vhci rfcomm; do
-			$BB insmod /usr/lib/techo5/modules/$m.ko 2>/dev/null || say "bluetooth: $m.ko did not load"
+			$BB insmod $BTMODS/$m.ko 2>/dev/null || say "bluetooth: $m.ko did not load"
 		done
 		$BB mdev -s
 		if [ -e /dev/vhci ]; then
@@ -441,7 +545,13 @@ say "ready at $($BB date)"
 	done
 	if [ -n "$healthy" ]; then
 		/usr/local/sbin/slotctl commit > /dev/kmsg 2>&1
-		printf 'TECHO5-TRIES 0 healthy\n' | $BB dd of=$MISC bs=512 seek=14 count=1 conv=notrunc,sync 2>/dev/null
+		if [ -n "$CRUMPET" ]; then
+			tries_set "0 healthy"
+			keep_rescue_net
+			$BB sync
+		else
+			printf 'TECHO5-TRIES 0 healthy\n' | $BB dd of=$MISC bs=512 seek=14 count=1 conv=notrunc,sync 2>/dev/null
+		fi
 		echo "techo5-donut boot: healthy; slot committed, try count reset" > /dev/kmsg
 	else
 		case "$($BB cat $S/slots/$SLOT.state 2>/dev/null)" in

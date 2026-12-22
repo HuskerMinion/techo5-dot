@@ -2,6 +2,12 @@
 # to-android: boot Fire OS once more, from a running slot. Every Linux boot asks for the next one to be
 # Linux too (the initramfs's init); this clears that request, so the next boot is Android's and it stays
 # there until recovery is asked for again (adb reboot recovery).
+if [ "$(tr -d '\000 ' < /proc/idme/device_type_id 2>/dev/null)" = A1RABVCI4QCIKC ]; then
+	# The 2019 Dot 3's loader takes the slot from misc, which TECHO5 never writes.
+	echo "On this Dot, Fire OS comes back from a computer: hold the Action button as it powers on, start"
+	echo "the installer's rescue system and select slot A (docs/install-crumpet.md)."
+	exit 1
+fi
 if [ "$1" != --yes ]; then
 	echo "This reboots into Fire OS, which stays until 'adb reboot recovery'. Run 'to-android --yes'."
 	exit 1

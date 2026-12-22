@@ -72,6 +72,9 @@ part() {
 # options if it is refused. No fsck before it, unlike the Echo Dot 3rd gen's boot.sh: this userdata is
 # Fire OS's own, and repairs to it are left to Fire OS.
 DATA_UP=
+# The kernel finds the eMMC in the background: wait for it, 10 s at most.
+n=0
+until part userdata > /dev/null || [ $n -ge 10 ]; do $BB sleep 1; n=$((n + 1)); done
 if vol=$(part userdata) && { $BB mount -t ext4 -o noatime,commit=60 $vol /data 2>/tmp/data.err ||
 	$BB mount -t ext4 -o noatime $vol /data 2>/tmp/data.err; }; then
 	DATA_UP=1

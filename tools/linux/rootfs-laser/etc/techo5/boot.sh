@@ -492,7 +492,8 @@ fi
 # other keeps both. Before the daemon starts, which looks for the sensor once.
 LIGHT_IRQS=/proc/interrupts
 LIGHT_DRIVER=/sys/bus/i2c/drivers/tsl2x7x
-light_irqs() { $BB awk '/TSL2X7X_event/ { print $2; exit }' "$LIGHT_IRQS" 2>/dev/null; }
+# Every core's column is added up: the interrupt may be taken on either.
+light_irqs() { $BB awk '/TSL2X7X_event/ { n = 0; for (i = 2; $i ~ /^[0-9]+$/; i++) n += $i; print n; exit }' "$LIGHT_IRQS" 2>/dev/null; }
 light_sensor_check() {
 	[ -e "$LIGHT_DRIVER/2-0039" ] || return 0
 	was=$(light_irqs)

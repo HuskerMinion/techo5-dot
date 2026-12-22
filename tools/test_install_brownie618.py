@@ -9,6 +9,7 @@ untested. Power cuts are injected at every write. Inputs are made up here and pi
 address is nohost.invalid.
 """
 import contextlib
+import copy
 import hashlib
 import importlib.util
 import io
@@ -35,7 +36,7 @@ LOCK_CMD = 'sh -c '
 LOCK_PRE = ('(umask 077; : >>%s) && exec 7< %s || exit 3; t=0; while ! flock -x -n 7; do t=$((t+1)); [ $t -le %d ] || exit 3; sleep 1; done; export T5_LOCK_FD=7; '
             'printf T5LOCK; ' % (inst.sq(inst.LOCK), inst.sq(inst.LOCK), inst.LOCK_WAIT))
 S = inst.STORE
-SIZES = {'uboot_a': 4096, 'uboot_b': 8192, 'tee1': 4096, 'tee2': 4096, 'idme_nand': 4096, 'persist': 4096,
+SIZES = {'uboot_a': 8192, 'uboot_b': 8192, 'tee1': 4096, 'tee2': 4096, 'idme_nand': 4096, 'persist': 4096,
          'misc': inst.MISC_BYTES, 'boot_a': 8192, 'boot_b': 16384, 'system_a': 4096, 'system_b': 32768,
          'cache': 4096, 'userdata': 8192}
 GOOD_DMESG = 'ubi0: attached mtd7\nmtd: ecc_strength 12\n'
@@ -99,6 +100,38 @@ PAYLOAD = sqfs(3000, 'payload').ljust(4096, b'\0')
 UBOOT618 = fit(4000, 'U618').ljust(4096, b'\0')
 BOOT618 = fit(9000, 'K618')
 IMAGE618 = sqfs(12000, 'rootfs618')
+
+
+def boot_fdt(ramdisk, kernel=b'amazon kernel', default=b'brownie-mt8512-nand-recovery', bad_hash=False):
+    """A small real FDT with the nodes of a 4.9 boot image that the slot A check reads."""
+    names, body = bytearray(), bytearray()
+
+    def prop(k, v):
+        at = len(names)
+        names.extend(k + b'\0')
+        body.extend(struct.pack('>3I', 3, len(v), at) + v + b'\0' * (-len(v) % 4))
+
+    def node(n, *inside):
+        body.extend(struct.pack('>I', 1) + n + b'\0' + b'\0' * (-(len(n) + 1) % 4))
+        for f in inside:
+            f()
+        body.extend(struct.pack('>I', 2))
+
+    def image(n, data, h):
+        return lambda: node(n, lambda: prop(b'data', data), lambda: node(b'hash-1', lambda: prop(b'algo', b'sha256\0'), lambda: prop(b'value', h)))
+    rh = b'\0' * 32 if bad_hash else hashlib.sha256(ramdisk).digest()
+    node(b'', lambda: node(b'images', image(b'kernel-1', kernel, hashlib.sha256(kernel).digest()), image(b'ramdisk-1', ramdisk, rh)),
+         lambda: node(b'configurations', lambda: prop(b'default', default + b'\0')))
+    body.extend(struct.pack('>I', 9))
+    st, ss = 56, 56 + len(body)
+    n = ss + len(names)
+    h = struct.pack('>10I', 0xd00dfeed, n, st, ss, 40, 17, 16, 0, len(names), len(body)) + b'\0' * 16
+    return (h + bytes(body) + bytes(names)).ljust(inst.align(n), b'\0')
+
+
+T5_BOOT_B = boot_fdt(b'K49 ramdisk, updated')
+T5_BOOT_A = boot_fdt(b'K49 ramdisk, as installed')
+UBIFS = b'\x31\x18\x10\x06'
 
 
 class PowerCut(BaseException):
@@ -184,6 +217,10 @@ class FakeUnit:
         self.damage_copy = False
         self.torn_at = 'empty'      # where a cut lands inside MOVE_B_TO_A: empty, copy or state
         self.two = False
+        self.t5only = False         # slot b is on system_a while the marker says so
+        self.on_system_a = {}       # what system_a's file system holds: hidden unless it is mounted over slots/b
+        self.under_b = {}           # what userdata's slots/b holds while system_a is mounted over it
+        self.b_used_kb = 60000
 
     def second_slot(self, active='b', a_state=b'good\n', b_state=b'good\n'):
         """As updates from Home Assistant leave a unit: two trees, one of them running."""
@@ -196,6 +233,32 @@ class FakeUnit:
         self.fs[S + '/active'] = active.encode() + b'\n'
         self.slot, self.two = active, True
         return self
+
+    def techo5_only(self, active='b', boot_a=T5_BOOT_A, under=None):
+        """As techo5-only and two updates from Home Assistant leave a unit."""
+        self.second_slot(active)
+        self.fs[S + '/slot-volumes'] = b''
+        self.fs[S + '/slots/b.flash'] = b'123\n'
+        self.set_vol('boot_b', T5_BOOT_B)
+        self.set_vol('boot_a', boot_a)
+        self.set_vol('uboot_a', UBOOT49)
+        self.set_vol('system_a', UBIFS + b'the other release')
+        self.t5only = self.slot_b_mount = True
+        self.on_system_a = self.tree('b')
+        self.under_b = dict(under or {})
+        return self
+
+    def remount(self):
+        """init-brownie at a start: system_a over slots/b only while the marker is there."""
+        want = S + '/slot-volumes' in self.fs and self.running == '49'
+        if self.slot_b_mount:
+            self.on_system_a = self.tree('b')
+        else:
+            self.under_b = self.tree('b')
+        self.drop(S + '/slots/b')
+        for k, v in (self.on_system_a if want else self.under_b).items():
+            self.fs[S + '/slots/b/' + k] = v
+        self.slot_b_mount = want
 
     def tree(self, x):
         base = S + '/slots/%s/' % x
@@ -223,9 +286,9 @@ class FakeUnit:
         if self.torn & {'uboot_b', 'boot_b'}:
             return 'dead'
         if u is None or k is None or bytes(self.vols['uboot_b'][8:11]) not in (b'U49', b'U61') or \
-                bytes(self.vols['boot_b'][8:11]) not in (b'K49', b'K61'):
+                not (bytes(self.vols['boot_b'][8:11]) in (b'K49', b'K61') or b'K49' in self.vols['boot_b']):
             return 'dead'
-        if bytes(self.vols['boot_b'][8:11]) == b'K49':
+        if b'K49' in self.vols['boot_b']:
             return '49'
         meta = self.fs.get(S + '/slots/b.meta')
         if meta is None or self.fs.get(S + '/slots/b.state') != b'good\n':
@@ -237,6 +300,8 @@ class FakeUnit:
         self.running = self.boot_decision()
         self.hold = False
         self.mounted = False
+        if self.t5only:
+            self.remount()
         if self.running == '49':
             self.fs[S + '/tries'] = b'0 healthy\n'
             act = self.fs[S + '/active'].decode().strip()
@@ -482,12 +547,19 @@ class FakeUnit:
             for p in m.groups():
                 self.step(('rm', (p,)), lambda: self.drop(p))
             return 0, b''
-        one = {inst.MOVE_B_TO_A: 'move', inst.DROP_B: 'drop-b'}.get(script)
+        one = {inst.MOVE_B_TO_A: 'move', inst.MOVE_VOL_B_TO_A: 'move', inst.DROP_B: 'drop-b', inst.RETIRE: 'retire',
+               inst.TWO_SLOTS: 'two-slots'}.get(script)
         if one:
-            run = 'a' if one == 'drop-b' else 'b'
+            run = 'b' if one == 'move' else 'a'
             st = self.fs.get
             if self.slot != run or st(S + '/active') != run.encode() + b'\n' or st(S + '/slots/%s.state' % run) != b'good\n':
                 return 68, b''              # the scripts' own check; test_the_real_shell_scripts runs the real one
+            if one == 'drop-b' and self.slot_b_mount:
+                return 69, b''              # never rm -rf on system_a
+            if one == 'move':
+                assert self.slot_b_mount == (script == inst.MOVE_VOL_B_TO_A), 'hard links across two file systems'
+            if one in ('retire', 'two-slots'):
+                return self.marker_script(one)
             self.writes.append(('slot', one))
             cut = self.tick('slot')
             if cut == 'before':
@@ -549,6 +621,37 @@ class FakeUnit:
             return self.vol_write(name, int(m.group(1)), data)
         raise AssertionError('the installer sent a locked write the fake does not know: %r' % script[:160])
 
+    def marker_script(self, one):
+        """RETIRE and TWO_SLOTS, each change with its own place to lose power; the real shell runs in test_the_real_marker_scripts."""
+        k, sl, mark = inst.KEPT_49, S + '/slots/', S + '/slot-volumes'
+
+        def cp(names, src, dst):
+            for n in names:
+                if src + n in self.fs:
+                    self.fs[dst + n] = self.fs[src + n]
+        if one == 'retire':
+            if mark in self.fs:
+                self.step(('slot', one), lambda: self.drop(k))
+
+                def keep():
+                    cp(('b.state', 'b.flash'), sl, k + '/')
+                    self.fs[k + '/slot-volumes'] = b''
+                self.step(('keep', k), keep)
+                self.step(('rm', (mark,)), lambda: self.drop(mark))
+            if not self.has(k):
+                return 9, b''
+            self.step(('rm', (sl + 'b.state',)), lambda: self.drop(sl + 'b.state'))
+            self.step(('rm', (sl + 'b.flash',)), lambda: self.drop(sl + 'b.flash'))
+            return 0, b''
+        if mark not in self.fs:
+            if not self.has(k + '/slot-volumes'):
+                return 9, b''
+            for n in ('b.state', 'b.flash'):
+                self.step(('store', sl + n), lambda: cp((n,), k + '/', sl))
+            self.step(('store', mark), lambda: self.fs.__setitem__(mark, b''))
+        self.step(('rm', (k,)), lambda: self.drop(k))
+        return 0, b''
+
     def dispatch(self, cmd, data, shield):
         if cmd.startswith(LOCK_CMD):
             return self.locked(cmd, data)
@@ -608,6 +711,8 @@ class FakeUnit:
             return str(len(self.fs[m.group(1)])) if m.group(1) in self.fs else (1, b'')
         if cmd.startswith('du -sk '):
             return str(self.s49_kb)
+        if cmd.startswith('df -k %s/slots/b ' % S):
+            return 'ubi0:system_a 100000 %d 30000 70%% /store/techo5/slots/b' % self.b_used_kb
         if cmd.startswith('df -k /data'):
             return 'ubi0:userdata 180000 1000 %d 2%% /data' % self.avail_kb
         if cmd.startswith('cd %s/slots/a && find' % S):
@@ -1095,7 +1200,7 @@ class PreflightRefusals(Base):
             self.done_state(u)
 
     def test_old_marker_never_cleared(self):
-        u = self.check(lambda u: u.fs.__setitem__(S + '/slot-volumes', b'system_b\n'), 'old marker')
+        u = self.check(lambda u: u.fs.__setitem__(S + '/slot-volumes', b'system_b\n'), 'is not in use there')
         self.assertIn(S + '/slot-volumes', u.fs)
 
     def test_inplace_pending(self):
@@ -1324,7 +1429,7 @@ class ReturnedState(Base):
         chk(lambda u: u.fs.__setitem__(S + '/slot-volumes-618', b'system_b\n'), 'stale')
         chk(lambda u: u.fs.__setitem__(S + '/update-618/txn', b'x'), 'stale')
         chk(lambda u: u.fs.__setitem__(S + '/slots/a.img', b'x'), 'stale')
-        chk(lambda u: u.fs.__setitem__(S + '/slot-volumes', b'x'), 'old marker')
+        chk(lambda u: u.fs.__setitem__(S + '/slot-volumes', b'x'), 'is not in use there')
 
     def test_original_backup_must_exist(self):
         import shutil
@@ -1800,6 +1905,301 @@ class OneSlot(Base):
         self.assertEqual(os.listdir(os.path.join(slots, 'b')), [])
         self.assertEqual(rt(os.path.join(slots, 'a/usr/bin/echod')), 'newusr/bin/echod')
         self.assertEqual(sh(inst.SPARE_PROBE), ['EMPTY', 'PLAIN'])
+
+
+class Techo5Only(Base):
+    """A unit techo5-only converted (U13): TECHO5 in both boot slots, slot b on system_a, no Fire OS."""
+
+    def steps(self, u):
+        return [n for k, n in u.writes if k == 'slot']
+
+    def after_a_cut(self, u, **kw):
+        """Run it again. Before the restart it was waiting for, it may ask for that restart, and must then finish."""
+        try:
+            self.quiet(u, **kw)
+        except Fail as e:
+            self.assertIn('estart the Dot', str(e))
+            u.power_cycle()
+            self.quiet(u, **kw)
+
+    def same_volumes(self, u, before):
+        self.assertEqual({n: bytes(v) for n, v in u.vols.items()}, before)
+
+    def test_both_root_slots_move_to_6_18(self):
+        for active, steps, boots in (('b', ['move', 'retire', 'drop-b'], 3), ('a', ['retire', 'drop-b'], 2)):
+            u = FakeUnit().techo5_only(active)
+            run, other, before = u.tree(active), u.tree('b'), self.snap(u)
+            self.quiet(u, one_slot=True)
+            self.assertEqual((self.steps(u), u.boots, u.slot, u.slot_b_mount), (steps, boots, 'a', False))
+            self.assertEqual((u.tree('a'), u.tree('b'), u.on_system_a), (run, {}, other))
+            self.assertNotIn(S + '/slot-volumes', u.fs)
+            self.assertNotIn(S + '/slots/b.state', u.fs)
+            self.assertEqual({k for k in u.fs if k.startswith(inst.KEPT_49)},
+                             {inst.KEPT_49 + '/' + n for n in ('slot-volumes', 'b.state', 'b.flash')})
+            self.gate_gone(u)
+            self.same_volumes(u, before)
+            self.quiet(u)
+            self.done_state(u)
+            self.a_untouched(u, before)
+            self.assertEqual(u.on_system_a, other)
+
+    def test_in_one_run(self):
+        for active in 'ab':
+            u = FakeUnit().techo5_only(active)
+            before = self.snap(u)
+            self.quiet(u)
+            self.done_state(u)
+            self.a_untouched(u, before)
+
+    def test_files_left_under_the_mount_go(self):
+        u = FakeUnit().techo5_only('a', under={'etc/old': b'x'})
+        self.quiet(u, one_slot=True)
+        self.assertEqual((u.tree('b'), u.slot_b_mount), ({}, False))
+        self.assertTrue(u.on_system_a)
+
+    def test_the_boot_images_may_differ_in_the_ramdisk_only(self):
+        self.quiet(FakeUnit().techo5_only(boot_a=T5_BOOT_B), dry_run=True)
+        self.quiet(FakeUnit().techo5_only(boot_a=T5_BOOT_A), dry_run=True)
+        for bad in (boot_fdt(b'K49', kernel=b'other kernel'), boot_fdt(b'K49', default=b'brownie-mt8512-nand'), boot_fdt(b'K49', bad_hash=True),
+                    T5_BOOT_A[:200], T5_BOOT_A + b'junk', T5_BOOT_A[:60] + b'\xee' * 8 + T5_BOOT_A[68:], b'boot_a__', b''):
+            u = FakeUnit().techo5_only(boot_a=bad)
+            fs = dict(u.fs)
+            self.refused(u, 'slot A')
+            self.assertEqual((self.steps(u), u.fs), ([], fs), bad[:20])
+
+    def test_each_other_rule_alone(self):
+        def chk(text, change, exc=Fail):
+            for kw in ({}, {'dry_run': True}):
+                u = FakeUnit().techo5_only()
+                change(u)
+                fs = dict(u.fs)
+                self.refused(u, text, exc=exc, **kw)
+                self.assertEqual((self.steps(u), self.vol_writes(u), {k: v for k, v in u.fs.items() if k != inst.GATE}), ([], [], fs), text)
+        chk('slot A', lambda u: u.vols['uboot_a'].__setitem__(100, 7))
+        chk('slot A', lambda u: u.vols['uboot_a'].__setitem__(-1, 0))
+        chk('slot A', lambda u: u.set_vol('system_a', b'hsqs'))
+        chk('is not in use there', lambda u: setattr(u, 'slot_b_mount', False))
+        chk('techo5-bootslot select b', lambda u: u.vols['misc'].__setitem__(slice(0, None), misc_record(0xBF, 0xBE)))
+        chk('waits for a restart', lambda u: u.fs.__setitem__(S + '/active', b'a\n'))
+        chk('give it five minutes', lambda u: u.fs.__setitem__(S + '/tries', b'1\n'))
+        chk('inplace', lambda u: u.fs.__setitem__(inst.INPLACE_PENDING, b'x'))
+        chk('storage not healthy', lambda u: setattr(u, 'bad_peb', '1'), exc=Freeze)
+        chk('audio chips', lambda u: setattr(u, 'chips', 'CHIPS\n'))
+
+    def test_dry_run_says_so_and_writes_nothing(self):
+        for active, text in (('b', 'two restarts'), ('a', 'one restart')):
+            u, out = FakeUnit().techo5_only(active), io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.run_inst(u, dry_run=True)
+            self.assertIn(text, out.getvalue())
+            self.assertEqual(u.writes, [])
+
+    def test_room_is_what_slot_b_takes_on_flash(self):
+        # 60000 KiB used on system_a and 8 MiB to spare; slot a's old tree (40000 KiB by du) counts for half
+        u = FakeUnit().techo5_only()
+        u.avail_kb = 60000 + 8192 - 20000 - 1
+        fs = dict(u.fs)
+        self.refused(u, 'nothing was removed', one_slot=True)
+        self.assertEqual((self.steps(u), u.fs), ([], fs))
+        u.avail_kb += 1
+        self.quiet(u, one_slot=True)
+
+    def test_a_bad_start_goes_back_to_b(self):
+        u = FakeUnit().techo5_only()
+        run, u.bad_a = u.tree('b'), True
+        self.refused(u, 'did not settle')
+        self.assertEqual((u.slot, u.slot_b_mount, u.tree('b'), self.steps(u)), ('b', True, run, ['move']))
+        self.assertIn(S + '/slot-volumes', u.fs)
+        self.gate_gone(u)
+
+    def test_a_cut_at_every_write_boots_and_a_rerun_finishes(self):
+        for active in 'ab':
+            clean = FakeUnit().techo5_only(active)
+            self.quiet(clean, one_slot=True)
+            for n in range(1, clean.nwrites + 1):
+                for how, at in (('before', None), ('torn', 'empty'), ('torn', 'copy'), ('torn', 'state'), ('after', None)):
+                    u = FakeUnit().techo5_only(active)
+                    run, other, before = u.tree(active), u.tree('b'), self.snap(u)
+                    u.cut, u.torn_at = (n, how), at
+                    with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(PowerCut):
+                        self.run_inst(u, one_slot=True)
+                    # the power stays on: only the installer's computer was lost, so the old mount is still there
+                    warm = copy.deepcopy(u)
+                    u.power_cycle()
+                    for v in (u, warm):
+                        v.cut = None
+                        self.assertEqual(v.tree(v.slot), run, (n, how))
+                        self.after_a_cut(v, one_slot=True)
+                        self.assertEqual((v.slot, v.slot_b_mount, v.tree('a'), v.tree('b'), v.on_system_a), ('a', False, run, {}, other), (n, how))
+                        self.assertEqual(v.fs[inst.KEPT_49 + '/b.state'], b'good\n', (n, how))
+                        self.assertNotIn(S + '/slot-volumes', v.fs)
+                        self.gate_gone(v)
+                        self.same_volumes(v, before)
+
+    def test_both_slots_come_back(self):
+        for active in 'ab':
+            u = FakeUnit().techo5_only(active)
+            run, other, before = u.tree(active), u.tree('b'), self.snap(u)
+            self.quiet(u, one_slot=True)
+            self.quiet(u, restore_two_slots=True)
+            self.assertEqual((u.slot, u.slot_b_mount, u.tree('a'), u.tree('b')), ('a', True, run, other))
+            self.assertEqual((u.fs[S + '/slots/b.state'], u.fs[S + '/slots/b.flash'], u.fs[S + '/slot-volumes']), (b'good\n', b'123\n', b''))
+            self.assertFalse(u.has(inst.KEPT_49))
+            self.gate_gone(u)
+            self.same_volumes(u, before)
+            self.quiet(u)                       # and it can still move
+            self.done_state(u)
+
+    def test_a_cut_while_they_come_back(self):
+        def one():
+            u = FakeUnit().techo5_only('a')
+            self.quiet(u, one_slot=True)
+            u.nwrites = 0
+            return u
+        clean = one()
+        self.quiet(clean, restore_two_slots=True)
+        for n in range(1, clean.nwrites + 1):
+            for how in ('before', 'after'):
+                u = one()
+                other, before = dict(u.on_system_a), self.snap(u)
+                u.cut = (n, how)
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(PowerCut):
+                    self.run_inst(u, restore_two_slots=True)
+                warm = copy.deepcopy(u)
+                u.power_cycle()
+                for v in (u, warm):
+                    v.cut = None
+                    self.assertEqual(v.slot, 'a')
+                    ahead = copy.deepcopy(v)            # the owner may also go on to 6.18 instead
+                    self.quiet(v, restore_two_slots=True)
+                    self.assertEqual((v.slot_b_mount, v.tree('b'), v.fs[S + '/slots/b.state']), (True, other, b'good\n'), (n, how))
+                    self.assertFalse(v.has(inst.KEPT_49))
+                    self.gate_gone(v)
+                    self.same_volumes(v, before)
+                    self.after_a_cut(ahead, one_slot=True)
+                    self.assertEqual((ahead.slot_b_mount, ahead.on_system_a), (False, other), (n, how))
+                    self.assertEqual(ahead.fs[inst.KEPT_49 + '/b.state'], b'good\n', (n, how))
+
+    def test_when_they_cannot_come_back(self):
+        def chk(text, change, exc=Fail):
+            u = FakeUnit().techo5_only('a')
+            self.quiet(u, one_slot=True)
+            change(u)
+            fs = dict(u.fs)
+            self.refused(u, text, exc=exc, restore_two_slots=True)
+            self.assertEqual({k: v for k, v in u.fs.items() if k != inst.GATE}, {k: v for k, v in fs.items() if k != inst.GATE}, text)
+            self.assertEqual(self.vol_writes(u), [])
+        chk('nothing to put back', lambda u: u.drop(inst.KEPT_49))
+        chk('system_a', lambda u: u.set_vol('system_a', b'hsqs'))
+        chk('slot b is in use', lambda u: u.fs.__setitem__(S + '/slots/b/etc/x', b'1'))
+        chk('active a', lambda u: u.fs.__setitem__(S + '/slots/a.state', b'bad\n'))
+        chk('tries', lambda u: u.fs.__setitem__(S + '/tries', b'2\n'))
+        chk('inplace', lambda u: u.fs.__setitem__(inst.INPLACE_PENDING, b'x'))
+        chk('return', lambda u: u.fs.__setitem__(inst.PHASE, b'armed\n'))
+        chk('runs 6.18', lambda u: setattr(u, 'running', '618'))
+        chk('already under way', lambda u: u.fs.__setitem__(inst.GATE, b'id=q\nowner=installer\ndirection=move\nstate=go\n'))
+        self.refused(FakeUnit(), 'nothing to put back', restore_two_slots=True)
+        u = FakeUnit().techo5_only('a')
+        self.quiet(u, one_slot=True)
+        n = len(u.writes)
+        self.quiet(u, restore_two_slots=True, dry_run=True)
+        self.assertEqual(len(u.writes), n)
+
+    def test_after_fire_os_is_back_in_slot_a(self):
+        u = FakeUnit()
+        u.fs[inst.KEPT_49 + '/slot-volumes'] = b''
+        self.quiet(u)
+        self.done_state(u)
+
+    def test_the_real_marker_scripts(self):
+        import subprocess
+        store = os.path.join(self.tmp, 'store')
+        slots, keep, mark = (os.path.join(store, n) for n in ('slots', 'techo5-only-49', 'slot-volumes'))
+        slotfile, mounts = os.path.join(self.tmp, 'slot'), os.path.join(self.tmp, 'mounts')
+        shells = [(['sh'], None)]
+        bb = os.environ.get('TECHO5_BUSYBOX')
+        if bb and os.access(bb, os.X_OK) and subprocess.run([bb, 'true'], stderr=subprocess.DEVNULL).returncode == 0:
+            applets = os.path.join(self.tmp, 'applets')
+            os.mkdir(applets)
+            for n in subprocess.run([bb, '--list'], stdout=subprocess.PIPE).stdout.decode().split():
+                os.symlink(bb, os.path.join(applets, n))
+            shells.append(([bb, 'sh'], dict(os.environ, PATH=applets)))
+        # as root, as on the unit: busybox's tar leaves setuid and sticky out for anyone else
+        unshare = __import__('shutil').which('unshare')
+        as_root = [unshare, '-r'] if unshare and subprocess.run([unshare, '-r', 'true'], stderr=subprocess.DEVNULL).returncode == 0 else []
+        special = bool(as_root) or os.geteuid() == 0
+        # slot b on another file system, as on the unit
+        far = tempfile.mkdtemp(prefix='t5-b618-', dir='/dev/shm') if os.path.isdir('/dev/shm') else None
+        if far:
+            self.addCleanup(lambda: __import__('shutil').rmtree(far, ignore_errors=True))
+
+        def put(p, t):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w') as fh:
+                fh.write(t)
+
+        def fill(b):
+            for f in ('usr/bin/echod', 'etc/conf', 'bin/busybox.static', '.ash_history', 'sbin/init', 'etc/techo5/boot.sh'):
+                put(os.path.join(b, f), 'new' + f)
+            os.chmod(os.path.join(b, 'sbin/init'), 0o4755 if special else 0o755)
+            os.link(os.path.join(b, 'usr/bin/echod'), os.path.join(b, 'usr/bin/btbridge'))
+            os.symlink('/nowhere', os.path.join(b, 'dangling'))
+            os.mkdir(os.path.join(b, 'tmp'))
+            os.chmod(os.path.join(b, 'tmp'), 0o1777 if special else 0o755)
+            for d, _, _ in os.walk(b):
+                if not d.endswith('tmp'):
+                    os.chmod(d, 0o755)
+        for shell, env in shells:
+            def sh(script, rc=0):
+                t = script.replace(S, store).replace('/run/techo5/slot', slotfile).replace('/proc/mounts', mounts)
+                self.assertEqual(subprocess.run(as_root + shell + ['-c', 'umask 022; ' + t], stdout=subprocess.PIPE, env=env).returncode, rc, script)
+
+            def state():
+                return {os.path.relpath(os.path.join(d, f), store): rt(os.path.join(d, f)) for d, _, fs in os.walk(store) for f in fs
+                        if os.path.relpath(d, store) in ('.', 'slots', 'techo5-only-49', 'techo5-only-49.new')}
+            __import__('shutil').rmtree(store, ignore_errors=True)
+            b = far or os.path.join(slots, 'b')
+            if far:
+                __import__('shutil').rmtree(far)
+                os.makedirs(slots)
+                os.mkdir(far)
+                os.symlink(far, os.path.join(slots, 'b'))
+            fill(b)
+            put(os.path.join(slots, 'a/etc/old'), 'old')
+            for f, t in ((mark, ''), (os.path.join(slots, 'a.state'), 'good\n'), (os.path.join(slots, 'b.state'), 'good\n'),
+                         (os.path.join(slots, 'b.flash'), '9\n'), (os.path.join(store, 'active'), 'b\n'), (slotfile, 'b\n'), (mounts, 'x %s/b ubifs\n' % slots)):
+                put(f, t)
+            sh(inst.RETIRE, 68)
+            sh(inst.TWO_SLOTS, 68)
+            # `find .` starts in the mounted root on the unit; here it is behind a link
+            sh(inst.MOVE_VOL_B_TO_A)
+            self.assertFalse(os.path.exists(os.path.join(slots, 'a/etc/old')))
+            st = [os.stat(os.path.join(slots, 'a/usr/bin', n)) for n in ('echod', 'btbridge')]
+            self.assertEqual(st[0].st_ino, st[1].st_ino)            # stored once, as in slot b
+            self.assertNotEqual((st[0].st_dev, st[0].st_ino), (os.stat(os.path.join(b, 'usr/bin/echod')).st_dev, os.stat(os.path.join(b, 'usr/bin/echod')).st_ino))
+            self.assertEqual((rt(os.path.join(slots, 'a.state')), rt(os.path.join(store, 'active'))), ('trial 2\n', 'a\n'))
+            self.assertEqual(os.stat(os.path.join(slots, 'a/sbin/init')).st_mode & 0o7777, 0o4755 if special else 0o755)
+            put(os.path.join(slots, 'a.state'), 'good\n')
+            put(slotfile, 'a\n')
+            sh(inst.DROP_B, 69)                                     # mounted: never emptied
+            self.assertTrue(os.path.exists(os.path.join(b, 'etc/conf')))
+            two = state()
+            put(os.path.join(keep, 'b.state'), 'stale\n')           # from an earlier time
+            sh(inst.RETIRE)
+            one = state()
+            self.assertEqual({k: v for k, v in one.items() if 'techo5-only' in k},
+                             {'techo5-only-49/slot-volumes': '', 'techo5-only-49/b.state': 'good\n', 'techo5-only-49/b.flash': '9\n'})
+            self.assertFalse(any(os.path.exists(p) for p in (mark, os.path.join(slots, 'b.state'), os.path.join(slots, 'b.flash'))))
+            sh(inst.RETIRE)
+            self.assertEqual(state(), one)
+            sh(inst.TWO_SLOTS)
+            self.assertEqual(state(), two)
+            sh(inst.TWO_SLOTS)
+            self.assertEqual(state(), two)
+            os.remove(mark)
+            sh(inst.TWO_SLOTS, 9)                                   # nothing kept, no marker: not guessed
+            sh(inst.RETIRE, 9)
+            self.assertTrue(os.path.exists(os.path.join(slots, 'b.state')))
 
 
 class LocksAndGate(Base):
@@ -2875,7 +3275,7 @@ class Rows59(Base):
 
 
 class Readers63(Base):
-    """6.3: the old marker name is never written, read as a sign of anything, or cleared by the installer."""
+    """6.3: on a unit that is not TECHO5 only, the old marker name is never written or cleared by the installer."""
 
     def test_only_the_new_marker_is_written(self):
         u = FakeUnit()
@@ -2888,7 +3288,7 @@ class Readers63(Base):
         make_original(self.backups, unit_id())
         u = FakeUnit(returned=True)
         u.fs[S + '/slot-volumes'] = b'system_b\n'
-        self.refused(u, 'old marker', choose_618=True)
+        self.refused(u, 'is not in use there', choose_618=True)
         self.assertIn(S + '/slot-volumes', u.fs)
 
     def test_the_4_9_boots_of_the_move_ignore_the_new_marker(self):

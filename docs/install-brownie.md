@@ -365,7 +365,8 @@ Your settings, Home Assistant key and Fire OS in slot A stay as they are. You ca
 
 ### Before you start
 
-- The Dot runs TECHO5 from `install-brownie.py`, is up to date, and still has Fire OS in slot A.
+- The Dot runs TECHO5 from `install-brownie.py` and is up to date. It can still have Fire OS in slot A, or be
+  [TECHO5 only](#techo5-only-optional). The TECHO5 only route hasn't run on a Dot yet.
 - SSH is on, and you have the key you installed it with.
 - Your computer has Python 3, `ssh` and about 300 MB free.
 - Plug the Dot in somewhere it can stay for half an hour. **Don't unplug it while the installer runs.** Losing power while it
@@ -407,7 +408,9 @@ To move to 6.18 again later, add `--choose-618` to the first command. It asks fo
 
 | What it says | What to do |
 |---|---|
-| Asks for `ONE-SLOT` | An update left TECHO5 in both of its slots. Type it, and the installer first tidies that up. It can take five minutes and a restart, and you can't roll back to the older version afterward. `--one-slot` does only this part. |
+| Asks for `ONE-SLOT` | An update left TECHO5 in both of its slots. Type it, and the installer first tidies that up. It can take five minutes and a restart, and you can't roll back to the older version afterward. `--one-slot` does only this part. On a TECHO5 only Dot it takes up to ten minutes and two restarts, and the older version stays where Fire OS was. |
+| Says a TECHO5 only Dot starts from boot slot A | Run `techo5-bootslot select b` on the Dot, restart it, wait five minutes and run the installer again. |
+| Your TECHO5 only Dot is on 4.9 and you want its second slot back | Run it with `--restore-two-slots`. The Dot restarts once. |
 | Asks for `USB-ONLY` | The Dot has no room to keep a way back to 4.9. If you go on, going back means a full reinstall over USB, and that hasn't been shown to work on a nearly full Dot. Free some space first if you can. |
 | Not enough room | Remove add-ons or logs from the Dot and run it again. |
 | `Add --release dot-v...` | A newer release came out after you started. Add what it says, so it finishes with the same files. |

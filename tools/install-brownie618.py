@@ -14,7 +14,7 @@ loader is made from the unit's own, on this computer.
 
 The unit must already run the standard TECHO5 4.9 install (install-brownie.py: 4.9 in slot B, stock Fire OS in
 slot A, TECHO5's root filesystem in the store on userdata) with SSH on, so that this computer can reach it as
-root with that key; or it must be a unit that went back from 6.18 to 4.9 and now chooses 6.18 again
+root with that key; or a unit techo5-only converted, started from boot slot B; or it must be a unit that went back from 6.18 to 4.9 and now chooses 6.18 again
 (--choose-618). Slot A (uboot_a, boot_a, system_a), tee1, tee2, idme_nand, persist and misc are never written.
 Keep the Dot plugged in from the first question to the end: a power cut in the middle of a write is the one
 thing this cannot guard against (the steps that need USB if they tear are named in docs/install-brownie.md).
@@ -26,6 +26,8 @@ What it does, each step checked before the next, stopping at the first thing not
 
   Before that, on a unit whose updates left it on its second slot, or with a release in both: the running release goes to
   slot a, the unit restarts from it once, and the other copy is removed (asked first; --one-slot does only this).
+  On a unit techo5-only converted (TECHO5 in both boot slots, slot b on system_a) the same step takes system_a out of use with
+  another restart. Its release stays on it, and --restore-two-slots puts it back in use on 4.9.
 
   0. checks   a lock and a gate on the unit first, then the read-only checks (state standard or returned-49,
               chip, volumes, health, space, slot A and the TEEs proved intact), the typed question, the backups
@@ -99,6 +101,7 @@ UBOOT_SLOT_LIMIT = 0xF8000           # 4 LEBs of 253,952 B
 BOOT_SLOT_LIMIT = 0xC1C000           # 12,697,600 B
 FIT_MAGIC = b'\xd0\x0d\xfe\xed'
 SQFS_MAGIC = b'hsqs'
+UBIFS_MAGIC = b'\x31\x18\x10\x06'
 MISC_BYTES = 0x3E000
 MISC_MAGIC_OFFSET = 0x360
 MISC_MAGIC = b'\x00ABB'
@@ -169,6 +172,8 @@ PHASE = RETURN_DIR + '/phase'
 RETURN_MODE = STORE + '/return-49-mode'
 CHOSE_49 = STORE + '/chose-4.9'
 INPLACE_PENDING = STORE + '/inplace.pending'
+# What a techo5-only unit's second root slot (on system_a) had in the store, for --restore-two-slots.
+KEPT_49 = STORE + '/techo5-only-49'
 # The store records the move reads and the abort puts back (relative to STORE). The first five are the
 # standard-layout ones; the last two are the 6.18 records a move adds.
 META_FILES = ('active', 'tries', 'slots/a.state', 'slots/b.state', 'slot-volumes', 'slot-volumes-618', 'slots/b.meta')
@@ -228,7 +233,22 @@ COMPARE_SLOTS = ('l() { ( cd $1 && find . -xdev -type d -exec stat -c "%f %u %g 
 TRY_A = ("printf 'trial 2\\n' > a.state.new && mv -f a.state.new a.state && sync && "
          "printf 'a\\n' > {s}/active.new && mv -f {s}/active.new {s}/active && sync").format(s=STORE)
 MOVE_B_TO_A = RUN_B + EMPTY_A + COPY_B_TO_A + COMPARE_SLOTS + TRY_A
-DROP_B = RUN_A + 'rm -f {s}/b.state {s}/b.flash && sync && rm -rf {s}/b && mkdir {s}/b && sync'.format(s=STORE + '/slots')
+# A techo5-only unit has slot b on another volume (system_a), where cp -al can't link and cp -a would store echod's own hard links
+# (btbridge) twice. tar keeps them; COMPARE_SLOTS then checks the result.
+MOVE_VOL_B_TO_A = RUN_B + EMPTY_A + '{ ( cd b && tar -cf - . ) | ( cd a && tar -xpf - ); } || exit 9; sync; ' + COMPARE_SLOTS + TRY_A
+B_MOUNTED = 'grep -q " %s/slots/b " /proc/mounts' % STORE
+# techo5-only's marker goes, so the next start leaves system_a alone. While the marker is there it decides and what was kept is
+# made again; once it is gone what was kept is never touched. A cut anywhere is finished by running it again.
+RETIRE = RUN_A + ('if [ -e {s}/slot-volumes ]; then rm -rf {k} {k}.new && sync && mkdir {k}.new || exit 9; '
+                  'for f in slots/b.state slots/b.flash slot-volumes; do [ ! -e {s}/$f ] || cp -p {s}/$f {k}.new/ || exit 9; done; '
+                  'sync && mv {k}.new {k} && sync && rm -f {s}/slot-volumes && sync || exit 9; fi; [ -e {k}/slot-volumes ] || exit 9; '
+                  'rm -f {s}/slots/b.state {s}/slots/b.flash && sync').format(s=STORE, k=KEPT_49)
+# The way back from RETIRE: the marker returns after the records, and what was kept goes last.
+TWO_SLOTS = RUN_A + ('if [ ! -e {s}/slot-volumes ]; then [ -e {k}/slot-volumes ] || exit 9; '
+                     'for f in b.state b.flash; do [ ! -e {k}/$f ] || {{ cp -p {k}/$f {s}/slots/$f.new && mv -f {s}/slots/$f.new {s}/slots/$f; }} || exit 9; done; '
+                     'sync && cp -p {k}/slot-volumes {s}/slot-volumes.new && mv -f {s}/slot-volumes.new {s}/slot-volumes && sync || exit 9; fi; '
+                     'rm -rf {k} && sync').format(s=STORE, k=KEPT_49)
+DROP_B = RUN_A + B_MOUNTED + ' && exit 69; ' + 'rm -f {s}/b.state {s}/b.flash && sync && rm -rf {s}/b && mkdir {s}/b && sync'.format(s=STORE + '/slots')
 # The gate goes only when the unit runs the slot it starts next and that slot is good, checked under the same lock as the removal.
 RELEASE_SETTLED = ('x=$(cat /run/techo5/slot) && [ "$(cat {s}/active)" = "$x" ] && [ "$(cat {s}/slots/$x.state)" = good ] || exit 68; '
                    'rm -rf {m} && sync && rm -f {g} && sync').format(s=STORE, m=MOVE_DIR, g=GATE)
@@ -375,6 +395,48 @@ def fit_length(head):
         return None
     n = struct.unpack('>I', head[4:8])[0]
     return n if 8 <= n <= BOOT_SLOT_LIMIT else None
+
+
+def fdt_props(data):
+    """{(node path, property): value} of a flattened device tree (a FIT is one), or None when it does not parse."""
+    try:
+        at, names = struct.unpack('>2I', data[8:16])
+        out, path = {}, []
+        while True:
+            token = struct.unpack('>I', data[at:at + 4])[0]
+            at += 4
+            if token == 1:
+                end = data.index(b'\0', at)
+                path.append(data[at:end].decode())
+                at = align(end + 1, 4)
+            elif token == 2:
+                path.pop()
+            elif token == 3:
+                size, name = struct.unpack('>2I', data[at:at + 8])
+                name = data[names + name:data.index(b'\0', names + name)].decode()
+                if at + 8 + size > len(data):
+                    return None
+                out['/'.join(path), name] = data[at + 8:at + 8 + size]
+                at = align(at + 8 + size, 4)
+            elif token == 9:
+                return out
+            elif token != 4:
+                return None
+    except (struct.error, ValueError, IndexError):
+        return None
+
+
+RAMDISK = ('/images/ramdisk-1', 'data')
+RAMDISK_HASH = ('/images/ramdisk-1/hash-1', 'value')
+
+
+def same_but_ramdisk(a, b):
+    """True when FIT a is a 4.9 boot image of TECHO5 that starts what b starts: build-brownie-image.py changes the ramdisk, its hash
+    and the default configuration of Amazon's image, so two of ours differ in the ramdisk and its hash only."""
+    a, b = fdt_props(a), fdt_props(b)
+    if not a or not b or RAMDISK not in a or a.get(RAMDISK_HASH) != hashlib.sha256(a[RAMDISK]).digest():
+        return False
+    return all(k in (RAMDISK, RAMDISK_HASH) or a.get(k) == b.get(k) for k in set(a) | set(b))
 
 
 def kernel_release(fit):
@@ -1825,7 +1887,8 @@ class Install(ReturnFront, UsbRoute):
         self.dl = None              # the downloaded 4.9 system of a wireless way back that needs one
         self.owns_gate = False      # this run opened the gate or took it over; only then may its clean-up remove it
         self.keep_trial = False     # the gate was taken over from another run, or this run put slot a on trial
-        self.slot_need = None       # None, 'drop-b' or 'move-to-a': what one_slot() has to do before the move
+        self.slot_need = None       # None, 'drop-b', 'move-to-a' or 'retire': what one_slot() has to do before the move
+        self.two_volumes = False    # slot b is on system_a (techo5-only), so one_slot() also retires that
         self.kind = None            # 'standard' or 'returned-49'
         self.mid = None             # the move id (gate, intent)
         self.gate_state = None
@@ -2011,14 +2074,39 @@ class Install(ReturnFront, UsbRoute):
                 v = self.vols[n]
                 seen[key] = length <= v['data'] and self.remote_sha(v['dev'], length) == want and self.ff_tail(v, length)
             return seen[key]
+        if self.exists(MARKER_OLD):
+            return self.techo5_a_check()
         for build, pins in STOCK_A.items():
             if all(matches(n, *pins[n]) for n in ('uboot_a', 'boot_a', 'system_a')):
                 self.info['fireos_build'] = build
                 note('slot A is stock Fire OS build %s' % build)
                 return
+        if self.exists(KEPT_49):
+            return self.techo5_a_check()
         fail('slot A is not the stock Fire OS of a build this installer knows (known builds: %s), so nothing is written. If '
              'your Fire OS is stock but another build, please report it with the build number from Settings; this moves units with a '
              'stock slot A only' % ', '.join(sorted(STOCK_A)))
+
+    def techo5_a_check(self):
+        """Slot A of a techo5-only unit (U13): TECHO5's 4.9 loader, a 4.9 boot image that differs from boot_b's in the ramdisk at most
+        (update-boot.py updates boot_b alone), and system_a holding the second root slot. It is the fallback and is never written."""
+        v = self.vols
+        n = self.image_length(v['uboot_a'])
+        if n is None or self.remote_sha(v['uboot_a']['dev'], n) != STANDARD_UBOOT_B_SHA256 or not self.ff_tail(v['uboot_a'], n):
+            fail('slot A does not hold TECHO5\'s own 4.9 loader (uboot_a); nothing was written')
+        fits = {}
+        for name in ('boot_a', 'boot_b'):
+            n = self.image_length(v[name])
+            if n is None or not self.ff_tail(v[name], n):
+                fail('%s does not hold a whole 4.9 boot image, so slot A cannot be checked; nothing was written' % name)
+            fits[name] = self.head(v[name], n)
+            if sha256_bytes(fits[name]) != self.remote_sha(v[name]['dev'], n):
+                freeze('%s: two reads differ' % name)
+        if not same_but_ramdisk(fits['boot_a'], fits['boot_b']):
+            fail('slot A does not hold a boot image of TECHO5 on 4.9 (boot_a); nothing was written')
+        if self.head(v['system_a'], 4) != UBIFS_MAGIC:
+            fail('slot A is not as techo5-only leaves it: system_a does not hold a root file system slot; nothing was written')
+        note('slot A is TECHO5 on 4.9 (TECHO5 only, no Fire OS)')
 
     def verify_misc(self, what):
         """misc is read and verified, never written: still the backed-up record, B still selected."""
@@ -2419,8 +2507,6 @@ class Install(ReturnFront, UsbRoute):
 
     def decide_kind(self, rec):
         """standard or returned-49, from the records (design 3). Anything else is refused with its reason."""
-        if rec['slot-volumes'] is not None:
-            fail('the store holds the old marker slot-volumes (a techo5-only or in-place layout); refused and never cleared')
         if self.exists(INPLACE_PENDING):
             fail('an in-place update is pending (inplace.pending); finish or remove it first')
         if self.exists(PHASE):
@@ -2430,6 +2516,8 @@ class Install(ReturnFront, UsbRoute):
                  'give it five minutes and run this again')
         if (rec['tries'] or '').strip() not in HEALTHY_TRIES:
             fail('tries reads %r, not "0 healthy": the last boot did not commit' % rec['tries'])
+        if rec['slot-volumes'] is not None:
+            fail('the store holds the old marker slot-volumes (a techo5-only or in-place layout); refused and never cleared')
         chose = self.exists(CHOSE_49)
         if not chose:
             if rec['slots/b.state'] is not None:
@@ -2439,9 +2527,10 @@ class Install(ReturnFront, UsbRoute):
 
     def spare_slot(self, rec, booted):
         """What the unit's updates left (5.0): None (slot a alone), 'drop-b' (it runs slot a and slot b holds another release)
-        or 'move-to-a' (it runs slot b). Only a settled unit counts: the slot it runs is the active one, good and healthy.
+        or 'move-to-a' (it runs slot b). With slot b on system_a (techo5-only, two_volumes): 'retire' or 'move-to-a'. Only a settled unit counts: the slot it runs is the active one, good and healthy.
         Everything else is None here and decide_kind refuses it with its reason."""
-        if rec['slot-volumes'] is not None or self.exists(INPLACE_PENDING) or self.exists(PHASE) or \
+        self.two_volumes = False
+        if self.exists(INPLACE_PENDING) or self.exists(PHASE) or \
                 (rec['tries'] or '').strip() not in HEALTHY_TRIES:
             return None
         if booted + '\n' != rec['active']:
@@ -2452,8 +2541,15 @@ class Install(ReturnFront, UsbRoute):
         out = self.sh(SPARE_PROBE, 'reading slot b').split()
         if len(out) != 2 or out[0] not in ('TREE', 'EMPTY') or out[1] not in ('MOUNT', 'PLAIN'):
             fail('could not read slot b')
+        marker = rec['slot-volumes'] is not None
+        if marker and out[1] != 'MOUNT':
+            fail('this Dot is set up as "TECHO5 only", but its second slot (system_a) is not in use there. Restart the Dot, give it five '
+                 'minutes and run this again; if it says the same, please report it. Nothing was changed')
         if out[1] == 'MOUNT':
-            fail('slot b is on a volume of its own (a techo5-only layout); refused')
+            if not marker and not self.exists(KEPT_49):
+                fail('slot b is on a volume of its own, but not as techo5-only sets it up; refused')
+            self.two_volumes = True         # without the marker: an earlier run retired it and was cut before the restart
+            return 'move-to-a' if booted == 'b' else 'retire'
         if booted == 'b':
             return 'move-to-a'
         return 'drop-b' if rec['slots/b.state'] is not None or out[0] == 'TREE' else None
@@ -2471,22 +2567,31 @@ class Install(ReturnFront, UsbRoute):
         """Bring the unit to slot a alone, on 4.9 and under the gate (5.0). Until the unit has started healthy from slot a, slot b
         is kept good and a is only on trial, so a cut or a bad start at any point goes back to b."""
         gate = ('opened', 'preflight')
-        lines = ['This Dot has TECHO5 in two slots, as updates from Home Assistant leave it. The move needs it in slot a only.']
-        if self.slot_need == 'move-to-a':
-            lines += ['The version it runs now goes to slot a, and the Dot restarts once. That takes about five minutes.']
-        lines += ['The other version on it is removed, so you can no longer roll back to that one.']
+        two, move = self.two_volumes, self.slot_need == 'move-to-a'
+        if two:
+            lines = ['This Dot is set up as "TECHO5 only", with a second slot where Fire OS was. The move needs TECHO5 in slot a only.',
+                     '%s the Dot restarts %s. That takes about %s minutes.'
+                     % (('The version it runs now goes to slot a, and', 'twice', 'ten') if move else ('For that', 'once', 'five')),
+                     'The other version stays where it is but is no longer used. On 4.9, --restore-two-slots brings it back.']
+        else:
+            lines = ['This Dot has TECHO5 in two slots, as updates from Home Assistant leave it. The move needs it in slot a only.']
+            if move:
+                lines += ['The version it runs now goes to slot a, and the Dot restarts once. That takes about five minutes.']
+            lines += ['The other version on it is removed, so you can no longer roll back to that one.']
         confirm_go(self.a.yes, lines, 'ONE-SLOT')
-        if self.slot_need == 'move-to-a':
+        if move:
             self.say('moving the running version to slot a')
-            df = self.sh('df -k /data | tail -1', 'reading free space').split()
-            if len(df) < 4 or not df[3].isdigit() or int(df[3]) * 1024 < ONE_SLOT_FREE:
-                fail('not enough free space on /data to put the running version in slot a (%d MiB needed). Both versions are still '
-                     'there; nothing was removed' % (ONE_SLOT_FREE // MIB))
+            avail, need = self.df_kb('/data', 3), ONE_SLOT_FREE
+            if two:         # a whole copy, less what slot a's old tree frees
+                need = self.df_kb(STORE + '/slots/b', 2) + ONE_SLOT_FREE - tree_credit(self.du_a() or 0)
+            if avail < need:
+                fail('not enough free space on /data to put the running version in slot a (%d MiB needed, %d MiB free). Both versions '
+                     'are still there; nothing was removed' % (need // MIB, avail // MIB))
             old = self.boot_id()
             if not old:
                 fail('could not read the boot id before the restart; nothing was changed')
             self.keep_trial = True
-            self.one_slot_write(MOVE_B_TO_A, 'putting the running version in slot a', gate)
+            self.one_slot_write(MOVE_VOL_B_TO_A if two else MOVE_B_TO_A, 'putting the running version in slot a', gate)
             if self.rd(STORE + '/slots/a.state') != 'trial 2\n' or self.rd(STORE + '/active') != 'a\n':
                 fail('slot a did not go on trial')
             self.say('restarting from slot a')
@@ -2502,17 +2607,52 @@ class Install(ReturnFront, UsbRoute):
                      '15 minutes, and run this again' % e)
             if not self.facts49() or self.rd(STORE + '/active') != 'a\n' or self.rd(STORE + '/slots/a.state') != 'good\n':
                 fail('the Dot did not settle on slot a; slot b was kept')
-        self.say('removing the other version (slot b)')
+        if two:
+            self.say('taking the second slot out of use')
+            self.one_slot_write(RETIRE, 'taking the second slot out of use', gate)
+            if self.rd(MARKER_OLD) is not None or not self.exists(KEPT_49):
+                fail('the second slot was not taken out of use')
+            self.restart_49(gate)
+            if self.sh(SPARE_PROBE, 'reading slot b').split()[1:] != ['PLAIN']:
+                fail('the second slot is still in use after the restart; run this again')
+        self.say('removing %s (slot b)' % ('what is left of the second slot' if two else 'the other version'))
         self.one_slot_write(DROP_B, 'removing slot b', gate)
         if self.rd(STORE + '/slots/b.state') is not None or self.sh(SPARE_PROBE, 'reading slot b').split() != ['EMPTY', 'PLAIN']:
             fail('slot b was not removed')
-        self.slot_need = None
+        self.slot_need, self.two_volumes = None, False
         note('the Dot now has TECHO5 in slot a only')
+
+    def restart_49(self, gate):
+        """A restart on 4.9 that comes back healthy on slot a."""
+        old = self.boot_id()
+        if not old:
+            fail('could not read the boot id before the restart; run this again')
+        self.say('restarting')
+        self.restart(gate)
+        self.wait_boot(old, '4.9.', 'restart')
+        self.wait_tries('4.9')
+        if not self.facts49() or self.rd(STORE + '/active') != 'a\n' or self.rd(STORE + '/slots/a.state') != 'good\n':
+            fail('the Dot did not come back on slot a; give it five minutes and run this again')
+
+    def df_kb(self, path, column):
+        """Bytes from one column of `df -k` (2: used, 3: available)."""
+        df = self.sh('df -k %s | tail -1' % path, 'reading free space').split()
+        if len(df) < 4 or not df[column].isdigit():
+            fail('could not read the free space on %s; nothing was changed' % path)
+        return int(df[column]) * 1024
+
+    def du_a(self):
+        """The size of slots/a in bytes as du says it, or None."""
+        rc, out = self.sh_rc("du -sk %s/slots/a | cut -f1" % STORE)
+        t = out.decode().strip()
+        return int(t) * 1024 if rc == 0 and t.isdigit() else None
 
     def one_slot_write(self, script, what, gate):
         rc = self.locked(script, what, states=gate)
         if rc == 68:
             fail('%s: the Dot no longer runs the slot this run started from, or another run changed it; nothing was written' % what)
+        if rc == 69:
+            fail('%s: slot b is on a volume of its own; nothing was removed' % what)
         if rc == 10:
             fail('%s: slot a is not the same as the running version. The Dot still starts slot b; run this again' % what)
         if rc != 0:
@@ -2571,13 +2711,16 @@ class Install(ReturnFront, UsbRoute):
             fail('the unit did not boot a TECHO5 slot (/run/techo5/slot reads %r)' % booted)
         self.release_ok()
         self.chips_ok()
-        patched_misc_ok(self.read_misc())
-        rec = self.read_records()
+        rec, misc = self.read_records(), self.read_misc()
+        if rec['slot-volumes'] is not None and misc[MISC_SLOT_A_OFFSET] & 15 > misc[MISC_SLOT_B_OFFSET] & 15:
+            fail('this "TECHO5 only" Dot starts from boot slot A, and the move needs it to start from slot B. On the Dot, run '
+                 '`techo5-bootslot select b`, restart it, give it five minutes and run this again; nothing was changed')
+        patched_misc_ok(misc)
         need = self.spare_slot(rec, booted)
         if need and not spare_ok:
             fail('the unit still has a second slot in use')
         if need:
-            rec = dict(rec, **{'active': 'a\n', 'slots/a.state': 'good\n', 'slots/b.state': None})   # as one_slot() leaves it
+            rec = dict(rec, **{'active': 'a\n', 'slots/a.state': 'good\n', 'slots/b.state': None, 'slot-volumes': None})   # as one_slot() leaves it
         kind = self.decide_kind(rec)
         if kind == 'returned-49' and not self.a.choose_618 and not self.a.one_slot:
             fail('this unit went back to 4.9 (chose-4.9). To choose 6.18 again, run with --choose-618 and type CHOOSE-6.18')
@@ -2648,8 +2791,7 @@ class Install(ReturnFront, UsbRoute):
         if len(df) < 4 or not df[1].isdigit() or not df[3].isdigit():
             fail('could not read the free space on /data')
         avail = int(df[3]) * 1024
-        rc, out = self.sh_rc("du -sk %s/slots/a | cut -f1" % STORE)
-        s49 = int(out.decode().strip() or 0) * 1024 if rc == 0 and out.decode().strip().isdigit() else None
+        s49 = self.du_a()
         if s49 is None:
             fail('could not measure the size of the 4.9 tree (slots/a)')
         w = self.info['boot_len'] + self.info['uboot_len'] + self.info['payload_len'] + MB // 10
@@ -3630,6 +3772,8 @@ class Install(ReturnFront, UsbRoute):
             return self.release_gate()
         if a.abort:
             return self.abort()
+        if a.restore_two_slots:
+            return self.restore_two_slots()
         if self.BANNER:
             print(self.BANNER)
         self.load_inputs()
@@ -3646,7 +3790,8 @@ class Install(ReturnFront, UsbRoute):
             self.preflight(spare_ok=True)
             if self.slot_need:
                 note('this Dot has TECHO5 in two slots. The real run first brings it to slot a only%s, and measures the free space '
-                     'after that. To do only that part now: --one-slot' % (', with one restart' if self.slot_need == 'move-to-a' else ''))
+                     'after that. To do only that part now: --one-slot'
+                     % {0: '', 1: ', with one restart', 2: ', with two restarts'}[(self.slot_need == 'move-to-a') + self.two_volumes])
             note('dry run: nothing was written on the unit or in backups/')
             return True
         if a.one_slot:
@@ -3672,6 +3817,57 @@ class Install(ReturnFront, UsbRoute):
             else:
                 note('the Dot already has TECHO5 in slot a only')
             self.release_inner()
+        return True
+
+    def restore_two_slots(self):
+        """--restore-two-slots: undo RETIRE on a techo5-only unit that runs 4.9: slot b is on system_a again, with the release it held."""
+        self.connect_checks()
+        if self.running != '49':
+            fail('the unit runs 6.18; go back to 4.9 first (--way-back), then run this again')
+        g = None if self.dry else self.load_gate_ours()
+        if g is not None and self.gate_state not in ('opened', 'preflight'):
+            fail('a move is already under way on the unit (gate state %s); finish it first' % self.gate_state)
+        marker = self.exists(MARKER_OLD)
+        if not self.exists(KEPT_49) and g is None:
+            if marker:
+                note('the Dot already has both TECHO5 slots')
+                return True
+            fail('this Dot has no second slot that was taken out of use: nothing to put back')
+        if self.exists(PHASE):
+            fail('a return phase file exists on the unit; a return is in progress')
+        if self.exists(INPLACE_PENDING):
+            fail('an in-place update is pending (inplace.pending); finish or remove it first')
+        rec = self.read_records()
+        if rec['active'] != 'a\n' or rec['slots/a.state'] != 'good\n' or self.sh('cat /run/techo5/slot', 'reading the slot').strip() != 'a':
+            fail('the store is not "active a, a good"; give the Dot five minutes and run this again')
+        if (rec['tries'] or '').strip() not in HEALTHY_TRIES:
+            fail('tries reads %r, not "0 healthy": the last boot did not commit' % rec['tries'])
+        self.vols = self.discover()
+        if set(self.vols) != set(EXPECTED_VOLS):
+            fail('the UBI volumes are not the expected 13')
+        if self.head(self.vols['system_a'], 4) != UBIFS_MAGIC:
+            fail('system_a no longer holds the second slot; nothing was changed')
+        slot = self.sh(SPARE_PROBE, 'reading slot b').split()
+        if slot != ['EMPTY', 'PLAIN'] and slot[1:] != ['MOUNT'] and not marker:
+            fail('slot b is in use for something else; nothing was changed')
+        self.health()
+        if self.dry:
+            note('dry run: the second slot can be put back, with one restart')
+            return True
+        confirm_go(self.a.yes, ['The second TECHO5 slot, where Fire OS was, is put back in use with the version it held. The Dot restarts once.'],
+                   'TWO-SLOTS')
+        if g is None:
+            self.open_gate()
+        else:
+            self.take_gate()
+        gate = ('opened', 'preflight')
+        with no_interrupt():
+            self.one_slot_write(TWO_SLOTS, 'putting the second slot back', gate)
+            self.restart_49(gate)
+            if not self.exists(MARKER_OLD) or self.sh(SPARE_PROBE, 'reading slot b').split() != ['TREE', 'MOUNT']:
+                fail('the second slot did not come back')
+            self.release_inner()
+        note('the Dot has both TECHO5 slots again')
         return True
 
     def finish(self):
@@ -3801,6 +3997,7 @@ def parse_args(argv=None):
     ap.add_argument('--abort', action='store_true', help='on 4.9, before boot_b was written: put the backed-up volumes and records back')
     ap.add_argument('--release-gate', action='store_true', help='remove the gate of a run that never reached "go"')
     ap.add_argument('--one-slot', action='store_true', help='only bring a unit with a second slot in use back to slot a alone; no move to 6.18')
+    ap.add_argument('--restore-two-slots', action='store_true', help='on 4.9, a "TECHO5 only" unit: put the second slot that the move took out of use back')
     ap.add_argument('--choose-618', action='store_true', help='a unit that went back to 4.9 chooses 6.18 again (type CHOOSE-6.18)')
     ap.add_argument('--finish-choice', action='store_true', help='finish the choose-6.18 move after 6.18 answers (resumes steps 8 and 9)')
     ap.add_argument('--reset-stale-618', action='store_true', help='after the backup verifies, remove stale 6.18 records (list L)')

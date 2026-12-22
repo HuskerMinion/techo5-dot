@@ -152,6 +152,8 @@ class FakeUnit:
         self.config_ok = True
         self.chips = 'CHIPS tas5805m tlv320adc5140\n'
         self.hold = False
+        self.echod_lingers = 0      # how many looks still find echod after it was told to stop
+        self.echod_asked = 0
         self.mounted = False
         self.lock_busy = False
         self.writes = []            # ('vol', name) / ('store', path) / ('rm', paths) in order
@@ -642,8 +644,12 @@ class FakeUnit:
         if cmd.startswith('killall echod'):
             return 'KILLED'
         if cmd.startswith('pidof echod; echo PID'):
+            self.echod_asked += 1
+            if self.echod_asked <= self.echod_lingers:
+                return '123\nPID=0'
             return 'PID=1'
         if cmd.startswith('tar -czf - '):
+            assert self.hold and self.echod_asked > self.echod_lingers, 'settings read while echod still runs'
             return self.tarball if self.tarball is not None else make_settings_tar()
         if cmd.startswith('rm -f %s; [ -e' % inst.HOLD):
             self.hold = False
@@ -1184,6 +1190,24 @@ class PreflightRefusals(Base):
         self.assertFalse(u.hold)
         self.gate_gone(u)
         self.assertEqual(os.listdir(os.path.join(self.backups, unit_id())), ['known_hosts'])
+
+    def test_echod_that_stops_late_is_waited_for(self):
+        u = FakeUnit()
+        u.echod_lingers = inst.ECHOD_STOP_SECONDS
+        self.quiet(u)
+        self.done_state(u)
+        self.assertEqual(u.echod_asked, inst.ECHOD_STOP_SECONDS + 1)
+        self.assertFalse(u.hold)
+
+    def test_echod_that_never_stops_is_refused(self):
+        u = FakeUnit()
+        u.echod_lingers = 10 ** 6
+        self.refused(u, 'echod did not stop')
+        self.assertEqual(u.echod_asked, inst.ECHOD_STOP_SECONDS + 1)
+        self.assertFalse(u.hold)
+        self.assertFalse([c for c in u.cmds if 'tar -czf' in c])
+        self.assert_no_unit_writes(u)
+        self.gate_gone(u)
 
     def test_failed_backup_leaves_no_partial_set_and_releases_gate(self):
         u = FakeUnit()

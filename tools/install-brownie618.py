@@ -269,6 +269,7 @@ FAULT_CHECKS = ('safety fatal 0', 'no write-verify failures', 'UBI not read-only
                 'no mtd ecc failures or bad blocks', 'no storage errors in dmesg', 'same boot', 'mtd7 ECC 12/9',
                 'root is a read-only image under a read-write overlay', 'userdata read-write')
 POLL_SECONDS = 5
+ECHOD_STOP_SECONDS = 20    # how long the daemon may take to stop before the settings backup
 PROBE_SECONDS = 8
 # real storage errors only; any match is unhealthy, at baseline too
 DMESG_ERRORS = (r'ubi[0-9]*:? (error|warning)|ubifs (error|warning)|uncorrectable|ecc (fail|error)|'
@@ -2812,9 +2813,14 @@ class Install(ReturnFront, UsbRoute):
         self.hold = True
         try:
             self.sh('killall echod; sync; echo KILLED', 'stopping echod')
-            rc, out = self.sh_rc('pidof echod; echo PID=$?')
-            if rc != 0 or out.decode().split()[-1:] != ['PID=1']:
-                fail('echod did not stop; no backup taken')
+            # it needs a moment: it stops its services and gates the amplifier first
+            for left in range(ECHOD_STOP_SECONDS, -1, -1):
+                rc, out = self.sh_rc('pidof echod; echo PID=$?')
+                if rc == 0 and out.decode().split()[-1:] == ['PID=1']:
+                    break
+                if rc != 0 or not left:
+                    fail('echod did not stop; no backup taken')
+                self.sleep(1)
             # a path that is not there (a unit with no /data/techo5-linux) is skipped, not an error
             rc, raw = self.sh_rc('tar -czf - $(for p in %s; do [ -e "$p" ] && echo "$p"; done)' % ' '.join(TAR_PATHS))
             if rc != 0 or not raw:

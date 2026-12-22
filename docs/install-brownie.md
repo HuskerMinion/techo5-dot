@@ -328,6 +328,26 @@ TECHO5 run `techo5-only` over SSH or its USB console, then reboot: it asks first
 `system_a` from the next boot, and run again it does only what is left. `techo5-bootslot status` shows the boot slots; `slotctl status` the root filesystem slots. Fire
 OS's own files on userdata are left as they were.
 
+### Keeping Amazon's wake word engine
+
+The first selection of **Alexa (Amazon's engine)** usually copies the engine from Fire OS. A fresh
+`--techo5-only` install erases that source before you can select the engine
+([#160](https://github.com/HuskerMinion/techo5-dot/issues/160)). If you want Amazon's engine, answer yes
+when asked whether to keep it during the install, or pass `--techo5-only --keep-vendor-wake`.
+It copies the engine and Alexa's US English models from the unit into the TECHO5 store before erasing
+`system_a`. The copy takes about 30–65 MB of the store. If the requested copy fails, the installer stops
+before the TECHO5-only conversion, with TECHO5 still running in slot B. With no person at the terminal,
+the copy is opt-in through `--keep-vendor-wake`.
+
+If converting by hand on a running Dot, run `techo5-vendor-wake-adopt` successfully over SSH or the
+USB console before `techo5-only`. An engine already adopted on the unit is kept across the conversion.
+
+If Fire OS is already gone, use the device's setup page under **Amazon's engine and wake words, read
+on this computer** and select the downloaded Fire OS update file in `brownie-work/` (or its extracted
+`brownie-work/img/system.img`). Read the file, then copy the engine as described in
+[TECHO5's setup guide](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#alexa-with-amazons-own-engine).
+Other wake words and languages can also be added from the OTA this way.
+
 ## Dot 4 on Linux 6.18
 
 This moves a Dot 4 that already runs TECHO5 to Linux 6.18. Bluetooth speakers and the 3.5 mm jack work there. The move works over Wi-Fi from your computer. You don't open the Dot

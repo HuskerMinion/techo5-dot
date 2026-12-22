@@ -1157,3 +1157,46 @@ class Console:
             return None
         self._opened(port)
         return out
+
+
+def ask_keep_vendor_wake():
+    """Whether to keep Amazon's wake engine through a TECHO5-only install, asked where somebody can answer."""
+    note("TECHO5 only erases Fire OS. Amazon's wake engine can be copied now, or imported from the OTA later.")
+    if not interactive():
+        note("Use --keep-vendor-wake to copy it before the conversion.")
+        return False
+    while True:
+        answer = input("   Keep Amazon's wake engine and Alexa models (about 30-65 MB)? [y/N]: ").strip().lower()
+        if answer in ('y', 'yes'):
+            return True
+        if answer in ('', 'n', 'no'):
+            return False
+
+
+def convert_techo5_only(console, keep_vendor_wake, guide):
+    """TECHO5 only on an Echo Dot 4th gen, over its USB console: Amazon's wake engine copied into the store first
+    if it is wanted (the root filesystem's own adopter), since techo5-only erases system_a, where it comes from."""
+    if keep_vendor_wake:
+        note("keeping Amazon's wake engine before the conversion")
+        # A previous adoption, including one from a file, has an atomically published manifest.
+        # Keep that copy (and any extra words/locales) on a reinstall, even if Fire OS is gone.
+        present = ('test -s /store/techo5/vendor-wake/manifest.json && '
+                   'test -s /store/techo5/vendor-wake/system/lib/libpryon.so')
+        out = console.run('if %s; then echo "Amazon wake engine already present"; '
+                          'else /usr/local/sbin/techo5-vendor-wake-adopt && %s; fi; '
+                          'echo VENDOR-WAKE-EXIT=$?' % (present, present), 150) or ''
+        for line in out.splitlines():
+            if line.strip() and not line.startswith('VENDOR-WAKE-EXIT='):
+                note(line)
+        if 'VENDOR-WAKE-EXIT=0' not in out.splitlines():
+            fail("could not keep Amazon's wake engine. TECHO5 still runs, and the TECHO5-only conversion "
+                 "was not attempted. Retry adoption while Fire OS is available, or import from the OTA "
+                 "using the setup page (%s)." % guide)
+    out = console.run('techo5-only --yes 2>&1; echo TECHO5-ONLY-EXIT=$?', 180) or ''
+    ok = 'TECHO5-ONLY-EXIT=0' in out.splitlines()
+    for line in out.splitlines():
+        if line.strip() and 'TECHO5-ONLY-EXIT' not in line and (not ok or line.startswith('techo5-only')):
+            note(line)
+    if not ok:
+        fail('techo5-only did not finish (see above); TECHO5 still runs, and running techo5-only on '
+             'the Dot again does what is left')

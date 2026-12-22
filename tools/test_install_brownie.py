@@ -5,6 +5,7 @@ import importlib.util
 import io
 import os
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -198,6 +199,93 @@ class KeptKeyIsRead(unittest.TestCase):
             out = subprocess.run(['sh', '-c', cmd.replace(ib.STATE, d)], capture_output=True, text=True).stdout
         self.assertTrue(out.endswith('\n'), repr(out))
         self.assertEqual(out.strip(), 'A' * 43 + '=')
+
+
+class Techo5OnlyVendorWake(unittest.TestCase):
+    def test_interactive_choice_and_noninteractive_default(self):
+        with mock.patch.object(techo5lib, 'note'), mock.patch.object(techo5lib, 'interactive', return_value=True):
+            for answer, expected in (('yes', True), ('n', False), ('', False)):
+                with mock.patch('builtins.input', return_value=answer):
+                    self.assertEqual(techo5lib.ask_keep_vendor_wake(), expected)
+        with mock.patch.object(techo5lib, 'note'), mock.patch.object(techo5lib, 'interactive', return_value=False), \
+                mock.patch('builtins.input') as prompt:
+            self.assertFalse(techo5lib.ask_keep_vendor_wake())
+            prompt.assert_not_called()
+
+    def test_adoption_succeeds_before_conversion(self):
+        console = mock.Mock()
+        console.run.side_effect = ['vendor-wake: adopted\nVENDOR-WAKE-EXIT=0',
+                                   'techo5-only: done\nTECHO5-ONLY-EXIT=0']
+        with mock.patch.object(techo5lib, 'note'):
+            techo5lib.convert_techo5_only(console, True, 'docs/x.md')
+        adopt, convert = console.run.call_args_list
+        self.assertIn('/usr/local/sbin/techo5-vendor-wake-adopt', adopt.args[0])
+        self.assertIn('test -s /store/techo5/vendor-wake/manifest.json', adopt.args[0])
+        self.assertIn('techo5-only --yes', convert.args[0])
+
+    def test_adoption_failure_leaves_fire_os_available(self):
+        for result in ('no Amazon wake engine\nVENDOR-WAKE-EXIT=6', None, 'incomplete output'):
+            console = mock.Mock()
+            console.run.return_value = result
+            with mock.patch.object(techo5lib, 'note'), self.assertRaises(techo5lib.Fail) as error:
+                techo5lib.convert_techo5_only(console, True, 'docs/x.md')
+            self.assertIn('conversion was not attempted', str(error.exception))
+            self.assertIn('docs/x.md', str(error.exception))
+            console.run.assert_called_once()
+            self.assertNotIn('techo5-only --yes', console.run.call_args.args[0])
+
+    def test_existing_copy_is_kept_and_new_copy_requires_manifest(self):
+        # Exercise the actual shell condition against temporary files, with no unit or real adopter.
+        console = mock.Mock()
+        console.run.side_effect = ['VENDOR-WAKE-EXIT=0', 'TECHO5-ONLY-EXIT=0']
+        with mock.patch.object(techo5lib, 'note'):
+            techo5lib.convert_techo5_only(console, True, 'docs/x.md')
+        command = console.run.call_args_list[0].args[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            store = os.path.join(tmp, 'store')
+            wake = os.path.join(store, 'vendor-wake')
+            lib = os.path.join(wake, 'system/lib')
+            os.makedirs(lib)
+            adopter = os.path.join(tmp, 'adopter')
+            command = command.replace('/store/techo5', store).replace('/usr/local/sbin/techo5-vendor-wake-adopt', adopter)
+            with open(adopter, 'w') as f:
+                f.write('#!/bin/sh\necho adopter ran\nexit 0\n')
+            os.chmod(adopter, 0o755)
+            # A zero exit from the adopter alone is insufficient if it produced no store manifest.
+            missing = subprocess.check_output(['sh', '-c', command], text=True)
+            self.assertIn('adopter ran', missing)
+            self.assertIn('VENDOR-WAKE-EXIT=1', missing)
+            for path in (os.path.join(wake, 'manifest.json'), os.path.join(lib, 'libpryon.so')):
+                with open(path, 'w') as f:
+                    f.write('existing copy')
+            existing = subprocess.check_output(['sh', '-c', command], text=True)
+            self.assertNotIn('adopter ran', existing)
+            self.assertIn('VENDOR-WAKE-EXIT=0', existing)
+
+    def test_conversion_without_adoption(self):
+        console = mock.Mock()
+        console.run.return_value = 'techo5-only: done\nTECHO5-ONLY-EXIT=0'
+        with mock.patch.object(techo5lib, 'note'):
+            techo5lib.convert_techo5_only(console, False, 'docs/x.md')
+        console.run.assert_called_once_with('techo5-only --yes 2>&1; echo TECHO5-ONLY-EXIT=$?', 180)
+
+    def test_the_copy_fits_the_console(self):
+        # The console's line editor drops what is past its limit, and the conversion erases Fire OS.
+        console = mock.Mock()
+        console.run.side_effect = ['VENDOR-WAKE-EXIT=0', 'TECHO5-ONLY-EXIT=0']
+        with mock.patch.object(techo5lib, 'note'):
+            techo5lib.convert_techo5_only(console, True, 'docs/x.md')
+        for call in console.run.call_args_list:
+            techo5lib.check_console_line(techo5lib.Console('G' * 16, techo5lib.CONSOLE_TECHO5)._guarded(call.args[0]))
+
+    def test_both_dot_4_installers_offer_it(self):
+        for name in ('brownie', 'ganache'):
+            with open(os.path.join(HERE, 'install-%s.py' % name), encoding='utf-8') as f:
+                src = f.read()
+            self.assertIn("a.keep_vendor_wake = ask_keep_vendor_wake()", src)
+            self.assertIn("convert_techo5_only(console, a.keep_vendor_wake, 'docs/install-%s.md')" % name, src)
+            self.assertNotIn("console.run('techo5-only", src)
+
 
 if __name__ == '__main__':
     unittest.main()

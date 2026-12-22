@@ -30,7 +30,8 @@ What it does, stopping at the first thing not right:
      into it, waiting for a healthy boot
   5. with --techo5-only, runs techo5-only on the Dot: slot A gets TECHO5's boot image and loader too
      (copied on the unit, from slot B), and Fire OS's system (system_a) is wiped to become the store's
-     second root filesystem slot. Fire OS is gone after it; back it up first if it may be wanted
+     second root filesystem slot. --keep-vendor-wake copies Amazon's wake engine before the wipe
+     (also offered at an interactive install). Fire OS is gone after it; back it up first if it may be wanted
 
 --dry-run does 1 and 2 and touches no unit. --select-a writes only misc's slot A block (the way back to
 Fire OS). Linux; Python 3, mksquashfs, cpio and fastboot, run with firebreak's virtual environment (it
@@ -55,9 +56,9 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from techo5lib import (CONSOLE_TECHO5, Console, Fail, ask_name, ask_wifi, check_console_line,  # noqa: E402
-                       check_serial_access, fail, interactive, new_api_key, note, repo_root, run_main, step,
-                       valid_api_key, write_private)
+from techo5lib import (CONSOLE_TECHO5, Console, Fail, ask_keep_vendor_wake, ask_name, ask_wifi,  # noqa: E402
+                       check_console_line, check_serial_access, convert_techo5_only, fail, interactive, new_api_key,
+                       note, repo_root, run_main, step, valid_api_key, write_private)
 
 # --- What everything is built from: brownie's Fire OS 6.5.7.5 (NS6575/8349) OTA.
 OTA_NAME = 'update-kindle-brownie_mt8512_nand-NS6575_user_8349_0013323246980.bin'
@@ -634,6 +635,9 @@ def main():
     ap.add_argument('--techo5-only', action='store_true',
                     help='after the install, TECHO5 in both boot slots and Fire OS\'s system as a second root '
                          'filesystem slot (techo5-only on the unit): Fire OS is gone')
+    ap.add_argument('--keep-vendor-wake', action='store_true',
+                    help="with --techo5-only, keep Amazon's wake engine and Alexa models before erasing Fire OS "
+                         "(about 30-65 MB of the store; asked at an interactive install)")
     a = ap.parse_args()
     a.work = os.path.abspath(a.work)
     # Always firebreak's own environment, so another firebreak installed elsewhere is never the one used.
@@ -661,6 +665,8 @@ def main():
     install = not (a.dry_run or a.select_a)
     if a.techo5_only and not install:
         fail('--techo5-only goes with an install, not with --dry-run or --select-a')
+    if a.keep_vendor_wake and not a.techo5_only:
+        fail('--keep-vendor-wake goes with --techo5-only')
     pub = name = None
     if install:
         if not a.rootfs:
@@ -680,6 +686,8 @@ def main():
         if CONTROL.search(name):
             fail('the name cannot hold control characters')
         check_serial_access()
+        if a.techo5_only and not a.keep_vendor_wake:
+            a.keep_vendor_wake = ask_keep_vendor_wake()
     os.makedirs(a.work, exist_ok=True)
     images = build(a, a.work)
     if a.dry_run:
@@ -712,14 +720,7 @@ def main():
     ip = address(console.run(ADDRESS, 10)) or ip
     if a.techo5_only:
         step('5. TECHO5 only: both boot slots, Fire OS\'s system as the second root filesystem slot')
-        out = console.run('techo5-only --yes 2>&1; echo TECHO5-ONLY-EXIT=$?', 180) or ''
-        ok = 'TECHO5-ONLY-EXIT=0' in out
-        for line in out.splitlines():
-            if line.strip() and 'TECHO5-ONLY-EXIT' not in line and (not ok or line.startswith('techo5-only')):
-                note(line)
-        if not ok:
-            fail('techo5-only did not finish (see above); TECHO5 still runs, and running techo5-only on '
-                 'the Dot again does what is left')
+        convert_techo5_only(console, a.keep_vendor_wake, 'docs/install-brownie.md')
         # Slot b is mounted on system_a from the next boot: reboot into that, and see it healthy again.
         console.run('sync; reboot', 5)
         note('rebooting so slot b is on system_a')

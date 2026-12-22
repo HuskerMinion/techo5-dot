@@ -202,6 +202,62 @@ On a Dot already running TECHO5 (SSH switched on in Home Assistant, with a key):
   `/run`, root's alone and not capped, rather than `/tmp`, which is bounded at 32 MB, less than a daemon,
   and which anyone on the device can write to.
 
+## Your own builds from a custom update server
+
+A daemon built with a custom update server asks that server for updates before this repository's
+releases (TECHO5's `echod/internal/update/custom.go`): a fleet controller, for example, that hands your
+units builds of your own. Its public key and address are stamped in at build time, and the server's
+manifest is believed only with that key's signature, as a release's is with the release key's:
+
+```
+export GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0
+U=github.com/HuskerMinion/techo5/echod/internal/update
+L=github.com/HuskerMinion/techo5/echod/internal/layout
+(cd ../techo5/echod && go build -tags dot -trimpath \
+  -ldflags "-s -w -X '$U.customKey=<base64 ed25519 public key>' -X '$U.customURL=http://<server>:<port>' \
+    -X '$L.Version=v1.0.112-custom.1'" \
+  -o ../../techo5-dot/bin/echod-dot ./cmd/echod)
+unset GOOS GOARCH GOARM CGO_ENABLED
+```
+
+Stamp the version, and stamp the same one as the manifest's `version` and in `--release` below. A
+daemon built without it reports `v0.0.0-dev`, so the server's build always looks newer than the one
+running: with automatic updates on, the unit installs the whole root filesystem again and reboots every
+night.
+
+Use the tags of the unit's board, as in [3](#3-the-daemon-and-tools). A unit that boots from slots installs a
+whole root filesystem rather than a daemon, so put yours in the release's own one instead of building
+the image:
+
+```
+python3 tools/repack-rootfs.py --base techo5-dot-rootfs-v1.0.111.tar.gz --echod bin/echod-dot \
+  --release "techo5-dot v1.0.112-custom.1" --out build/techo5-dot-rootfs-v1.0.112-custom.1.tar.gz
+```
+
+Check the base against the release's signed `manifest.json` first. Everything but the daemon and
+`/etc/techo5-release` stays as the release has it, and the hard links to the daemon run yours. The tool
+refuses a base with a member name that has `..` in it or starts with `/`, and a daemon built for another
+machine than the base's busybox.
+
+The server serves `<customURL>/fetch/firmware/<arch>/manifest.json` and its `.sig`: base64 of the
+ed25519 signature over `TECHO5 custom manifest v1` and a newline, then the manifest's bytes. The
+manifest has the shape of a release's (`version`, `binaries`, `rootfs`, keyed by the unit's
+architecture, e.g. `arm-dot`). Give the version the next patch number with a prerelease of your own
+(`v1.0.112-custom.1` on top of v1.0.111), so it ranks above the release it was built on; it is the
+version the daemon has stamped in. An unreachable server, or a manifest that is unsigned, signed by
+another key or expired, fails the check, so a release does not replace your build while the server is
+down. A 404 hands the check to the releases, though: if a newer release is out then, the unit installs
+it, and a release's daemon has no custom server, so the unit stays on the releases until you install
+your build again. Let the server answer 404 only for units that should go back to the releases.
+
+Stamp an `expires` into the manifest (RFC 3339, e.g. `"expires": "2027-06-30T00:00:00Z"`, as
+`mkmanifest -expires` does for a release's) and sign it again before then. Over plain http another
+device on the network can replay an old signed manifest and so hold the unit's updates back; an expired
+one is no longer believed.
+
+Install the first such build the usual way ([7](#7-install-your-build)); after that the unit takes the
+server's builds as updates.
+
 ## The Echo Dot 5th gen's slot-B image
 
 The Echo Dot 5th gen (2022, `cannoli`) installs with `tools/install-cannoli.py`

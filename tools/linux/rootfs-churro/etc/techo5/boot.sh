@@ -4,8 +4,9 @@
 # driver is in the kernel (Wi-Fi mt76 on wlan0, Bluetooth btmtksdio on hci0, the sound card, LEDs, buttons),
 # with the MT7663 firmware in this slot's /lib/firmware, so nothing is adopted from Fire OS or loaded here.
 # The ramdisk (init-churro) attached UBI, mounted ubi0:userdata on /data with the store bound at /store and,
-# for slot b, ubi0:system_b, then switched here. No misc writes, no Fire OS adoption, no vendor wake engine:
-# the kernel lets Linux write only userdata, system_b and boot_b. The USB console is the kernel's built-in
+# for slot b, ubi0:system_b, then switched here. No misc writes and no Fire OS
+# adoption: the kernel lets Linux write only userdata, system_b and boot_b, and Amazon's wake engine comes only
+# from a file the owner reads on the setup page. The USB console is the kernel's built-in
 # serial gadget (ttyGS0); the UART is a getty of its own (etc/inittab).
 BB=/bin/busybox.static
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

@@ -530,7 +530,7 @@ foreach ($h in 'pryon_stream', 'vendorwake-exec') {
 }
 if ($inLaser -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsLaser has no usr/local/sbin/techo5-vendor-wake-adopt" }
 $rootfsChurro = Join-Path $out "techo5-churro-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board churro --daemon (Join-Path $out 'echod-arm64-churro') --release $Version --inputs $InputsChurro --out $rootfsChurro
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board churro --daemon (Join-Path $out 'echod-arm64-churro') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $InputsChurro --out $rootfsChurro
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo Pop root filesystem failed' }
 $release = (& tar -xzOf $rootfsChurro ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-churro $([regex]::Escape($Version)) ") { throw "the Echo Pop root filesystem says '$release', not $Version" }
@@ -543,6 +543,11 @@ foreach ($f in 'usr/local/bin/echod', 'bin/busybox.static', 'etc/techo5/boot.sh'
 foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot') {
     if ($inChurro -notcontains "usr/local/bin/$b") { throw "$rootfsChurro has no usr/local/bin/${b}" }
 }
+# Amazon's wake engine helpers, and no adopt script: the Pop takes the engine only from the setup page's upload.
+foreach ($h in 'pryon_stream', 'vendorwake-exec', 'vendorwake.wasm.gz', 'wasm_exec.js') {
+    if ($inChurro -notcontains "usr/local/lib/techo5/$h") { throw "$rootfsChurro has no usr/local/lib/techo5/${h}" }
+}
+if ($inChurro -contains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsChurro carries usr/local/sbin/techo5-vendor-wake-adopt, which is another board's" }
 # Every driver is in the Pop's own kernel: a module here would be one built for another board's.
 $koInChurro = @($inChurro | Where-Object { $_ -match '\.ko$' })
 if ($koInChurro.Count) { throw "$rootfsChurro carries kernel modules ($($koInChurro -join ', ')), but the Echo Pop's kernel has every driver built in" }

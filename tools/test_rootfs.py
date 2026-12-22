@@ -757,7 +757,7 @@ class Arm64Extras(unittest.TestCase):
         import tarfile
         self.assertEqual(build.ARM64_BOARDS['brownie618']['parts'], ('airplay', 'spotify', 'wake', 'adopt'))
         self.assertIn('airplay', build.ARM64_BOARDS['churro']['parts'])
-        self.assertIn('spotify', build.ARM64_BOARDS['churro']['parts'])
+        self.assertEqual(build.ARM64_BOARDS['churro']['parts'], ('airplay', 'spotify', 'wake'))
         for board in self.BOARDS:
             parts = build.ARM64_BOARDS[board]['parts']
             inputs, daemon = arm64_inputs(os.path.join(self.d, board), board)
@@ -775,6 +775,8 @@ class Arm64Extras(unittest.TestCase):
                 # Nothing of Amazon's.
                 self.assertFalse([n for n in members if 'libpryon' in n or n.startswith(('system/', 'vendor/'))])
                 if 'adopt' not in parts:
+                    # Not even the Dot 2's, which the overlay starts from and which reads an eMMC.
+                    self.assertNotIn('usr/local/sbin/techo5-vendor-wake-adopt', members, board)
                     continue
                 # The adopt script is the UBI boards', not the Dot 2's (which reads its eMMC).
                 with open(os.path.join(HERE, 'linux', 'rootfs-618ubi', 'usr', 'local', 'sbin',

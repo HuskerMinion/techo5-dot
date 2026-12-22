@@ -27,10 +27,9 @@ into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's when bu
 base and packages (fetch-churro-inputs.py, in inputs-churro/), echod built for arm64 with -tags
 dot,cannoli,churro, its boot scripts (rootfs-churro, over the Dot 2's) and the MT7663 Wi-Fi/Bluetooth firmware
 in /lib/firmware. Every driver is in the kernel, so no modules, no btbridge (hci0 is native), no wmtup, no
-ubiblock; wpa_supplicant and bluez-alsa are Alpine's. It carries Amazon's wake engine helpers but no adopt
-script: the Pop's Fire OS system volume has no wake word models, so the engine comes only from a file the owner
-reads on the setup page. It takes AirPlay 2 (arm64 programs) and Spotify Connect (the 32-bit librespot) as
---board brownie618 does (below). No ext4 tools (UBIFS only).
+ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's. It takes AirPlay 2 (arm64
+programs) and Spotify Connect (the 32-bit librespot) as --board brownie618 does (below). No ext4 tools (UBIFS
+only).
 
 btbridge, on every board but the Echo Pop, and ubiblock, on the Echo Dot 5th gen, are echod itself:
 /usr/local/bin/btbridge and /usr/local/bin/ubiblock are hard links to /usr/local/bin/echod, which runs
@@ -532,7 +531,7 @@ def main(argv=None):
 # board's own Fire OS, rootfs-618ubi).
 ARM64_BOARDS = {
     'churro': {
-        'parts': ('airplay', 'spotify', 'wake'),
+        'parts': ('airplay', 'spotify'),
         'overlay': 'rootfs-churro',
         'release': 'techo5-churro',
         'default_out': 'churro-rootfs.tar.gz',
@@ -660,9 +659,8 @@ def main_churro(a, argv=None):
             # Over the Dot 2's adopt script, which reads its eMMC.
             shutil.copytree(j(HERE, 'rootfs-618ubi'), overlay, symlinks=True, dirs_exist_ok=True)
         shutil.copytree(j(HERE, cfg['overlay']), overlay, symlinks=True, dirs_exist_ok=True)
-        if 'wake' in cfg['parts'] and 'adopt' not in cfg['parts']:
-            # Without the Dot 2's adopt script, which reads an eMMC: the daemon then offers Amazon's word only
-            # where a copy is already in the store (the setup page's upload), as on the Shows and the Spot.
+        if 'adopt' not in cfg['parts']:
+            # The Dot 2's adopt script reads its eMMC, and the Pop's Fire OS has no wake word models to copy.
             os.remove(j(overlay, 'usr', 'local', 'sbin', 'techo5-vendor-wake-adopt'))
         # The Dot 2's way back is TWRP; on 6.18 UBI boards it is the kernel's rescue (boot_b's t5-flash).
         os.remove(j(overlay, 'usr', 'local', 'sbin', 'to-twrp'))

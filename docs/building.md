@@ -171,7 +171,6 @@ The 64-bit images on Linux 6.18 (`--board churro` for the Echo Pop, `--board bro
 4th gen) stop instead. They need `bin/techo5-librespot` and, for AirPlay 2, the output of
 `build-shairport-sync.sh -a arm64` as `bin/techo5-shairport-sync-arm64` and `bin/techo5-nqptp-arm64`.
 `release-dot.ps1` needs the same files to build the Echo Pop's image.
-Both images also need Amazon's wake engine helpers from TECHO5's `tools/vendorwake/build.sh`.
 
 ## 7. Install your build
 

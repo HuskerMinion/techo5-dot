@@ -43,7 +43,7 @@
                                       files that changed; the manifest names them with the tarballs
     echod-arm-laser                   the Echo 4th gen's daemon (-tags dot,cannoli,brownie,laser)
     techo5-laser-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board laser),
-                                      without a Bluetooth stack yet, as the Echo Dot 4th gen's
+                                      without a Bluetooth stack yet
     echod-arm64-churro                the Echo Pop 1st gen's daemon (-tags dot,cannoli,churro, arm64)
     techo5-churro-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board churro, from
                                       the aarch64 inputs fetch-churro-inputs.py fetches)

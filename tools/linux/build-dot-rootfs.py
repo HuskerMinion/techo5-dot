@@ -405,7 +405,7 @@ def main(argv=None):
     busybox = j(a.inputs, 'busybox.static')
     if cannoli:
         if a.bt_modules == j(REPO, 'build', 'bt-modules'):
-            a.bt_modules = j(REPO, 'build', 'brownie-bt-modules' if brownie else 'cannoli-bt-modules')
+            a.bt_modules = j(REPO, 'build', a.board + '-bt-modules')  # each kernel's own, never another board's
         order_file = j(a.bt_modules, 'load-order')
         if brownie and not os.path.exists(order_file):
             print('no %s: the image has no Bluetooth stack (tools/linux/build-brownie-bt-modules.sh builds the Echo Dot 4th gen\'s)' % order_file)

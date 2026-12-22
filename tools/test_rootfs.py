@@ -506,6 +506,8 @@ class Image(unittest.TestCase):
         self.assertIn('if (Compare-Object $wantKo $koInBrownie) { throw', rsrc)
         # The Echo 4th gen has another kernel: never these modules.
         self.assertIn("--board laser --bt-modules (Join-Path $out 'no-bt-modules-for-laser')", rsrc)
+        with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
+            self.assertIn("a.bt_modules = j(REPO, 'build', a.board + '-bt-modules')", f.read())
         with open(os.path.join(HERE, 'linux', 'build-brownie-bt-modules.sh'), encoding='utf-8') as f:
             build = f.read()
         self.assertIn('= --source-tarball ]', build)

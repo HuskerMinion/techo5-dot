@@ -74,6 +74,26 @@ class InPlace(unittest.TestCase):
     def release(self):
         return open(os.path.join(self.store, 'slots', 'a', 'etc', 'techo5-release')).read()
 
+    def test_activation_write_failure_keeps_recovery_files(self):
+        self.assertEqual(self.run_ctl("inplace", self.tar).returncode, 0)
+        bin_dir = os.path.join(self.d.name, "fail-active-write")
+        os.mkdir(bin_dir)
+        mv = os.path.join(bin_dir, "mv")
+        with open(mv, "w") as f:
+            f.write('#!/bin/sh\n'
+                    'case "$2" in */active.tmp) exit 1;; esac\n'
+                    'exec /bin/mv "$@"\n')
+        os.chmod(mv, 0o755)
+        self.extra_env = {"PATH": bin_dir + ":" + os.environ["PATH"]}
+        result = self.run_ctl("inplace-apply")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.get("slots/a.state"), "trial 2")
+        self.assertIsNotNone(self.get("inplace.pending"))
+        self.assertTrue(os.path.isfile(os.path.join(self.store, "inplace.tar.gz")))
+        self.extra_env = {}
+        self.assertEqual(self.run_ctl("inplace-apply").returncode, 0)
+        self.assertIsNone(self.get("inplace.pending"))
+
     def test_staging_touches_nothing_of_the_slot(self):
         r = self.run_ctl('inplace', self.tar)
         self.assertEqual(r.returncode, 0, r.stderr)

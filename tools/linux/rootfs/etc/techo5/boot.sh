@@ -243,7 +243,16 @@ if [ -d /usr/share/techo5/models ] && [ -d /data/misc/echolocal ]; then
 	for f in /usr/share/techo5/models/*; do
 		[ -e "/data/misc/echolocal/models/${f##*/}" ] && continue
 		wbase=${f##*/}; [ -e "/data/misc/echolocal/models/${wbase%.*}.removed" ] && continue
-		$BB cp "$f" /data/misc/echolocal/models/ && n=$((n + 1))
+		[ -f "$f" ] || continue
+		dst=/data/misc/echolocal/models/${f##*/}
+		tmp="$dst.installing"
+		# A cut during the copy leaves only a temporary file; boot retries it next time.
+		$BB rm -f "$tmp"
+		if $BB cp "$f" "$tmp" && $BB cmp -s "$f" "$tmp" && $BB sync &&
+			$BB ln "$tmp" "$dst"; then
+			n=$((n + 1))
+		fi
+		$BB rm -f "$tmp"
 	done
 	[ $n -gt 0 ] && say "wake word models: $n files added from the image"
 fi

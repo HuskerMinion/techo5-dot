@@ -10,15 +10,25 @@
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 OWN=/data/techo5-linux/wifi.conf
+KEPT=/data/techo5-linux/wpa_supplicant.conf
+FORGOTTEN=/data/techo5-linux/wifi.forgotten
 
 die() { echo "wifi-set: $*" >&2; exit 1; }
 [ -d /data/techo5-linux ] || die "userdata is not mounted"
 
 case "$1" in
 --forget)
-	rm -f $OWN
+	# Remember the explicit override's SSID in hex before dropping that override.
+	# Keep the old supplicant profile set as a backup, not active configuration.
+	old=$(sed -n 's/^ssid=//p' "$OWN" 2>/dev/null | head -1)
+	if [ -n "$old" ]; then
+		( umask 077; printf '%s\n' "$old" > "$FORGOTTEN.tmp" &&
+			mv -f "$FORGOTTEN.tmp" "$FORGOTTEN" ) || die "could not save forgotten network"
+	fi
+	[ ! -e "$KEPT" ] || mv -f "$KEPT" "$KEPT.before-forget" || die "could not set aside current profile"
+	rm -f "$OWN" || die "could not remove network override"
 	sync
-	echo "wifi-set: back to the network Fire OS saved"
+	echo "wifi-set: trying a different network saved by Fire OS"
 	;;
 --hex)
 	echo "$2" | grep -Eq '^([0-9a-fA-F]{2}){1,32}$' || die "the name must be 1-32 bytes of hex"
@@ -42,7 +52,8 @@ esac
 
 if [ "$1" != --forget ]; then
 	( umask 077
-	  printf 'ssid=%s\npsk=%s\n' "$ssid" "$psk" > $OWN.tmp && mv -f $OWN.tmp $OWN )
+	  printf 'ssid=%s\npsk=%s\n' "$ssid" "$psk" > $OWN.tmp && mv -f $OWN.tmp $OWN ) || die "could not save network"
+	rm -f "$FORGOTTEN" || die "could not clear forgotten network"
 	sync
 	echo "wifi-set: saved"
 fi

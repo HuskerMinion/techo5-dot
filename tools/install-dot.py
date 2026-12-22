@@ -164,25 +164,39 @@ S=$2
 mkdir -p $S/slots
 chmod 700 $S
 chmod 755 $S/slots
-# A slot a from an earlier install is set aside until the new one has unpacked, then removed.
-rm -rf $S/slots/a.old $S/slots/b.old
-if [ -d $S/slots/a ]; then mv $S/slots/a $S/slots/a.old; fi
-mkdir -p $S/slots/a
-chmod 755 $S/slots/a
-cd $S/slots/a
-$B tar xzf $T/rootfs.tar.gz
-[ -x $S/slots/a/sbin/init ] || { echo "unpacked slot has no /sbin/init"; exit 1; }
-# The unit's firmware moves from the old slot into the store, where both slots find it.
-if [ ! -e $S/firmware/WIFI_RAM_CODE_8163 ] && [ -e $S/slots/a.old/etc/firmware/WIFI_RAM_CODE_8163 ]; then
-	mkdir -p $S/firmware; cp $S/slots/a.old/etc/firmware/* $S/firmware/
+# Verify the replacement before touching slot a or the backup from a prior attempt.
+rm -rf "$S/slots/a.new"
+mkdir -m 755 "$S/slots/a.new"
+$B tar xzf "$T/rootfs.tar.gz" -C "$S/slots/a.new"
+[ -x "$S/slots/a.new/sbin/init" ] || { echo "unpacked slot has no /sbin/init"; exit 1; }
+for file in usr/local/bin/echod etc/techo5/boot.sh etc/inittab; do
+	[ -e "$S/slots/a.new/$file" ] || { echo "unpacked slot is missing $file"; exit 1; }
+done
+[ -s "$S/slots/a.new/etc/techo5-release" ] || { echo "unpacked slot has no release metadata"; exit 1; }
+# Adopt the old slot's Wi-Fi firmware before moving or removing it.
+prev="$S/slots/a"
+[ ! -d "$S/slots/a.old" ] || prev="$S/slots/a.old"
+if [ ! -e "$S/firmware/WIFI_RAM_CODE_8163" ] && [ -e "$prev/etc/firmware/WIFI_RAM_CODE_8163" ]; then
+	mkdir -p "$S/firmware"; cp "$prev"/etc/firmware/* "$S/firmware/"
 fi
-rm -rf $S/slots/a.old
+sync
+if [ -d "$S/slots/a" ]; then
+	if [ -d "$S/slots/a.old" ]; then
+		# The earlier attempt already saved the original. Slot a may be incomplete.
+		rm -rf "$S/slots/a"
+	else
+		mv "$S/slots/a" "$S/slots/a.old"
+	fi
+fi
+mv "$S/slots/a.new" "$S/slots/a"
+sync
 # Installed and checked from here, so it starts good rather than on trial. A slot b is left as it is.
 : > $S/.techo5-store
 echo good > $S/slots/a.state
 echo a > $S/active
 rm -f $S/rescue
 sync
+rm -rf "$S/slots/a.old"
 echo "slot a: $(cat $S/slots/a/etc/techo5-release), $(ls $S/slots/a/bin | wc -l) commands in /bin"
 '''
 

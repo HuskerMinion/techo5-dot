@@ -154,6 +154,8 @@ class FakeUnit:
         self.hold = False
         self.echod_lingers = 0      # how many looks still find echod after it was told to stop
         self.echod_asked = 0
+        self.lost_if = None          # cmd -> True when this SSH connection is lost
+        self.dropped = 0
         self.mounted = False
         self.lock_busy = False
         self.writes = []            # ('vol', name) / ('store', path) / ('rm', paths) in order
@@ -297,6 +299,9 @@ class FakeUnit:
                     return 255, b''
         if self.rebooted:
             return 255, b''
+        if self.lost_if is not None and self.lost_if(cmd):
+            self.dropped += 1
+            return 255, b''             # the connection was lost and the command never ran
         r = self.dispatch(cmd, data, shield)
         for h in self.hooks:
             h(self, cmd)
@@ -1933,6 +1938,42 @@ class Journal(Base):
         self.refused(u, 'runs 6.18')
 
 
+class LostConnection(Base):
+    READS = ('mkfifo', 'echo BAD', 'head -c', 'PRESENT', 'cat /proc/self/mountinfo', 'cat /run/techo5/slot', 'upd_marker', 'cat ' + S + '/tries',
+             'for d in /sys/class/ubi', '&& echo YES', "| cut -d' ' -f1")
+
+    def test_every_read_after_the_first_restart_may_lose_its_connection_once(self):
+        u = FakeUnit()
+        lost = set()
+
+        def drop(cmd):
+            if u.boots < 2 or not any(p in cmd for p in self.READS):
+                return False
+            lost.symmetric_difference_update([cmd])     # every other try of one command
+            return cmd in lost
+        u.lost_if = drop
+        self.quiet(u)
+        self.done_state(u)
+        self.assertGreater(u.dropped, 50)
+
+    def test_a_longer_drop_during_the_618_image_hash_is_looked_at_again(self):
+        u = FakeUnit()
+
+        def drop(cmd):
+            return u.running == '618' and 'mkfifo' in cmd and str(len(IMAGE618)) in cmd and u.dropped <= inst.READ_RETRIES
+        u.lost_if = drop
+        self.quiet(u)
+        self.done_state(u)
+        self.assertEqual(u.dropped, inst.READ_RETRIES + 1)
+
+    def test_a_connection_that_stays_away_still_stops_the_run(self):
+        u = FakeUnit()
+        u.lost_if = lambda cmd: 'echo BAD' in cmd
+        self.refused(u, 'cannot read storage health')
+        self.assertEqual(u.dropped, inst.READ_RETRIES + 1)
+        self.assert_no_unit_writes(u)
+
+
 class Boot8(Base):
     def test_overlay_faults_each_fail_step_8(self):
         for fault in ('plain', 'upper-disk', 'lower-rw', 'overlay-ro', 'info-sha'):
@@ -3185,7 +3226,7 @@ class ShellHealth(unittest.TestCase):
         def sh_rc(cmd):
             cap['c'] = cmd
             raise SystemExit
-        o.sh_rc = sh_rc
+        o.sh_rc = o.read_rc = sh_rc
         try:
             inst.Install.health(o)
         except SystemExit:

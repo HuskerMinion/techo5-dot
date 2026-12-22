@@ -269,6 +269,7 @@ FAULT_CHECKS = ('safety fatal 0', 'no write-verify failures', 'UBI not read-only
                 'no mtd ecc failures or bad blocks', 'no storage errors in dmesg', 'same boot', 'mtd7 ECC 12/9',
                 'root is a read-only image under a read-write overlay', 'userdata read-write')
 POLL_SECONDS = 5
+READ_RETRIES = 3           # how often a read whose SSH connection was lost is tried again
 ECHOD_STOP_SECONDS = 20    # how long the daemon may take to stop before the settings backup
 PROBE_SECONDS = 8
 # real storage errors only; any match is unhealthy, at baseline too
@@ -1859,13 +1860,23 @@ class Install(ReturnFront, UsbRoute):
     def sh_rc(self, cmd, data=None, shield=False):
         return self.unit.exec(cmd, data=data, shield=shield, timeout=self.timeout)
 
+    def read_rc(self, cmd):
+        """sh_rc for a command that only reads: a lost connection (255) is tried again a few times, since a short Wi-Fi drop says
+        nothing about the unit. Never for a write."""
+        for left in range(READ_RETRIES, -1, -1):
+            rc, out = self.sh_rc(cmd)
+            if rc != 255 or not left:
+                return rc, out
+            self.sleep(POLL_SECONDS)
+
     def remote_sha(self, dev, n):
         """sha256 of the first n bytes of dev in ONE read, with the byte count of that same read."""
         q = shlex.quote(dev)
-        rc, out = self.sh_rc('f=/tmp/b618sha.$$; rm -f $f $f.c; mkfifo $f || exit 3; (wc -c < $f > $f.c) & '
+        rc, out = self.read_rc('f=/tmp/b618sha.$$; rm -f $f $f.c; mkfifo $f || exit 3; (wc -c < $f > $f.c) & '
                              'head -c %d %s | tee $f | sha256sum | cut -d" " -f1; wait; echo "COUNT $(cat $f.c)"; '
                              'rm -f $f $f.c' % (n, q))
         t = out.decode('utf-8', 'replace').split()
+        self._lost = self._lost or rc == 255
         if rc != 0 or len(t) != 3 or t[1] != 'COUNT' or t[2] != str(n) or not re.fullmatch(r'[0-9a-f]{64}', t[0]):
             freeze('read of %s not verified (status %s, short or failed read)' % (dev, rc))
         return t[0]
@@ -1874,7 +1885,7 @@ class Install(ReturnFront, UsbRoute):
         """True when the UBI update marker of vol is set (a cut write). Such a volume cannot be read: the kernel answers EBADF and
         logs `vol_cdev_read: damaged volume, update marker is set`, which is also a storage error in dmesg. So nothing reads a
         marked volume; the only thing done to it is its rewrite, and the read-back comes after (the marker clears with the write)."""
-        rc, out = self.sh_rc('cat /sys/class/ubi/%s/upd_marker' % vol['dev'].rsplit('/', 1)[1])
+        rc, out = self.read_rc('cat /sys/class/ubi/%s/upd_marker' % vol['dev'].rsplit('/', 1)[1])
         t = out.decode('utf-8', 'replace').strip()
         if rc != 0 or t not in ('0', '1'):
             freeze('cannot read the update marker of %s' % vol['name'])
@@ -1887,7 +1898,7 @@ class Install(ReturnFront, UsbRoute):
         return a
 
     def head(self, vol, n):
-        rc, raw = self.sh_rc('head -c %d %s' % (n, shlex.quote(vol['dev'])))
+        rc, raw = self.read_rc('head -c %d %s' % (n, shlex.quote(vol['dev'])))
         if rc != 0 or len(raw) != n:
             fail('could not read the first %d bytes of %s' % (n, vol['name']))
         return raw
@@ -1901,14 +1912,14 @@ class Install(ReturnFront, UsbRoute):
         end = min(align(n), vol['data'])
         if end == n:
             return n
-        rc, fill = self.sh_rc('tail -c +%d %s | head -c %d' % (n + 1, shlex.quote(vol['dev']), end - n))
+        rc, fill = self.read_rc('tail -c +%d %s | head -c %d' % (n + 1, shlex.quote(vol['dev']), end - n))
         if rc != 0 or len(fill) != end - n:
             fail('could not read the end of the image in %s' % vol['name'])
         return n + len(fill.rstrip(b'\xff'))
 
     def ff_tail(self, vol, start):
         """True when every byte of the volume from `start` on is 0xff (read only, on the unit)."""
-        rc, out = self.sh_rc("tail -c +%d %s | tr -d '\\377' | wc -c" % (start + 1, shlex.quote(vol['dev'])))
+        rc, out = self.read_rc("tail -c +%d %s | tr -d '\\377' | wc -c" % (start + 1, shlex.quote(vol['dev'])))
         t = out.decode('utf-8', 'replace').strip()
         if rc != 0 or not t.isdigit():
             fail('could not check the tail of %s' % vol['name'])
@@ -1921,11 +1932,12 @@ class Install(ReturnFront, UsbRoute):
         return sha256_bytes(payload + b'\xff' * (vol['data'] - len(payload)))
 
     def discover(self):
-        out = self.sh('for d in /sys/class/ubi/ubi0_*; do [ -d "$d" ] || continue; n=$(cat "$d/name" 2>/dev/null) || continue; '
-                      'db=$(cat "$d/data_bytes" 2>/dev/null || echo 0); echo "$n|/dev/${d##*/}|$db"; done',
-                      'listing the UBI volumes')
+        rc, out = self.read_rc('for d in /sys/class/ubi/ubi0_*; do [ -d "$d" ] || continue; n=$(cat "$d/name" 2>/dev/null) || continue; '
+                               'db=$(cat "$d/data_bytes" 2>/dev/null || echo 0); echo "$n|/dev/${d##*/}|$db"; done')
+        if rc != 0:
+            fail('listing the UBI volumes failed on the unit (status %s)' % rc)
         vols = {}
-        for line in out.splitlines():
+        for line in out.decode('utf-8', 'replace').splitlines():
             p = line.strip().split('|')
             if len(p) == 3 and p[2].isdigit():
                 vols[p[0]] = {'name': p[0], 'dev': p[1], 'data': int(p[2])}
@@ -1935,7 +1947,7 @@ class Install(ReturnFront, UsbRoute):
         """bad PEBs, ro_mode, every volume's update/corrupt flags, mtd ecc/bad counters, and a COUNT of real
         storage-error lines in dmesg. Anything unhealthy, even at baseline, freezes. On 6.18 exactly one lock self-test
         line (the expected `error -30`, as check_618 allows) is not an error; a second one is."""
-        rc, out = self.sh_rc('echo BAD $(cat /sys/class/ubi/ubi0/bad_peb_count); echo RO $(cat /sys/class/ubi/ubi0/ro_mode); '
+        rc, out = self.read_rc('echo BAD $(cat /sys/class/ubi/ubi0/bad_peb_count); echo RO $(cat /sys/class/ubi/ubi0/ro_mode); '
                              'for v in /sys/class/ubi/ubi0_*; do echo VOL $(cat $v/name) $(cat $v/upd_marker) $(cat $v/corrupted); done; '
                              'for m in /sys/class/mtd/mtd*; do [ -e $m/ecc_failures ] && echo MTD ${m##*/} $(cat $m/ecc_failures) $(cat $m/bad_blocks); done; '
                              'd=$(dmesg) && [ -n "$d" ] || exit 4; '
@@ -2033,7 +2045,7 @@ class Install(ReturnFront, UsbRoute):
 
     def read_misc(self):
         v = self.vols['misc']
-        rc, raw = self.sh_rc('head -c %d %s' % (MISC_BYTES, shlex.quote(v['dev'])))
+        rc, raw = self.read_rc('head -c %d %s' % (MISC_BYTES, shlex.quote(v['dev'])))
         if rc != 0 or len(raw) != MISC_BYTES or raw[MISC_MAGIC_OFFSET:MISC_MAGIC_OFFSET + 4] != MISC_MAGIC:
             fail('misc does not hold a readable boot-control record')
         return raw
@@ -2053,7 +2065,7 @@ class Install(ReturnFront, UsbRoute):
     def rd(self, path):
         """The text of a store file, or None when it is absent. A read that fails freezes."""
         q = shlex.quote(path)
-        rc, out = self.sh_rc("if [ -e %s ]; then printf 'PRESENT\\n'; cat %s || exit 7; else printf 'ABSENT\\n'; fi" % (q, q))
+        rc, out = self.read_rc("if [ -e %s ]; then printf 'PRESENT\\n'; cat %s || exit 7; else printf 'ABSENT\\n'; fi" % (q, q))
         t = out.decode('utf-8', 'replace')
         if rc != 0:
             freeze('cannot read store record %s' % path)
@@ -2064,7 +2076,7 @@ class Install(ReturnFront, UsbRoute):
         freeze('unexpected output reading store record %s' % path)
 
     def exists(self, path):
-        rc, out = self.sh_rc('[ -e %s ] && echo YES || echo NO' % shlex.quote(path))
+        rc, out = self.read_rc('[ -e %s ] && echo YES || echo NO' % shlex.quote(path))
         t = out.decode().strip()
         if rc != 0 or t not in ('YES', 'NO'):
             freeze('cannot tell whether %s exists' % path)
@@ -2072,7 +2084,7 @@ class Install(ReturnFront, UsbRoute):
 
     def ls(self, path):
         """Names in a store directory, or None when it is not a directory."""
-        rc, out = self.sh_rc('if [ -d %s ]; then ls -A %s; echo LS_END; else echo NOT_DIR; fi' % (sq(path), sq(path)))
+        rc, out = self.read_rc('if [ -d %s ]; then ls -A %s; echo LS_END; else echo NOT_DIR; fi' % (sq(path), sq(path)))
         t = out.decode('utf-8', 'replace')
         if rc != 0:
             freeze('cannot list %s' % path)
@@ -2083,7 +2095,7 @@ class Install(ReturnFront, UsbRoute):
         return sorted(t[:-len('LS_END\n')].split())
 
     def file_sha(self, path):
-        rc, out = self.sh_rc("sha256sum %s | cut -d' ' -f1" % sq(path))
+        rc, out = self.read_rc("sha256sum %s | cut -d' ' -f1" % sq(path))
         t = out.decode().strip()
         return t if rc == 0 and re.fullmatch(r'[0-9a-f]{64}', t) else None
 
@@ -2988,7 +3000,7 @@ class Install(ReturnFront, UsbRoute):
         began, `tries` may be step 4's own record: the unit has not restarted since. Repeating step 2 then would start 6.18."""
         if not self.facts49() or (payload and self.head(self.vols['system_b'], 4) != SQFS_MAGIC):
             return False
-        rc, out = self.sh_rc('cat %s/tries' % STORE)
+        rc, out = self.read_rc('cat %s/tries' % STORE)
         ours = self.journal.get(4, ('pending', ''))[0] != 'pending' and out.decode().strip() == self.want_records()['tries'].strip()
         return rc == 0 and (out.decode().strip() in HEALTHY_TRIES or ours)
 
@@ -2999,12 +3011,13 @@ class Install(ReturnFront, UsbRoute):
 
     def facts49(self):
         """The 4.9 boot's facts (design 5.1): 4.9, /run/techo5/slot a, a bind of slots/a on /, userdata mounted."""
-        if not (self.kernel() or '').startswith('4.9.'):
+        rc, out = self.read_rc('uname -r')
+        if rc != 0 or not out.decode('utf-8', 'replace').startswith('4.9.'):
             return False
-        rc, out = self.sh_rc('cat /run/techo5/slot')
+        rc, out = self.read_rc('cat /run/techo5/slot')
         if rc != 0 or out.decode().strip() != 'a':
             return False
-        rc, out = self.sh_rc('cat /proc/self/mountinfo')
+        rc, out = self.read_rc('cat /proc/self/mountinfo')
         rows = [ln.split() for ln in out.decode('utf-8', 'replace').splitlines()] if rc == 0 else []
         root = [r for r in rows if len(r) > 4 and r[4] == '/']
         data = [r for r in rows if len(r) > 8 and r[4] == '/data' and 'ubifs' in r]
@@ -3075,7 +3088,7 @@ class Install(ReturnFront, UsbRoute):
             if j[0] != 'done':
                 self.set_journal(n, 'done', j[1])
             return
-        if self.running == '618' and n == 6 and self.sh_rc('cat /run/techo5/slot')[1].decode().strip() == 'b':
+        if self.running == '618' and n == 6 and self.read_rc('cat /run/techo5/slot')[1].decode().strip() == 'b':
             pass        # a cut between boot_b and active: 6.18 came up on slot b by its own identity check; active follows
         elif self.running == '618' and n <= 6:
             freeze('the unit runs 6.18 but step %d (%s) is not complete' % (n, STEP_NAMES[n]))
@@ -3296,6 +3309,7 @@ class Install(ReturnFront, UsbRoute):
                 vol_ok = self.remote_sha(vol['dev'], int(meta['image_size'])) == meta['image_sha256']
             except (Fail, ValueError):
                 vol_ok = False
+            ilost = take()
         ovl = bool(root) and root['fstype'] == 'overlay' and rw(root) and 'lowerdir=/.t5/lower' in root['super'] and \
             'upperdir=/.t5/upper/' in root['super'] and bool(up) and up['fstype'] == 'tmpfs' and bool(low) and \
             low['fstype'] == 'squashfs' and 'ro' in low['opts'].split(',') and 'ubiblock' in low['source'] and \

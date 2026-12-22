@@ -6,8 +6,9 @@ TECHO5, https://github.com/HuskerMinion/techo5 (MIT)
 EchoLocal, https://github.com/ygelfand/echolocal
   Copyright (c) 2026 Yuri Gelfand, MIT License.
   The Echo Dot 2 daemon this project is built on: the daemon in every release (TECHO5's echod, dot
-  build) began as EchoLocal's code, vendored whole, and much of it still is. Hardware facts from it
-  are recorded in docs/hardware.md. EchoLocal's license applies to that code:
+  build) began as EchoLocal's code, vendored whole, and has since been developed far beyond it.
+  Parts of EchoLocal's code remain. Hardware facts from it are recorded in docs/hardware.md.
+  EchoLocal's license applies to those parts:
 
   MIT License
 

@@ -25,7 +25,7 @@ import time
 
 DAEMON = "usr/local/bin/echod"
 RELEASE = "etc/techo5-release"
-BUSYBOX = "bin/busybox"
+BUSYBOX = "bin/busybox.static"  # bin/busybox is a hard link to it
 REPLACE = {DAEMON, RELEASE}
 
 # e_machine values worth naming in a refusal

@@ -40,7 +40,8 @@ class Repack(unittest.TestCase):
         with tarfile.open(self.base, 'w:gz', format=tarfile.GNU_FORMAT) as t:
             member(t, './usr', type=tarfile.DIRTYPE, mode=0o755)
             if busybox is not None:
-                member(t, './bin/busybox', busybox, mode=0o755)
+                member(t, './bin/busybox.static', busybox, mode=0o755)
+                member(t, './bin/busybox', type=tarfile.LNKTYPE, linkname='./bin/busybox.static')
             if with_daemon:
                 member(t, './usr/local/bin/echod', elf(rest=b' old daemon'), mode=0o755)
                 member(t, './usr/local/bin/btbridge', type=tarfile.LNKTYPE, linkname='./usr/local/bin/echod')
@@ -61,8 +62,8 @@ class Repack(unittest.TestCase):
         repack_rootfs.repack(self.base, NEW, 'techo5-dot v1.0.112-custom.1', self.out)
         with tarfile.open(self.out) as t:
             names = t.getnames()
-            self.assertEqual(names, ['./usr', './bin/busybox', './usr/local/bin/echod', './usr/local/bin/btbridge',
-                                     './etc/techo5-release', './etc/hostname', './bin/sh'])
+            self.assertEqual(names, ['./usr', './bin/busybox.static', './bin/busybox', './usr/local/bin/echod',
+                                     './usr/local/bin/btbridge', './etc/techo5-release', './etc/hostname', './bin/sh'])
             echod = t.getmember('./usr/local/bin/echod')
             self.assertEqual(t.extractfile(echod).read(), NEW)
             self.assertEqual((echod.mode, echod.uid, echod.gid), (0o755, 0, 0))

@@ -187,9 +187,9 @@ STARTED = ('go', 'done', 'aborting')      # a volume may have been written: an u
 RELEASABLE = ('opened', 'preflight', 'backup', 'prepared')
 STEP_NAMES = {1: 'uboot_b', 2: 'reboot 4.9', 3: 'system_b', 4: 'records', 5: 'boot_b', 6: 'active', 7: 'reboot 6.18',
               8: 'boot checks', 9: 'cleanup'}
-# TODO(U10): the first 4.9 release whose slotctl, echod and update_boot_ubi.py take the lock and honor the gate and
-# the boot-class rule. Unknown until it ships, so the shipped installer refuses every unit (fail closed).
-GATE_RELEASE_MIN = None
+# The first 4.9 release whose slotctl, echod and update_boot_ubi.py take the lock and honor the gate and the
+# boot-class rule. The kernel's build.sh takes the same release as T5_RETURN_FLOOR. None refuses every unit.
+GATE_RELEASE_MIN = (1, 0, 113)
 RELEASE_FILE = '/etc/techo5-release'
 # The drivers bound to the amplifier and to the microphone converter (read on a unit on 4.9, 2026-12-21).
 CHIPS_PROBE = ('b=/sys/bus/i2c/devices; echo CHIPS $(basename "$(readlink $b/0-002c/driver)") '

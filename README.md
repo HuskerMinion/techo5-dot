@@ -47,7 +47,7 @@ It's a hobby project, not a product. Expect rough edges, and keep your backups.
 | [Echo Dot 2nd gen](#echo-dot-2nd-gen) (2016) | RS03QR | `biscuit` | In daily use, bench unit plus two more | [Getting started](https://github.com/HuskerMinion/techo5/blob/main/docs/getting-started.md#echo-dot-2nd-gen) |
 | [Echo 2nd gen](#echo-2nd-gen) (2017) | XC56PY | `radar` | Working on one unit | [Echo 2nd gen](#echo-2nd-gen) |
 | [Echo Dot 3rd gen, 2018](#echo-dot-3rd-gen) | D9N29T | `donut` | Working on two units | [Echo Dot 3rd gen](#echo-dot-3rd-gen) |
-| [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Three units, hand install only; no Bluetooth audio yet | [install-crumpet.md](docs/install-crumpet.md) |
+| [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Four units, hand install only; no Bluetooth audio yet | [install-crumpet.md](docs/install-crumpet.md) |
 | [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on one unit | [Echo Input](#echo-input) |
 | [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on two units | [install-brownie.md](docs/install-brownie.md) |
 | [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on four units | [install-ganache.md](docs/install-ganache.md) |
@@ -302,7 +302,7 @@ Details are in [docs/hardware-donut.md](docs/hardware-donut.md).
 
 <img src="images/crumpet.png" alt="CRUMPET" width="90" align="right">
 
-The 2019 refresh of the Echo Dot 3rd gen is model C78MP8 (`crumpet`). It runs on three units, installed by hand. There is no `install-crumpet.py` yet.
+The 2019 refresh of the Echo Dot 3rd gen is model C78MP8 (`crumpet`). It runs on four units, installed by hand. There is no `install-crumpet.py` yet.
 
 What works:
 

@@ -1,6 +1,6 @@
 # TECHO5 on the Echo Dot 3rd gen, 2019 refresh (`crumpet`)
 
-**There is no installer for this Dot yet.** One unit has been installed by hand and runs TECHO5 from its own
+**There is no installer for this Dot yet.** Four units have been installed by hand and run TECHO5 from their own
 storage. This page says what an install puts where, how the unit updates, and the ways back. The board itself is in
 [hardware-crumpet.md](hardware-crumpet.md).
 
@@ -12,11 +12,28 @@ system, started in memory from fastboot, and touches three things:
 
 1. **`system_b`** is emptied and mounted as UBIFS (`compr=zlib`). The store goes in it, laid out as `slotctl`
    expects, with the root filesystem in `slots/a`. Fire OS runs from `system_a` and does not need it.
-2. **`boot_b`** gets the image `tools/linux/build-crumpet-image.py` makes from the unit's own `boot_a`.
+2. **`boot_b`** gets the image `tools/linux/build-crumpet-image.py` makes from the unit's own `boot_a`. Always build
+   it from that unit's backup. `boot_a` can differ between two Dots of this model, so never reuse another Dot's image.
 3. **`misc`** selects slot B, last of all.
 
 `boot_a`, `system_a` and Fire OS's `userdata` stay as they were. At its first start TECHO5 copies the Wi-Fi driver,
 firmware and speaker tuning from `system_a`: nothing of Amazon's is in the release.
+
+## Installing by hand
+
+kasterby posted [every command in order](https://github.com/HuskerMinion/techo5-dot/issues/163#issuecomment-7967844946),
+used on two units. JimmyLieb followed them on a fourth.
+
+Before you write anything, run `/sbin/crumpet-bcb.sh status` in the rescue system. If slot B is active, Fire OS runs
+from B. Make sure `boot_a` and `system_a` hold a full Fire OS first, because the install empties `system_b`.
+
+| When | What to do |
+|---|---|
+| `install_bootchain.py` stops and asks for `--dummy-meid` | Add `--dummy-meid`. `install_echo.py --bootchain-only` adds it for you. |
+| The root filesystem is unpacked | Set the store's folders to `0755` and its small state files to `0644` before you unmount it. The rescue system makes new folders writable by everyone. |
+| Flashing `boot_b` says "Refusing to overwrite active slot" | Slot B is active. Run `/sbin/crumpet-bcb.sh activate a`, then flash `boot_b` again. |
+| Everything is written | Run `/sbin/crumpet-bcb.sh activate b`, then `/sbin/crumpet-bcb.sh mark-success b`. |
+| The first start has no Wi-Fi | Connect to the Dot's USB console and run `wifi-set "name" "passphrase"`. |
 
 ## Updates
 
@@ -54,5 +71,5 @@ slot's files and take no room.
 
 - `install-crumpet.py`.
 - Bluetooth audio: the modules have to be built for the 32-bit kernel.
-- Not tested: 5 GHz Wi-Fi, Spotify Connect, AirPlay, the Bluetooth proxy, a rollback on the unit itself (it was
-  tried in a container), and a second unit.
+- Not tested: Spotify Connect, AirPlay, the Bluetooth proxy, and a rollback on the unit itself (it was tried in a
+  container).

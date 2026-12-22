@@ -8,7 +8,7 @@ no Home Assistant identity, so it can be published. The boot image is not in it:
 per unit. Inputs (docs/building.md): the Alpine base, busybox.static, apks-dot/ and apks-bt-dot/ in
 TECHO5_INPUTS (default inputs/), and bin/wmtup, build/bluealsa/bluealsa, and the vendor-wake helpers (pryon_stream and vendorwake-exec, built by TECHO5's tools/vendorwake/build.sh
 with the Android NDK); bin/techo5-librespot when it is there, and bin/techo5-shairport-sync and
-bin/techo5-nqptp (AirPlay 2) when both are.
+bin/techo5-nqptp (AirPlay 2) when both are. The arm64 boards differ (below).
 
 --board donut builds the Echo Dot 3rd gen's instead: echod built with -tags dot,donut, the Dot 3's boot
 scripts (rootfs-donut, over the Dot 2's), our wpa_supplicant (build-wpa-supplicant.sh) in place of
@@ -27,10 +27,11 @@ into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's when bu
 base and packages (fetch-churro-inputs.py, in inputs-churro/), echod built for arm64 with -tags
 dot,cannoli,churro, its boot scripts (rootfs-churro, over the Dot 2's) and the MT7663 Wi-Fi/Bluetooth firmware
 in /lib/firmware. Every driver is in the kernel, so no modules, no btbridge (hci0 is native), no wmtup, no
-ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's. No receivers built here
-(librespot, shairport-sync, nqptp): AirPlay is Alpine's classic shairport-sync. No ext4 tools (UBIFS only).
+ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's. It takes AirPlay 2 (arm64
+programs) and Spotify Connect (the 32-bit librespot) as --board brownie618 does (below). No ext4 tools (UBIFS
+only).
 
-btbridge, on every board but the Echo Pop, and ubiblock, on the Echo Dot 5th gen, are echod itself:
+btbridge, on every board but the Echo Pop, and ubiblock, on the Echo Dot 5th gen and the Dot 4 on 6.18, are echod itself:
 /usr/local/bin/btbridge and /usr/local/bin/ubiblock are hard links to /usr/local/bin/echod, which runs
 as the program it is named for (TECHO5's echod/cmd/internal/multicall), so the image carries one Go
 runtime rather than three (#1073, techo5-dot#113). The daemon must be one that carries them (MULTICALL).
@@ -39,6 +40,16 @@ busybox: /bin/busybox is a hard link to /bin/busybox.static. After the build, ch
 tarball back: every library a program needs is there, nothing left in it names a library left out, and
 the links are links.
 
+--board brownie618 builds the Echo Dot 4th gen's (MT8512, arm64) for TECHO5's Linux 6.18 kernel from the
+same aarch64 inputs (inputs-churro/), with echod built for arm64 (-tags dot,cannoli,brownie) and its own
+overlay (rootfs-brownie618, which adopts speaker tuning read-only from system_a via mtd-utils-ubi's ubiblock).
+It also carries what the 4.9 Dot 4 does, and the build stops when any of it is missing (ARM64_BOARDS 'parts';
+--board churro takes AirPlay 2 and librespot the same way):
+AirPlay 2 as arm64 programs (techo5's build-shairport-sync.sh -a arm64: bin/techo5-shairport-sync-arm64 and
+bin/techo5-nqptp-arm64), and, as 32-bit programs that run under the 6.18 kernel's CONFIG_COMPAT, librespot
+(bin/techo5-librespot) and Amazon's wake engine helpers (pryon_stream, vendorwake-exec and the setup page's
+reader, vendorwake.wasm.gz and wasm_exec.js, from tools/vendorwake/build.sh). Its adopt script
+(rootfs-618ubi) copies the engine from the unit's own Fire OS; nothing of Amazon's is in the image.
 Windows, Linux and macOS alike; needs Python 3.
 """
 import argparse
@@ -190,6 +201,16 @@ def check_image(path, links):
         sys.exit('the image is not whole:\n  ' + '\n  '.join(problems))
 
 
+def check_has(path, names):
+    """Reads the built tarball back and stops the build when one of names is not in it."""
+    import tarfile
+    with tarfile.open(path, 'r:*') as tf:
+        have = {m.name.strip('/') for m in tf}
+    missing = [n for n in names if n not in have]
+    if missing:
+        sys.exit('the image is not whole: it has no %s' % ', '.join(missing))
+
+
 def notice_data():
     """mkrootfs.py's arguments that put the repository's NOTICE in the image, at
     /usr/share/licenses/techo5/NOTICE."""
@@ -290,8 +311,9 @@ HOTSPOT_DIRS = (('hotspot', 'apks-hotspot-dot'),)
 # The Echo Dot 4th gen's (packages-brownie.txt): ubiupdatevol for its boot volumes and misc.
 BOARD_PACKAGE_DIRS = {'dot': HOTSPOT_DIRS, 'donut': HOTSPOT_DIRS + (('donut', 'apks-donut-dot'),),
                       'brownie': (('brownie', 'apks-brownie-dot'),),
-                      # The Echo Pop: mtd-utils' UBI tools, as the Dot 4's.
-                      'churro': (('brownie', 'apks-brownie-dot'),)}
+                      # The Echo Pop and the Echo Dot 4th gen on 6.18: mtd-utils' UBI tools, as the Dot 4's.
+                      'churro': (('brownie', 'apks-brownie-dot'),),
+                      'brownie618': (('brownie', 'apks-brownie-dot'),)}
 
 
 def package_dirs(board):
@@ -328,13 +350,15 @@ def apkdir_problem(list_path, d, skip=()):
     return ''
 
 
-def main():
+def main(argv=None):
     j = os.path.join
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--daemon', required=True, help='echod built with -tags dot (-tags dot,donut for the Dot 3)')
-    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie', 'laser', 'churro'), default='dot',
+    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie', 'brownie618', 'laser', 'churro'), default='dot',
                     help='dot: the Echo Dot 2nd gen (biscuit, radar); donut: the Echo Dot 3rd gen and the Echo Input; '
-                         'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen; laser: the Echo 4th gen; '
+                         'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen (4.9); '
+                         'brownie618: the Echo Dot 4th gen on Linux 6.18 (arm64); laser: the Echo 4th gen; '
                          'churro: the Echo Pop (arm64)')
     ap.add_argument('--wpa-supplicant', default=j(REPO, 'build', 'wpa_supplicant', 'wpa_supplicant'),
                     help="with --board donut or cannoli: build-wpa-supplicant.sh's")
@@ -352,17 +376,21 @@ def main():
     ap.add_argument('--librespot', default=j(REPO, 'bin', 'techo5-librespot'),
                     help="Spotify Connect's receiver: techo5's tools/linux/build-librespot.sh writes it as "
                          "bin/techo5-librespot-arm there; left out when missing")
-    ap.add_argument('--shairport', default=j(REPO, 'bin', 'techo5-shairport-sync'),
-                    help="AirPlay 2's receiver: techo5's tools/linux/build-shairport-sync.sh writes it as "
-                         "bin/techo5-shairport-sync-arm there; with --nqptp, left out when either is missing")
-    ap.add_argument('--nqptp', default=j(REPO, 'bin', 'techo5-nqptp'),
-                    help="the clock AirPlay 2 needs, bin/techo5-nqptp-arm from the same build")
+    ap.add_argument('--shairport', default=None,
+                    help="AirPlay 2's receiver (default: bin/techo5-shairport-sync, on arm64 boards with AirPlay 2 "
+                         "bin/techo5-shairport-sync-arm64): techo5's tools/linux/build-shairport-sync.sh writes it "
+                         "as bin/techo5-shairport-sync-arm or -arm64 there; on 32-bit boards, with --nqptp, left "
+                         "out when either is missing")
+    ap.add_argument('--nqptp', default=None,
+                    help="the clock AirPlay 2 needs, bin/techo5-nqptp (arm64: -arm64) from the same build")
     ap.add_argument('--bluealsa', default=os.environ.get('TECHO5_BLUEALSA') or j(REPO, 'build', 'bluealsa', 'bluealsa'))
     ap.add_argument('--inputs', default=os.environ.get('TECHO5_INPUTS') or j(REPO, 'inputs'))
     ap.add_argument('--out', default=j(REPO, 'bin', 'techo5-dot-rootfs.tar.gz'))
-    a = ap.parse_args()
-    if a.board == 'churro':
-        return main_churro(a)
+    a = ap.parse_args(raw_argv)
+    if a.board in ARM64_BOARDS:
+        return main_churro(a, raw_argv)
+    a.shairport = a.shairport or j(REPO, 'bin', 'techo5-shairport-sync')
+    a.nqptp = a.nqptp or j(REPO, 'bin', 'techo5-nqptp')
 
     donut = a.board == 'donut'
     # The Echo Dot 4th gen (brownie) is built as the Echo Dot 5th gen is, with its own overlay
@@ -497,21 +525,108 @@ def main():
     print('rootfs for release %s -> %s' % (a.release, a.out))
 
 
-def main_churro(a):
-    """The Echo Pop's image (--board churro): arm64, every driver in the kernel. Only what was given for arm64
-    goes in: the armv7 defaults in bin/ and build/ are never taken."""
+# The arm64 boards on TECHO5's Linux 6.18. 'parts': what the image carries besides Alpine, the daemon and the
+# models, and the build stops when one of them is missing (arm64_extras): 'airplay' (AirPlay 2), 'spotify'
+# (librespot), 'wake' (Amazon's wake engine helpers), 'adopt' (the script that copies Amazon's engine from a UBI
+# board's own Fire OS, rootfs-618ubi).
+ARM64_BOARDS = {
+    'churro': {
+        'parts': ('airplay', 'spotify'),
+        'overlay': 'rootfs-churro',
+        'release': 'techo5-churro',
+        'default_out': 'churro-rootfs.tar.gz',
+        'tags': 'dot,cannoli,churro',
+    },
+    'brownie618': {
+        'parts': ('airplay', 'spotify', 'wake', 'adopt'),
+        'overlay': 'rootfs-brownie618',
+        'release': 'techo5-brownie',
+        'default_out': 'brownie618-rootfs.tar.gz',
+        'tags': 'dot,cannoli,brownie',
+    },
+}
+
+
+# An ELF's class byte and e_machine: what the kernel would run it as.
+ELF_ARM = (1, 40)
+ELF_ARM64 = (2, 183)
+
+
+def elf_kind(path):
+    with open(path, 'rb') as f:
+        head = f.read(20)
+    if len(head) < 20 or head[:4] != b'\x7fELF':
+        return None
+    return head[4], int.from_bytes(head[18:20], 'little')
+
+
+def arm64_extras(a, parts):
+    """AirPlay 2, Spotify Connect and Amazon's wake engine helpers, those of them in parts, for an arm64 board:
+    mkrootfs.py's arguments and the image paths they make. AirPlay 2's two are arm64 programs, linked against the image's libraries. The
+    rest are 32-bit ARM and run under the kernel's CONFIG_COMPAT: librespot is static, pryon_stream loads the
+    32-bit libraries of the unit's own Fire OS, and vendorwake-exec installs a seccomp filter that allows the
+    32-bit ARM calls only (an arm64 build of it would be killed by its own filter). Stops the build, naming
+    everything wrong, when one is missing or of the wrong kind."""
     j = os.path.join
+    shairport = a.shairport or j(REPO, 'bin', 'techo5-shairport-sync-arm64')
+    nqptp = a.nqptp or j(REPO, 'bin', 'techo5-nqptp-arm64')
+    pryon_stream = vendorwake_exec = None
+    if 'wake' in parts:
+        pryon_stream, vendorwake_exec = resolve_vendorwake(a.pryon_stream, a.vendorwake_exec, a.techo5)
+    build_vw = "TECHO5's tools/vendorwake/build.sh (Android NDK; NDK=/path/to/ndk)"
+    build_ap = "TECHO5's tools/linux/build-shairport-sync.sh -a arm64"
+    programs = [
+        # source, image path, the kind it must be, how to make it
+        (shairport, 'usr/local/bin/techo5-shairport-sync', ELF_ARM64, build_ap),
+        (nqptp, 'usr/local/bin/techo5-nqptp', ELF_ARM64, build_ap),
+        (a.librespot, 'usr/local/bin/techo5-librespot', ELF_ARM, "TECHO5's tools/linux/build-librespot.sh"),
+    ]
+    if 'wake' in parts:
+        programs += [(pryon_stream, VENDORWAKE_DESTS[0][1].lstrip('/'), ELF_ARM, build_vw),
+                     (vendorwake_exec, VENDORWAKE_DESTS[1][1].lstrip('/'), ELF_ARM, build_vw)]
+    args, dests, problems = [], [], []
+    for src, dest, kind, how in programs:
+        name = dest.rsplit('/', 1)[1]
+        if not os.path.isfile(src):
+            problems.append('%s is missing (%s): build it with %s' % (name, src, how))
+        elif elf_kind(src) != kind:
+            problems.append('%s (%s) is not a %s program: build it with %s'
+                            % (name, src, '64-bit arm64' if kind == ELF_ARM64 else '32-bit ARM', how))
+        args += ['--add', '%s=/%s' % (src, dest)]
+        dests.append(dest)
+    for name in VENDORWAKE_READER if 'wake' in parts else ():
+        src = j(os.path.dirname(os.path.abspath(pryon_stream)), name)
+        if not os.path.isfile(src):
+            problems.append('%s is missing (%s): build it with %s' % (name, src, build_vw))
+        args += ['--data', '%s=/usr/local/lib/techo5/%s' % (src, name)]
+        dests.append('usr/local/lib/techo5/' + name)
+    if problems:
+        sys.exit('the %s image is not built without all of its parts:\n  %s' % (a.board, '\n  '.join(problems)))
+    for name in ('shairport-sync', 'ffmpeg', 'nqptp', 'librespot'):  # ffmpeg: linked into shairport-sync
+        for f in sorted(glob.glob(j(HERE, 'licenses', name, '*'))):
+            args += ['--data', '%s=/usr/share/licenses/%s/%s' % (f, name, os.path.basename(f))]
+    if 'adopt' in parts:
+        dests.append('usr/local/sbin/techo5-vendor-wake-adopt')
+    return args, dests
+
+
+def main_churro(a, argv=None):
+    """Arm64 6.18 images (--board churro, --board brownie618): every driver is in the kernel. Only what was
+    given for arm64 goes in: the armv7 defaults in bin/ and build/ are never taken."""
+    j = os.path.join
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    cfg = ARM64_BOARDS[a.board]
     # Only --inputs given on the command line counts: TECHO5_INPUTS and the default are the armv7 Dots' inputs.
-    explicit = any(x == '--inputs' or x.startswith('--inputs=') for x in sys.argv[1:])
+    explicit = any(x == '--inputs' or x.startswith('--inputs=') for x in raw_argv)
     inputs = a.inputs if explicit else j(REPO, 'inputs-churro')
-    out = a.out if any(x == '--out' or x.startswith('--out=') for x in sys.argv[1:]) else j(REPO, 'build', 'churro-rootfs.tar.gz')
+    out = a.out if any(x == '--out' or x.startswith('--out=') for x in raw_argv) else j(REPO, 'build', cfg['default_out'])
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     busybox = j(inputs, 'busybox.static')
     for f in (a.daemon, busybox):
         if not os.path.exists(f):
             sys.exit('missing %s (tools/linux/fetch-churro-inputs.py fetches the inputs)' % f)
-    # An ELF for AArch64 (e_machine 183 at offset 18): an armv7 program would not start on the Pop.
-    for f, hint in ((a.daemon, 'build echod with GOARCH=arm64 -tags dot,cannoli,churro'),
+    # An ELF for AArch64 (e_machine 183 at offset 18): an armv7 program would not start on arm64 6.18.
+    for f, hint in ((a.daemon, 'build echod with GOARCH=arm64 -tags %s' % cfg['tags']),
                     (busybox, 'fetch-churro-inputs.py fetches the aarch64 one')):
         with open(f, 'rb') as fh:
             head = fh.read(20)
@@ -520,7 +635,7 @@ def main_churro(a):
     alpine = sorted(glob.glob(j(inputs, 'alpine-minirootfs-*-aarch64.tar.gz')))
     if len(alpine) != 1:
         sys.exit('want exactly one Alpine aarch64 minirootfs in %s (fetch-churro-inputs.py)' % inputs)
-    for lst, d in package_dirs('churro'):
+    for lst, d in package_dirs(a.board):
         problem = apkdir_problem(j(HERE, 'packages-%s.txt' % lst), j(inputs, d), CHURRO_SKIP)
         if problem:
             sys.exit(problem)
@@ -535,35 +650,49 @@ def main_churro(a):
         commit = subprocess.run(['git', '-C', REPO, 'rev-parse', '--short', 'HEAD'], stdout=subprocess.PIPE).stdout.decode().strip()
     except OSError:
         commit = 'unknown'
+    extra_args, extra_dests = arm64_extras(a, cfg['parts'])
+    # The adopt script reads system_a through echod's ubiblock: mtd-utils' own opens the volume for writing,
+    # which the 6.18 kernel refuses there.
+    programs = ['ubiblock'] if 'adopt' in cfg['parts'] else []
     tmp = tempfile.mkdtemp()
     try:
         overlay = j(tmp, 'overlay')
         shutil.copytree(j(HERE, 'rootfs'), overlay, symlinks=True)
-        shutil.copytree(j(HERE, 'rootfs-churro'), overlay, symlinks=True, dirs_exist_ok=True)
-        # The Dot 2's way back is TWRP; the Pop's is its own kernel's rescue (boot_b's t5-flash).
+        if 'adopt' in cfg['parts']:
+            # Over the Dot 2's adopt script, which reads its eMMC.
+            shutil.copytree(j(HERE, 'rootfs-618ubi'), overlay, symlinks=True, dirs_exist_ok=True)
+        shutil.copytree(j(HERE, cfg['overlay']), overlay, symlinks=True, dirs_exist_ok=True)
+        if 'adopt' not in cfg['parts']:
+            # The Dot 2's adopt script reads its eMMC, and the Pop's Fire OS has no wake word models to copy.
+            os.remove(j(overlay, 'usr', 'local', 'sbin', 'techo5-vendor-wake-adopt'))
+        # The Dot 2's way back is TWRP; on 6.18 UBI boards it is the kernel's rescue (boot_b's t5-flash).
         os.remove(j(overlay, 'usr', 'local', 'sbin', 'to-twrp'))
         cmd = [sys.executable, j(HERE, 'mkrootfs.py'), '--rootfs', alpine[0]]
-        for _, d in package_dirs('churro'):
+        for _, d in package_dirs(a.board):
             cmd += ['--apkdir', j(inputs, d)]
         cmd += ['--add', busybox + '=/bin/busybox.static', '--add', a.daemon + '=/usr/local/bin/echod',
                 '--link', '/bin/busybox=/bin/busybox.static',
                 '--overlay', overlay,
                 '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
                 ] + drop_unused_args() + [
-                '--release', 'techo5-churro %s (%s)' % (a.release, commit), '-o', out]
+                '--release', '%s %s (%s)' % (cfg['release'], a.release, commit), '-o', out]
         for p in firmware:
             rel = os.path.relpath(p, j(inputs, 'firmware')).replace(os.sep, '/')
             cmd += ['--data', '%s=/lib/firmware/%s' % (p, rel)]
         for m in models:
             cmd += ['--data', '%s=/usr/share/techo5/models/%s' % (m, os.path.basename(m))]
         cmd += notice_data()
+        cmd += extra_args
+        cmd += multicall_links(a.daemon, programs)
         rc = subprocess.run(cmd).returncode
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if rc != 0:
         sys.exit('building the root filesystem failed')
-    check_image(out, {'bin/busybox': 'bin/busybox.static'})
-    print('rootfs (churro, arm64) for release %s -> %s' % (a.release, out))
+    links = {'usr/local/bin/' + p: 'usr/local/bin/echod' for p in programs}
+    check_image(out, dict(links, **{'bin/busybox': 'bin/busybox.static'}))
+    check_has(out, extra_dests)
+    print('rootfs (%s, arm64) for release %s -> %s' % (a.board, a.release, out))
 
 
 if __name__ == '__main__':

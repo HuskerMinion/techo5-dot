@@ -198,8 +198,9 @@ wpa_supplicant, https://w1.fi/wpa_supplicant/
   (tools/linux/build-wpa-supplicant.sh).
 
 Shairport Sync, nqptp and librespot
-  Both boards' root filesystems carry three programs built by TECHO5's tools/linux scripts, with their
-  license files in /usr/share/licenses and in tools/linux/licenses here:
+  Root filesystems carry three programs built by TECHO5's tools/linux scripts, with their license
+  files in /usr/share/licenses and in tools/linux/licenses here (the two AirPlay 2 programs are 32-bit
+  ARM, and 64-bit arm64 builds of the same sources in the 64-bit images):
     - Shairport Sync 5.6.3, https://github.com/mikebrady/shairport-sync, the AirPlay 2 receiver, as
       /usr/local/bin/techo5-shairport-sync. MIT, with parts under BSD and ISC licenses (its LICENSES
       file). Copyright (c) 2014-2026 Mike Brady and the other authors it names. Changed by TECHO5's

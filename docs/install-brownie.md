@@ -325,6 +325,110 @@ TECHO5 run `techo5-only` over SSH or its USB console, then reboot: it asks first
 `system_a` from the next boot, and run again it does only what is left. `techo5-bootslot status` shows the boot slots; `slotctl status` the root filesystem slots. Fire
 OS's own files on userdata are left as they were.
 
+## Dot 4 on Linux 6.18
+
+This moves a Dot 4 that already runs TECHO5 to Linux 6.18. It works over Wi-Fi from your computer. You don't open the Dot
+again and you don't need the USB wires.
+
+**It has not run on a device yet.** I've only tested it against a simulated Dot. Don't use it until this line is gone.
+
+Your settings, Home Assistant key and Fire OS in slot A stay as they are. You can go back to 4.9 later, also over Wi-Fi.
+
+### Before you start
+
+- The Dot runs TECHO5 from `install-brownie.py`, is up to date, and still has Fire OS in slot A.
+- SSH is on, and you have the key you installed it with.
+- Your computer has Python 3, `ssh` and about 300 MB free.
+- Plug the Dot in somewhere it can stay for half an hour. **Don't unplug it while the installer runs.** Losing power while it
+  writes the loader or the kernel means opening the Dot again and using USB.
+
+Only Dots with the Macronix MX35LF4G24AD flash chip are supported. The installer checks that first. If yours has another chip,
+it stops and changes nothing, and your Dot keeps working on 4.9. Please open an issue with the chip name it prints.
+
+### Run it
+
+Try it without changing anything first:
+
+```
+git clone https://github.com/HuskerMinion/techo5-dot
+cd techo5-dot
+python3 tools/install-brownie618.py --host <the Dot's address> --ssh-key ~/.ssh/id_ed25519 --dry-run
+```
+
+If that ends without an error, run it again without `--dry-run`. It downloads and checks the release, then asks you to type
+`INSTALL`. After that it backs up the Dot, writes 6.18 and restarts the Dot twice. It tells you when it's done.
+
+Keep the `backups` folder. You need it to go back to 4.9.
+
+If it stops, read what it says and run the same command again. It picks up where it stopped. If it says `FREEZE`, don't
+unplug the Dot and don't try again. Open an issue with what it printed, and leave out your Wi-Fi name, keys and addresses.
+
+### Go back to 4.9
+
+```
+python3 tools/install-brownie618.py --host <the Dot's address> --ssh-key ~/.ssh/id_ed25519 --way-back
+```
+
+Type `GO-BACK` when it asks. Run it from the same folder, because it uses your backup. If the Dot no longer has its own
+4.9, the installer downloads a signed 4.9 release and sends it over. If it stops, run it again.
+
+To move to 6.18 again later, add `--choose-618` to the first command. It asks for `CHOOSE-6.18`.
+
+### When it says something else
+
+| What it says | What to do |
+|---|---|
+| Asks for `ONE-SLOT` | An update left TECHO5 in both of its slots. Type it, and the installer first tidies that up. It can take five minutes and a restart, and you can't roll back to the older version afterward. `--one-slot` does only this part. |
+| Asks for `USB-ONLY` | The Dot has no room to keep a way back to 4.9. If you go on, going back means a full reinstall over USB, and that hasn't been shown to work on a nearly full Dot. Free some space first if you can. |
+| Not enough room | Remove add-ons or logs from the Dot and run it again. |
+| `Add --release dot-v...` | A newer release came out after you started. Add what it says, so it finishes with the same files. |
+| Stopped during the backup | Run it with `--release-gate`, delete the unfinished folder under `backups` and start again. |
+| Records from an earlier 6.18 install | Run it again with `--reset-stale-618`. It removes them after the backup is checked. |
+| The release expired | Check your computer's clock, then run it again. |
+
+Changed your mind partway? `--abort` puts everything back, as long as the kernel hasn't been written yet. After that, finish
+the move and then use `--way-back`.
+
+### If 6.18 doesn't start
+
+- Don't keep unplugging it.
+- Keep the whole `backups` folder and what the installer printed.
+- Open an issue. There is no tested USB rescue for this yet. The 4.9 boot files for one are in `recovery-b` in your backup.
+
+### Reference
+
+What it writes, in this order. Every write is read back, and it stops at the first thing that isn't right.
+
+| Step | What |
+|---|---|
+| 0 | A gate file on the Dot (`migrating-618`) so nothing else updates it, the checks, the backups, and the 4.9 way-back files on the Dot |
+| 1 | `uboot_b`: the 6.18 loader. It's made on your computer from the Dot's own loader, and it must match a known hash |
+| 2 | A restart, still on 4.9 |
+| 3 | `system_b`: the 6.18 root filesystem, one SquashFS image |
+| 4 | The store's records for slot b |
+| 5 | `boot_b`: the 6.18 kernel |
+| 6 | Slot b becomes active |
+| 7 | The restart into 6.18 |
+| 8 | Checks on 6.18: the root filesystem, the storage and its error counters, the kernel, the daemon, the way-back files |
+| 9 | The gate is removed |
+
+`uboot_a`, `boot_a`, `system_a`, `tee1`, `tee2`, `idme_nand`, `persist` and `misc` are never written.
+
+Backups go to `backups/dot4-<id>/original`. The id is a short hash, not the serial number. A later run makes `set-2` beside
+it and never changes the first one.
+
+| Option | What it's for |
+|---|---|
+| `--release dot-v...` | Another release than the latest |
+| `--kernel-fit`, `--rootfs`, `--rootfs-release` | Your own build. Both files need their hash (`--expect-fit-sha256`, `--expect-rootfs-sha256`) and you also give `--t49-bytes` and `--s49-new-bound` |
+| `--uboot`, `--expect-uboot-sha256` | Your own loader |
+| `--finish-choice` | Finishes a `--choose-618` run that stopped after the last restart |
+| `--usb-reinstall` | A full 4.9 reinstall over USB for a Dot with no way back. It has only run against a simulated Dot |
+
+For the unit's own 4.9 hook, which isn't written yet: the installer marks the phase `on-49 ... by=installer` when no hook
+moved the return on within `--hook-seconds`. A hook must skip a phase with that mark and must not write `system_b` while it's
+there. While `return-49/payload-write` exists, the 4.9 init should skip the payload copy.
+
 ## Going back
 
 ```

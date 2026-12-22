@@ -167,6 +167,11 @@ Spotify Connect and AirPlay 2 are in the image only if `bin/` has their programs
 `build-shairport-sync.sh` as `bin/techo5-shairport-sync` and `bin/techo5-nqptp`. Without them the script
 says so and builds the image without that feature.
 
+The 64-bit images on Linux 6.18 (`--board churro` for the Echo Pop, `--board brownie618` for the Echo Dot
+4th gen) stop instead. They need `bin/techo5-librespot` and, for AirPlay 2, the output of
+`build-shairport-sync.sh -a arm64` as `bin/techo5-shairport-sync-arm64` and `bin/techo5-nqptp-arm64`.
+`release-dot.ps1` needs the same files to build the Echo Pop's image.
+
 ## 7. Install your build
 
 On a Dot in TWRP or rooted Fire OS, the installer takes your files in place of the release's:

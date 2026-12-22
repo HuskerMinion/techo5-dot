@@ -538,6 +538,11 @@ $inChurro = @(& tar -tzf $rootfsChurro) -replace '^\./', ''
 foreach ($f in 'usr/local/bin/echod', 'bin/busybox.static', 'etc/techo5/boot.sh', 'usr/local/sbin/slotctl', 'lib/firmware/mediatek/mt7663pr2h.bin') {
     if ($inChurro -notcontains $f) { throw "$rootfsChurro has no $f" }
 }
+# AirPlay 2 (64-bit, from bin/techo5-shairport-sync-arm64 and bin/techo5-nqptp-arm64: techo5's
+# build-shairport-sync.sh -a arm64) and Spotify Connect (the 32-bit bin/techo5-librespot).
+foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot') {
+    if ($inChurro -notcontains "usr/local/bin/$b") { throw "$rootfsChurro has no usr/local/bin/${b}" }
+}
 # Every driver is in the Pop's own kernel: a module here would be one built for another board's.
 $koInChurro = @($inChurro | Where-Object { $_ -match '\.ko$' })
 if ($koInChurro.Count) { throw "$rootfsChurro carries kernel modules ($($koInChurro -join ', ')), but the Echo Pop's kernel has every driver built in" }

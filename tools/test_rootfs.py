@@ -165,7 +165,7 @@ class Image(unittest.TestCase):
     def test_the_store_is_not_writable_by_other_users(self):
         # techo5-dot #75: TWRP's umask leaves the store 0777/0666; boot.sh and the installers lock it to root
         # without following symlinks left by another user.
-        for board in ('rootfs', 'rootfs-donut', 'rootfs-cannoli'):
+        for board in ('rootfs', 'rootfs-donut', 'rootfs-cannoli', 'rootfs-brownie', 'rootfs-churro', 'rootfs-brownie618'):
             with open(os.path.join(HERE, 'linux', board, 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
                 boot = f.read()
             self.assertIn('$BB chmod 755 /', boot, board)
@@ -488,6 +488,434 @@ class Image(unittest.TestCase):
         self.assertLess(boot.index(panic_line), boot.index(oops_line))
         self.assertLess(boot.index(oops_line), boot.index('mounted /sys'))
 
+    def test_brownie618_boot_script_and_adopt_audio(self):
+        import re
+        import subprocess
+        path = os.path.join(HERE, 'linux', 'rootfs-brownie618', 'etc', 'techo5', 'boot.sh')
+        inittab = os.path.join(HERE, 'linux', 'rootfs-brownie618', 'etc', 'inittab')
+        self.assertTrue(os.path.isfile(path))
+        self.assertTrue(os.path.isfile(inittab))
+        with open(path, 'rb') as f:
+            raw = f.read()
+        self.assertNotIn(b'\r\n', raw)
+        r = subprocess.run(['sh', '-n', path], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        boot = raw.decode('utf-8')
+
+        # Early sysctl hardening before mounted /sys.
+        kptr_line = '[ -w /proc/sys/kernel/kptr_restrict ] && echo 2 > /proc/sys/kernel/kptr_restrict'
+        panic_line = '[ -w /proc/sys/kernel/panic ] && echo 10 > /proc/sys/kernel/panic'
+        oops_line = '[ -w /proc/sys/kernel/panic_on_oops ] && echo 1 > /proc/sys/kernel/panic_on_oops'
+        for line in (kptr_line, panic_line, oops_line):
+            self.assertIn(line, boot)
+        self.assertLess(boot.index('mounted /proc'), boot.index(kptr_line))
+        self.assertLess(boot.index(kptr_line), boot.index(panic_line))
+        self.assertLess(boot.index(panic_line), boot.index(oops_line))
+        self.assertLess(boot.index(oops_line), boot.index('mounted /sys'))
+
+        # Built-in g_serial, wlan0 wait + $S/wlan-mac override + T5_V6_EARLY=1, native BT, trial guard, no mark-good.
+        self.assertNotIn('usb_console()', boot)
+        self.assertIn('[ -e /dev/ttyGS0 ]', boot)
+        self.assertIn('$S/wlan-mac', boot)
+        self.assertIn('IP=$(T5_V6_EARLY=1 /usr/local/sbin/techo5-net)', boot)
+        self.assertIn('TECHO5_BT_NATIVE=1 TECHO5_BT_CONNECT=1 /usr/local/sbin/techo5-bt', boot)
+        self.assertIn('if [ -e /run/techo5/hold ]; then', boot)
+        self.assertIn('techo5-brownie boot: slot $SLOT on trial never became healthy; restarting to leave it', boot)
+        self.assertNotIn('techo5-churro boot:', boot)
+        self.assertNotIn('techo5-bootslot', boot)
+        self.assertNotIn('mark-good', boot)
+
+        # Functional test of adopt_audio(): MUST run even when $S/slot-volumes is "system_b",
+        # and skip when $S/audio-algorithms/AFE.cfg exists or $S/slot-volumes is "system_a".
+        m_ubivol = re.search(r'(?ms)^ubivol\(\) \{\n.*?\n\}', boot)
+        m_adopt = re.search(r'(?ms)^adopt_audio\(\) \{\n.*?\n\}', boot)
+        self.assertIsNotNone(m_ubivol)
+        self.assertIsNotNone(m_adopt)
+        with tempfile.TemporaryDirectory() as d:
+            store = os.path.join(d, 'store', 'techo5')
+            os.makedirs(store)
+            open(os.path.join(store, '.techo5-store'), 'wb').close()
+            with open(os.path.join(store, 'slot-volumes'), 'w', encoding='utf-8') as f:
+                f.write('system_b\n')
+            sys_ubi = os.path.join(d, 'sys', 'class', 'ubi', 'ubi0_3')
+            os.makedirs(sys_ubi)
+            with open(os.path.join(sys_ubi, 'name'), 'w', encoding='utf-8') as f:
+                f.write('system_a\n')
+            sys_block = os.path.join(d, 'sys', 'block')
+            os.makedirs(sys_block)
+            dev_dir = os.path.join(d, 'dev')
+            os.makedirs(dev_dir)
+            open(os.path.join(dev_dir, 'ubi0_3'), 'wb').close()
+            run_dir = os.path.join(d, 'run', 'techo5')
+            os.makedirs(run_dir)
+            mounts = os.path.join(d, 'mounts')
+            with open(mounts, 'w', encoding='utf-8') as f:
+                f.write('ubi0:system_b /store/techo5/slots/b ubifs rw,noatime 0 0\n')
+            sqfs_src = os.path.join(d, 'sqfs_src', 'system', 'vendor', 'etc', 'audio-algorithms')
+            os.makedirs(sqfs_src)
+            with open(os.path.join(sqfs_src, 'AFE.cfg'), 'w', encoding='utf-8') as f:
+                f.write('afe-tuning=1\n')
+            with open(os.path.join(sqfs_src, 'Singleton_DEQ.cfg'), 'w', encoding='utf-8') as f:
+                f.write('deq-tuning=1\n')
+            calls = os.path.join(d, 'calls.log')
+            bin_dir = os.path.join(d, 'bin')
+            os.makedirs(bin_dir)
+
+            fake_ubiblock = os.path.join(bin_dir, 'ubiblock')
+            with open(fake_ubiblock, 'w', encoding='utf-8') as f:
+                f.write(
+                    '#!/bin/sh\n'
+                    'echo "ubiblock $*" >> "$CALLS"\n'
+                    'if [ "$1" = "create" ]; then\n'
+                    '  : > "$FAKE_SYS_BLOCK/ubiblock0_3"\n'
+                    '  : > "$FAKE_DEV/ubiblock0_3"\n'
+                    'elif [ "$1" = "remove" ]; then\n'
+                    '  rm -f "$FAKE_SYS_BLOCK/ubiblock0_3" "$FAKE_DEV/ubiblock0_3"\n'
+                    'else exit 2\n'
+                    'fi\n'
+                )
+            os.chmod(fake_ubiblock, 0o755)
+
+            fake_bb = os.path.join(bin_dir, 'fake_bb')
+            with open(fake_bb, 'w', encoding='utf-8') as f:
+                f.write(
+                    '#!/bin/sh\n'
+                    'cmd=$1; shift\n'
+                    'case "$cmd" in\n'
+                    '  mount)\n'
+                    '    echo "mount $*" >> "$CALLS"\n'
+                    '    # last arg is mountpoint\n'
+                    '    for mp; do :; done\n'
+                    '    cp -r "$SQFS_ROOT"/* "$mp"/\n'
+                    '    exit 0\n'
+                    '    ;;\n'
+                    '  umount)\n'
+                    '    echo "umount $*" >> "$CALLS"\n'
+                    '    rm -rf "$1"/*\n'
+                    '    exit 0\n'
+                    '    ;;\n'
+                    '  mdev|sync|sleep)\n'
+                    '    exit 0\n'
+                    '    ;;\n'
+                    '  *)\n'
+                    '    exec "$cmd" "$@"\n'
+                    '    ;;\n'
+                    'esac\n'
+                )
+            os.chmod(fake_bb, 0o755)
+
+            # Rewrite absolute paths inside the extracted functions to the temp sandbox.
+            harness_fns = (m_ubivol.group(0) + '\n' + m_adopt.group(0))
+            harness_fns = harness_fns.replace('/sys/class/ubi/', os.path.join(d, 'sys', 'class', 'ubi') + '/')
+            harness_fns = harness_fns.replace('/sys/block/', sys_block + '/')
+            harness_fns = harness_fns.replace('/proc/mounts', mounts)
+            harness_fns = harness_fns.replace('/run/techo5/', run_dir + '/')
+            harness_fns = harness_fns.replace('/usr/local/bin/ubiblock', fake_ubiblock)
+            harness_fns = harness_fns.replace('/dev/', dev_dir + '/')
+            # Skip `[ ! -b $blk ]` wait in non-root sandbox since fake ubiblock creates a regular file.
+            harness_fns = harness_fns.replace('[ ! -b $blk ]', '[ ! -e $blk ]')
+
+            script = (
+                'set -e\n'
+                f'BB="{fake_bb}"\n'
+                f'S="{store}"\n'
+                'AA="$S/audio-algorithms"\n'
+                'say() { echo "say: $*" >> "$CALLS"; }\n'
+                + harness_fns +
+                '\nadopt_audio\n'
+            )
+            env = dict(
+                os.environ,
+                PATH=bin_dir + ':' + os.environ.get('PATH', ''),
+                CALLS=calls,
+                FAKE_SYS_BLOCK=sys_block,
+                FAKE_DEV=dev_dir,
+                SQFS_ROOT=os.path.join(d, 'sqfs_src'),
+            )
+            res = subprocess.run(['sh', '-c', script], env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertTrue(os.path.isfile(os.path.join(store, 'audio-algorithms', 'AFE.cfg')))
+            self.assertTrue(os.path.isfile(os.path.join(store, 'audio-algorithms', 'Singleton_DEQ.cfg')))
+            with open(calls, encoding='utf-8') as f:
+                log = f.read()
+            self.assertIn('ubiblock create ' + os.path.join(dev_dir, 'ubi0_3'), log)
+            self.assertIn('mount -t squashfs -o ro ' + os.path.join(dev_dir, 'ubiblock0_3'), log)
+            self.assertIn('umount ' + os.path.join(run_dir, 'system_a'), log)
+            self.assertIn('ubiblock remove ' + os.path.join(dev_dir, 'ubi0_3'), log)
+
+            # Second call skips immediately because AFE.cfg now exists.
+            os.remove(calls)
+            res2 = subprocess.run(['sh', '-c', script], env=env, capture_output=True, text=True)
+            self.assertEqual(res2.returncode, 0)
+            self.assertFalse(os.path.exists(calls))
+
+            # If AFE.cfg is absent and slot-volumes names system_a, adopt_audio skips touching system_a.
+            shutil.rmtree(os.path.join(store, 'audio-algorithms'))
+            with open(os.path.join(store, 'slot-volumes'), 'w', encoding='utf-8') as f:
+                f.write('system_a\n')
+            res3 = subprocess.run(['sh', '-c', script], env=env, capture_output=True, text=True)
+            self.assertEqual(res3.returncode, 0)
+            self.assertFalse(os.path.exists(calls))
+            self.assertFalse(os.path.exists(os.path.join(store, 'audio-algorithms')))
+
+    def test_brownie618_sets_the_room_light_window(self):
+        # The 6.18 tsl2772 driver starts the TSL2572 at its shortest window (2.73 ms), where room light
+        # reads 0 lux: the boot sets about 200 ms at gain 8 on the sensor found by name, before the
+        # daemon starts (measured on the unit 2026-12-21).
+        import re
+        import subprocess
+        path = os.path.join(HERE, 'linux', 'rootfs-brownie618', 'etc', 'techo5', 'boot.sh')
+        with open(path, encoding='utf-8') as f:
+            boot = f.read()
+        self.assertIn('= tsl2572 ]', boot)
+        self.assertIn('echo 0.196560 > "$d/in_intensity0_integration_time"', boot)
+        self.assertIn('echo 8 > "$d/in_intensity0_calibscale"', boot)
+        self.assertLess(boot.index('in_intensity0_integration_time'), boot.index('$BB touch /run/techo5/ready'))
+        # Run the block against a fake sysfs: only the tsl2572 gets the window.
+        m = re.search(r'# --- Room light:.*?\ndone\n', boot, re.S)
+        self.assertIsNotNone(m)
+        with tempfile.TemporaryDirectory() as d:
+            for n, name in (('iio:device0', 'mt6359-auxadc'), ('iio:device1', 'tsl2572')):
+                os.makedirs(os.path.join(d, n))
+                with open(os.path.join(d, n, 'name'), 'w') as f:
+                    f.write(name + '\n')
+            block = m.group(0).replace('/sys/bus/iio/devices', d)
+            r = subprocess.run(['sh', '-c', 'BB=; say() { :; }\n' + block], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(os.path.join(d, 'iio:device1', 'in_intensity0_integration_time')) as f:
+                self.assertEqual(f.read().strip(), '0.196560')
+            with open(os.path.join(d, 'iio:device1', 'in_intensity0_calibscale')) as f:
+                self.assertEqual(f.read().strip(), '8')
+            self.assertFalse(os.path.exists(os.path.join(d, 'iio:device0', 'in_intensity0_integration_time')))
+
+    def test_build_dot_rootfs_brownie618(self):
+        import tarfile
+        self.assertEqual(build.package_dirs('brownie618'), build.package_dirs('churro'))
+        self.assertIn(('brownie', 'apks-brownie-dot'), build.package_dirs('brownie618'))
+        with tempfile.TemporaryDirectory() as d:
+            inputs, daemon = arm64_inputs(d, 'brownie618')
+            extras = arm64_extra_files(d)
+
+            # Rejects a 32-bit armv7 daemon (e_machine 40) on --board brownie618.
+            bad_daemon = os.path.join(d, 'echod-armv7')
+            make_elf(bad_daemon, 40)
+            out = os.path.join(d, 'brownie618-rootfs.tar.gz')
+            with self.assertRaises(SystemExit) as e:
+                build.main(['--board', 'brownie618', '--daemon', bad_daemon, '--release', 'v0.0.0-test',
+                            '--inputs', inputs, '--out', out] + extra_args(extras))
+            self.assertIn('not an arm64 program', str(e.exception.code))
+
+            # Builds brownie618 rootfs tarball cleanly and sets techo5-brownie release + overlay.
+            build.main(['--board', 'brownie618', '--daemon', daemon, '--release', 'v0.0.0-test',
+                        '--inputs', inputs, '--out', out] + extra_args(extras))
+            self.assertTrue(os.path.isfile(out))
+            with tarfile.open(out, 'r:gz') as tf:
+                members = {m.name.rstrip('/'): m for m in tf.getmembers()}
+                self.assertIn('etc/techo5-release', members)
+                rel_txt = tf.extractfile(members['etc/techo5-release']).read().decode('utf-8').strip()
+                self.assertTrue(rel_txt.startswith('techo5-brownie v0.0.0-test '), rel_txt)
+                self.assertNotIn('usr/local/sbin/to-twrp', members)
+                for expected in (
+                    'bin/busybox.static',
+                    'usr/local/bin/echod',
+                    'etc/techo5/boot.sh',
+                    'etc/inittab',
+                    'lib/firmware/mediatek/mt7663_n9_v3.bin',
+                    'lib/firmware/mediatek/mt7663pr2h.bin',
+                    'lib/firmware/LICENCE.mediatek',
+                    'usr/share/techo5/models/hey_echo.tflite',
+                    'usr/share/licenses/techo5/NOTICE',
+                ):
+                    self.assertIn(expected, members, expected)
+                with open(os.path.join(HERE, 'linux', 'rootfs-brownie618', 'etc', 'techo5', 'boot.sh'), 'rb') as f:
+                    want_boot = f.read()
+                self.assertEqual(tf.extractfile(members['etc/techo5/boot.sh']).read(), want_boot)
+
+
+class Arm64Extras(unittest.TestCase):
+    """AirPlay 2, Spotify Connect and Amazon's wake engine helpers in the arm64 images that carry them
+    (ARM64_BOARDS 'parts'): all there with their licenses, and a build without one of them stops."""
+
+    BOARDS = list(build.ARM64_BOARDS)
+    FILES = {'airplay': ('usr/local/bin/techo5-shairport-sync', 'usr/local/bin/techo5-nqptp'),
+             'spotify': ('usr/local/bin/techo5-librespot',),
+             'wake': ('usr/local/lib/techo5/pryon_stream', 'usr/local/lib/techo5/vendorwake-exec'),
+             'adopt': ('usr/local/sbin/techo5-vendor-wake-adopt',)}
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        # Nothing may be picked up from, or built in, a TECHO5 checkout beside this repository.
+        os.environ['TECHO5'], old = os.path.join(self.d, 'no-techo5'), os.environ.get('TECHO5')
+        self.addCleanup(lambda: os.environ.pop('TECHO5') if old is None else os.environ.__setitem__('TECHO5', old))
+
+    def build(self, board, extras, daemon, inputs):
+        out = os.path.join(self.d, board + '.tar.gz')
+        build.main(['--board', board, '--daemon', daemon, '--release', 'v0.0.0-test', '--inputs', inputs,
+                    '--out', out] + extra_args(extras))
+        return out
+
+    def test_the_image_carries_them(self):
+        import tarfile
+        self.assertEqual(build.ARM64_BOARDS['brownie618']['parts'], ('airplay', 'spotify', 'wake', 'adopt'))
+        self.assertIn('airplay', build.ARM64_BOARDS['churro']['parts'])
+        self.assertIn('spotify', build.ARM64_BOARDS['churro']['parts'])
+        for board in self.BOARDS:
+            parts = build.ARM64_BOARDS[board]['parts']
+            inputs, daemon = arm64_inputs(os.path.join(self.d, board), board)
+            out = self.build(board, arm64_extra_files(self.d), daemon, inputs)
+            with tarfile.open(out, 'r:gz') as tf:
+                members = {m.name.rstrip('/'): m for m in tf}
+                for p in [f for part in parts for f in self.FILES[part]]:
+                    self.assertIn(p, members, board)
+                    self.assertEqual(members[p].mode & 0o755, 0o755, p)
+                    self.assertEqual((members[p].uid, members[p].gid), (0, 0), p)
+                for p in ('usr/local/lib/techo5/vendorwake.wasm.gz', 'usr/local/lib/techo5/wasm_exec.js'):
+                    self.assertEqual(p in members, 'wake' in parts, (board, p))
+                for lic in ('shairport-sync', 'ffmpeg', 'nqptp', 'librespot'):
+                    self.assertTrue(any(n.startswith('usr/share/licenses/%s/' % lic) for n in members), lic)
+                # Nothing of Amazon's.
+                self.assertFalse([n for n in members if 'libpryon' in n or n.startswith(('system/', 'vendor/'))])
+                if 'adopt' not in parts:
+                    self.assertNotIn('usr/local/bin/ubiblock', members)
+                    continue
+                # The adopt script is the UBI boards', not the Dot 2's (which reads its eMMC).
+                with open(os.path.join(HERE, 'linux', 'rootfs-618ubi', 'usr', 'local', 'sbin',
+                                       'techo5-vendor-wake-adopt'), 'rb') as f:
+                    want = f.read()
+                self.assertEqual(tf.extractfile(members['usr/local/sbin/techo5-vendor-wake-adopt']).read(), want)
+                self.assertIn(b'system_a', want)
+                # echod's ubiblock by its full path: mtd-utils' own asks to write, which 6.18 refuses there.
+                self.assertIn(b'/usr/local/bin/ubiblock create "/dev/$vol"', want)
+                self.assertNotIn(b'ubiblock --', want)
+                self.assertTrue(members['usr/local/bin/ubiblock'].islnk())
+                self.assertNotIn(b'mmcblk', want)
+
+    def test_6_18_scripts_use_echods_ubiblock(self):
+        # mtd-utils' ubiblock (--create, --remove) opens the volume for writing, which 6.18 refuses for Fire OS's.
+        import re
+        for board in ('rootfs-618ubi', 'rootfs-brownie618', 'rootfs-churro'):
+            for top, _, files in os.walk(os.path.join(HERE, 'linux', board)):
+                for n in files:
+                    with open(os.path.join(top, n), 'rb') as f:
+                        text = f.read().decode('utf-8', 'replace')
+                    self.assertNotIn('ubiblock --', text, os.path.join(top, n))
+                    self.assertIsNone(re.search(r'(?m)(^|[;&|]|then|&&)\s*ubiblock ', text), os.path.join(top, n))
+
+    def test_a_missing_one_stops_the_build(self):
+        for board in self.BOARDS:
+            inputs, daemon = arm64_inputs(os.path.join(self.d, board), board)
+            parts = build.ARM64_BOARDS[board]['parts']
+            names = ['techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot']
+            if 'wake' in parts:
+                names += ['pryon_stream', 'vendorwake-exec', 'vendorwake.wasm.gz', 'wasm_exec.js']
+            for name in names:
+                extras = arm64_extra_files(tempfile.mkdtemp(dir=self.d))
+                os.remove(extras[name])
+                with self.assertRaises(SystemExit) as e:
+                    self.build(board, extras, daemon, inputs)
+                self.assertIn(name + ' is missing', str(e.exception.code), board)
+                self.assertFalse(os.path.exists(os.path.join(self.d, board + '.tar.gz')))
+
+    def test_a_program_of_the_wrong_kind_stops_the_build(self):
+        inputs, daemon = arm64_inputs(os.path.join(self.d, 'x'), 'brownie618')
+        for name, machine, want in (('techo5-shairport-sync', 40, '64-bit arm64'), ('techo5-nqptp', 40, '64-bit arm64'),
+                                    # An arm64 sandbox launcher would be killed by its own seccomp filter.
+                                    ('vendorwake-exec', 183, '32-bit ARM'), ('pryon_stream', 183, '32-bit ARM'),
+                                    ('techo5-librespot', 183, '32-bit ARM')):
+            extras = arm64_extra_files(tempfile.mkdtemp(dir=self.d))
+            make_elf(extras[name], machine)
+            with self.assertRaises(SystemExit) as e:
+                self.build('brownie618', extras, daemon, inputs)
+            self.assertIn('is not a %s program' % want, str(e.exception.code), name)
+
+    def test_the_release_checks_the_echo_pop_for_them(self):
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        churro = rsrc[rsrc.index('--board churro --daemon'):rsrc.index('== delta packs')]
+        for part in build.ARM64_BOARDS['churro']['parts']:
+            for path in self.FILES[part]:
+                self.assertIn("'%s'" % path.rsplit('/', 1)[1], churro, path)
+
+    def test_the_armv7_receivers_in_bin_are_not_taken(self):
+        src = open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8').read()
+        self.assertIn("a.shairport or j(REPO, 'bin', 'techo5-shairport-sync-arm64')", src)
+        self.assertIn("a.nqptp or j(REPO, 'bin', 'techo5-nqptp-arm64')", src)
+
+
+def make_elf(path, machine):
+    hdr = bytearray(64)
+    hdr[:4] = b'\x7fELF'
+    hdr[4] = 2 if machine == 183 else 1
+    hdr[5] = 1
+    hdr[6] = 1
+    hdr[18:20] = machine.to_bytes(2, 'little')
+    with open(path, 'wb') as f:
+        f.write(hdr)
+
+
+def make_targz(path, files=()):
+    import io
+    import tarfile
+    with tarfile.open(path, 'w:gz') as tf:
+        for rel, data in files:
+            ti = tarfile.TarInfo(rel)
+            ti.size = len(data)
+            ti.mode = 0o644
+            tf.addfile(ti, io.BytesIO(data))
+
+
+def arm64_inputs(d, board):
+    """Made-up aarch64 inputs under d for an arm64 board, and an arm64 daemon: (inputs, daemon)."""
+    inputs = os.path.join(d, 'inputs-churro')
+    os.makedirs(inputs)
+    daemon = os.path.join(d, 'echod-arm64')
+    busybox = os.path.join(inputs, 'busybox.static')
+    make_elf(daemon, 183)
+    with open(daemon, 'ab') as f:
+        f.write(b'echod/cmd/internal/ubiblock')
+    make_elf(busybox, 183)
+    make_targz(os.path.join(inputs, 'alpine-minirootfs-3.24.2-aarch64.tar.gz'), [('etc/alpine-release', b'3.24.2\n')])
+    for lst, sub in build.package_dirs(board):
+        apkdir = os.path.join(inputs, sub)
+        os.makedirs(apkdir, exist_ok=True)
+        for apk in build.apk_list(os.path.join(HERE, 'linux', 'packages-%s.txt' % lst)):
+            if apk.startswith(build.CHURRO_SKIP):
+                continue
+            extra = ()
+            if apk.startswith('avahi-0.'):
+                extra = (('etc/avahi/services/ssh.service', b'<service-group/>'),
+                         ('etc/avahi/services/sftp-ssh.service', b'<service-group/>'))
+            make_targz(os.path.join(apkdir, apk), extra)
+    os.makedirs(os.path.join(inputs, 'firmware', 'mediatek'))
+    for fw in ('mediatek/mt7663pr2h.bin', 'mediatek/mt7663_n9_v3.bin', 'LICENCE.mediatek'):
+        with open(os.path.join(inputs, 'firmware', fw), 'wb') as f:
+            f.write(b'fw')
+    os.makedirs(os.path.join(inputs, 'models'))
+    with open(os.path.join(inputs, 'models', 'hey_echo.tflite'), 'wb') as f:
+        f.write(b'tflite')
+    return inputs, daemon
+
+
+def arm64_extra_files(d):
+    """Made-up AirPlay 2, Spotify Connect and wake engine helpers under d, each of the right kind, by name."""
+    out = {}
+    for name, machine in (('techo5-shairport-sync', 183), ('techo5-nqptp', 183), ('techo5-librespot', 40),
+                          ('pryon_stream', 40), ('vendorwake-exec', 40)):
+        out[name] = os.path.join(d, name)
+        make_elf(out[name], machine)
+    for name in ('vendorwake.wasm.gz', 'wasm_exec.js'):
+        out[name] = os.path.join(d, name)
+        with open(out[name], 'wb') as f:
+            f.write(b'reader')
+    return out
+
+
+def extra_args(extras):
+    return ['--shairport', extras['techo5-shairport-sync'], '--nqptp', extras['techo5-nqptp'],
+            '--librespot', extras['techo5-librespot'], '--pryon-stream', extras['pryon_stream'],
+            '--vendorwake-exec', extras['vendorwake-exec']]
+
 
 def tiny_elf(needed=(), soname=None, interp=None):
     """A 32-bit little-endian ELF with just what elfdeps.py reads: PT_INTERP for a program, and a dynamic
@@ -578,13 +1006,13 @@ class SmallerImage(unittest.TestCase):
     def test_which_boards_link_which_program(self):
         with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
             src = f.read()
-        # btbridge on the Dots that bridge /dev/stpbt, ubiblock on the Echo Dot 5th gen (not the Dot 4, whose
+        # btbridge on the Dots that bridge /dev/stpbt, ubiblock on the Echo Dot 5th gen and the Dot 4 on 6.18 (not the Dot 4 on 4.9, whose
         # mtd-utils-ubi has its own), neither on the Echo Pop; the standalone ones are no longer added.
         self.assertIn("programs = ['btbridge'] + (['ubiblock'] if cannoli and not brownie else [])", src)
         self.assertNotIn("'=/usr/local/bin/btbridge'", src)
         self.assertNotIn("'=/usr/local/bin/ubiblock'", src)
         churro = src[src.index('def main_churro'):]
-        self.assertNotIn('multicall_links', churro)
+        self.assertIn("programs = ['ubiblock'] if 'adopt' in cfg['parts'] else []", churro)
         self.assertIn("'--link', '/bin/busybox=/bin/busybox.static'", churro)
         self.assertIn('drop_unused_args()', churro)
 

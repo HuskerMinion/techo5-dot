@@ -279,6 +279,7 @@ class Release:
         # Checked before the manifest is parsed, the way the daemon's updater does it: until the release
         # key has vouched for them these are bytes off the network and nothing more.
         verify_manifest(raw, sig)
+        self.raw, self.sig = raw, sig           # as served, for a unit that checks the signature again itself
         note('release manifest signed by the project key')
         try:
             self.manifest = json.loads(raw.decode('utf-8'))

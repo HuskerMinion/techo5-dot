@@ -1,0 +1,260 @@
+#!/bin/sh
+# techo5-vendor-wake-adopt [--locales en-US,en-GB] [--words COMPUTER,ECHO]: adopt Amazon's Pryon wake-word
+# engine and Alexa models into /store/techo5/vendor-wake from the unit's own Fire OS, on a Linux 6.18 board
+# with UBI (the Echo Dot 4th gen): Fire OS's system_a, a SquashFS volume read through a ubiblock device.
+#
+# Run as root by echod when the owner picks Amazon's wake word engine, so adoption happens at once without
+# waiting for a reboot, and by boot.sh on a unit that has a copy (vendor-wake.on), to keep it current.
+#
+# system_a is only ever read. It is left alone where it is a slot rather than Fire OS: where a store marker
+# lists it, where the old marker slot-volumes is there without naming system_b (4.9's, after techo5-only
+# made system_a a slot), or where it is mounted as UBIFS.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+export PATH LC_ALL
+
+BB=/bin/busybox.static
+bb() {
+	if [ -x "$BB" ]; then
+		"$BB" "$@"
+	else
+		"$@"
+	fi
+}
+
+S=/store/techo5
+LOCK=/run/techo5/vw-adopt.lock
+MNT=/run/techo5/vw-system
+
+MNT_MADE=
+MOUNTED=
+UBI_VOL=
+MADE_BLK=
+
+usage() {
+	echo "usage: techo5-vendor-wake-adopt [--locales en-US,en-GB] [--words COMPUTER,ECHO]" >&2
+	exit 2
+}
+
+# Validate --locales against ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*(,[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*)*$.
+valid_locales() {
+	_list=$1
+	[ -n "$_list" ] || return 1
+	case "$_list" in
+	*[!A-Za-z0-9,-]* | ,* | *, | *,,*) return 1 ;;
+	esac
+	while [ -n "$_list" ]; do
+		case "$_list" in
+		*,*) _item=${_list%%,*}; _list=${_list#*,} ;;
+		*)   _item=$_list; _list= ;;
+		esac
+		case "$_item" in
+		-* | *- | *--*) return 1 ;;
+		*-*) _prim=${_item%%-*}; _rest=${_item#*-} ;;
+		*)   _prim=$_item; _rest= ;;
+		esac
+		case "$_prim" in
+		*[!A-Za-z]*) return 1 ;;
+		esac
+		[ "${#_prim}" -ge 2 ] && [ "${#_prim}" -le 3 ] || return 1
+		while [ -n "$_rest" ]; do
+			case "$_rest" in
+			*-*) _sub=${_rest%%-*}; _rest=${_rest#*-} ;;
+			*)   _sub=$_rest; _rest= ;;
+			esac
+			[ "${#_sub}" -ge 2 ] && [ "${#_sub}" -le 8 ] || return 1
+		done
+	done
+	return 0
+}
+
+ubivol() {
+	for _d in /sys/class/ubi/ubi*_*; do
+		[ "$(bb cat "$_d/name" 2>/dev/null)" = "$1" ] && { bb basename "$_d"; return 0; }
+	done
+	return 1
+}
+
+unmount_system() {
+	# Only what really came off counts: a ubiblock under a mount that is still there is left alone.
+	if [ -n "$MOUNTED" ]; then
+		if bb umount "$MNT" 2>/dev/null; then
+			MOUNTED=
+		else
+			echo "techo5-vendor-wake-adopt: Fire OS system still mounted at $MNT" >&2
+		fi
+	fi
+	if [ -z "$MOUNTED" ] && [ -n "$MADE_BLK" ] && [ -n "$UBI_VOL" ]; then
+		ubiblock --remove "/dev/$UBI_VOL" 2>/dev/null || true
+		MADE_BLK=
+	fi
+	if [ -z "$MOUNTED" ] && [ -n "$MNT_MADE" ]; then
+		bb rmdir "$MNT" 2>/dev/null || true
+		MNT_MADE=
+	fi
+}
+
+cleanup() {
+	unmount_system
+}
+
+lock_vendor_wake() {
+	for _p in "$S/vendor-wake" "$S/vendor-wake"/*; do
+		[ -e "$_p" ] && [ ! -L "$_p" ] && bb chmod go-w "$_p" 2>/dev/null || true
+	done
+	if [ -d "$S/vendor-wake" ] && [ ! -L "$S/vendor-wake" ]; then
+		bb find "$S/vendor-wake" ! -type l 2>/dev/null | while IFS= read -r _p; do
+			[ ! -L "$_p" ] && bb chmod go-w "$_p" 2>/dev/null || true
+		done
+	fi
+}
+
+# Validate --words: keyword folder names (A-Z, 0-9, _), comma-separated; vendorwake-exec checks them again.
+valid_words() {
+	case "$1" in
+	"" | ,* | *, | *,,* | *[!A-Z0-9_,]*) return 1 ;;
+	esac
+	return 0
+}
+
+LOCALES=
+seen_locales=
+WORDS=
+seen_words=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--locales)
+		[ -z "$seen_locales" ] && [ $# -ge 2 ] || usage
+		LOCALES=$2
+		seen_locales=1
+		shift 2
+		;;
+	--locales=*)
+		[ -z "$seen_locales" ] || usage
+		LOCALES=${1#--locales=}
+		seen_locales=1
+		shift
+		;;
+	--words)
+		[ -z "$seen_words" ] && [ $# -ge 2 ] || usage
+		WORDS=$2
+		seen_words=1
+		shift 2
+		;;
+	--words=*)
+		[ -z "$seen_words" ] || usage
+		WORDS=${1#--words=}
+		seen_words=1
+		shift
+		;;
+	*)
+		usage
+		;;
+	esac
+done
+
+if [ -n "$seen_locales" ]; then
+	valid_locales "$LOCALES" || { echo "techo5-vendor-wake-adopt: invalid --locales value" >&2; exit 2; }
+fi
+if [ -n "$seen_words" ]; then
+	valid_words "$WORDS" || { echo "techo5-vendor-wake-adopt: invalid --words value" >&2; exit 2; }
+fi
+
+[ "$(bb id -u)" = 0 ] || { echo "techo5-vendor-wake-adopt: must run as root" >&2; exit 2; }
+
+if [ -L "$S" ] || [ ! -d "$S" ]; then
+	echo "techo5-vendor-wake-adopt: store $S is not available" >&2
+	exit 3
+fi
+
+trap 'cleanup' EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+# One adoption at a time: an atomic mkdir lock, with stale locks older than 10 minutes cleared.
+bb mkdir -p -m 700 /run/techo5
+bb chmod 700 /run/techo5
+# One copy at a time: an exclusive flock on fd 9, held until this script and the copy it started have
+# ended, and let go by the kernel however they end, so no lock is ever left stale or taken over.
+[ -L "$LOCK" ] && bb rm -f "$LOCK"
+exec 9>"$LOCK" || exit 4
+if ! bb flock -n 9; then
+	echo "techo5-vendor-wake-adopt: busy" >&2
+	exit 4
+fi
+
+# A mount a run that died left behind comes off first, so this run never mounts over it.
+while bb grep -q " $MNT " /proc/mounts; do
+	bb umount "$MNT" 2>/dev/null || { echo "techo5-vendor-wake-adopt: an earlier Fire OS mount will not come off" >&2; exit 4; }
+done
+
+
+# The store's markers name the volumes that are slots. On 6.18 they name system_b, and Fire OS stays in
+# system_a; a marker naming system_a, or 4.9's (empty: system_a and system_b are both slots), means there is
+# none left.
+if bb grep -qx 'system_a' "$S/slot-volumes-618" "$S/slot-volumes" 2>/dev/null ||
+	{ [ -e "$S/slot-volumes" ] && ! bb grep -qx 'system_b' "$S/slot-volumes" 2>/dev/null; } ||
+	bb grep -q '^ubi0:system_a ' /proc/mounts; then
+	echo "no Fire OS system on this unit" >&2
+	exit 5
+fi
+
+vol=$(ubivol system_a) || { echo "no Fire OS system on this unit" >&2; exit 5; }
+[ -e "/dev/$vol" ] || bb mdev -s
+[ -e "/dev/$vol" ] || { echo "no Fire OS system on this unit" >&2; exit 5; }
+blk=/dev/ubiblock${vol#ubi}
+UBI_VOL=$vol
+# Mounted as UBIFS under the volume's own node rather than its name: a slot all the same.
+if bb grep -Eq "^(/dev/)?$vol [^ ]+ ubifs " /proc/mounts; then
+	echo "no Fire OS system on this unit" >&2
+	exit 5
+fi
+
+# A ubiblock device is read-only. One may already be there: only create (and later remove) one when none
+# is, as boot.sh does for the speaker's tuning.
+if [ ! -e "/sys/block/${blk#/dev/}" ] && [ ! -b "$blk" ]; then
+	ubiblock --create "/dev/$vol" 2>/dev/null || { echo "no Fire OS system on this unit" >&2; exit 5; }
+	MADE_BLK=1
+fi
+i=0
+while [ "$i" -lt 5 ] && [ ! -b "$blk" ]; do
+	bb mdev -s
+	bb sleep 1
+	i=$((i + 1))
+done
+[ -b "$blk" ] || { echo "no Fire OS system on this unit" >&2; exit 5; }
+
+[ -L "$MNT" ] && bb rm -f "$MNT"
+bb mkdir -p -m 700 "$MNT"
+bb chmod 700 "$MNT"
+MNT_MADE=1
+
+if ! bb mount -t squashfs -o ro,nosuid,nodev,noexec "$blk" "$MNT" 2>/dev/null; then
+	echo "no Fire OS system on this unit" >&2
+	exit 5
+fi
+MOUNTED=1
+
+if [ ! -e "$MNT/system/lib/libpryon.so" ]; then
+	echo "no Amazon wake engine in this unit's Fire OS" >&2
+	exit 6
+fi
+
+rc=0
+set -- --system "$MNT/system" --store "$S"
+[ -n "$LOCALES" ] && set -- "$@" --locales "$LOCALES"
+# The words the store holds are kept by vendorwake-exec; these are the ones newly ticked.
+[ -n "$WORDS" ] && set -- "$@" --words "$WORDS"
+bb timeout -s KILL 120 /usr/local/lib/techo5/vendorwake-exec adopt "$@" || rc=$?
+
+unmount_system
+if [ "$rc" = 0 ]; then
+	# Only a unit that has the copy keeps it current at boot after a Fire OS change. It stays when the
+	# word is let go: the copy is still there, and an up-to-date one is not written again.
+	[ -L "$S/vendor-wake.on" ] && bb rm -f "$S/vendor-wake.on"
+	bb touch "$S/vendor-wake.on"
+	bb chmod go-w "$S/vendor-wake.on" 2>/dev/null || true
+fi
+bb sync
+lock_vendor_wake
+exit "$rc"

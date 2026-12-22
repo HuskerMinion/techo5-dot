@@ -4,9 +4,9 @@
 # Every driver is in the kernel (Wi-Fi mt76 on wlan0, Bluetooth btmtksdio on hci0, the MT8512 AFE sound
 # card, LP5036 LEDs, buttons, ALS), with the MT7663 firmware in this slot's /lib/firmware.
 # The ramdisk (init-brownie) attached UBI, mounted ubi0:userdata on /data with the store bound at /store
-# and, when slot-volumes names system_b, ubi0:system_b on slots/b, then switched here. Only the speaker's
-# tuning (/vendor/etc/audio-algorithms) is adopted read-only once from Fire OS's system_a when the store
-# does not yet have it. No misc writes (the kernel's UBI lock lets Linux write only userdata, system_b
+# and, when slot-volumes names system_b, ubi0:system_b on slots/b, then switched here. Two things are adopted
+# from Fire OS's system_a, read-only: the speaker's tuning (/vendor/etc/audio-algorithms), once, when the store
+# does not yet have it, and Amazon's wake engine where its owner chose it (techo5-vendor-wake-adopt). No misc writes (the kernel's UBI lock lets Linux write only userdata, system_b
 # and boot_b). The USB console is the kernel's built-in serial gadget (ttyGS0); the UART is a getty of
 # its own (etc/inittab).
 BB=/bin/busybox.static
@@ -266,6 +266,25 @@ fi
 if ! $BB grep -q '^ubi0:system_a ' /proc/mounts; then
 	adopt_audio
 fi
+
+# --- Amazon's wake engine, kept current with this unit's Fire OS: only where its owner once chose it
+# (vendor-wake.on). The copy itself, and every rule about system_a, are techo5-vendor-wake-adopt's, which
+# echod runs too when the word is first chosen. A failure leaves the copy there is.
+adopt_vendor_wake() {
+	local loc= out= rc=0
+	[ -e $S/vendor-wake.on ] || return 0
+	if [ -r $S/vendor-wake/want ] && [ ! -L $S/vendor-wake/want ]; then
+		loc=$($BB sed 's/[[:space:]]//g; /^$/d' $S/vendor-wake/want 2>/dev/null | $BB tr '\n' ',' | $BB sed 's/,$//')
+	fi
+	out=$(/usr/local/sbin/techo5-vendor-wake-adopt ${loc:+--locales "$loc"} 2>&1) || rc=$?
+	out=$(printf '%s' "$out" | $BB tr '\n' ' ')
+	if [ $rc -eq 0 ]; then
+		say "vendor-wake: ${out:-ok}"
+	else
+		say "vendor-wake: adopt failed (rc=$rc): $out"
+	fi
+}
+adopt_vendor_wake
 lock_store
 if [ -e $AA/AFE.cfg ]; then
 	for v in /vendor /system/vendor; do

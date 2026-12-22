@@ -690,57 +690,9 @@ class Image(unittest.TestCase):
         import tarfile
         self.assertEqual(build.package_dirs('brownie618'), build.package_dirs('churro'))
         self.assertIn(('brownie', 'apks-brownie-dot'), build.package_dirs('brownie618'))
-
-        def make_elf(path, machine):
-            hdr = bytearray(64)
-            hdr[:4] = b'\x7fELF'
-            hdr[4] = 2 if machine == 183 else 1
-            hdr[5] = 1
-            hdr[6] = 1
-            hdr[18:20] = machine.to_bytes(2, 'little')
-            with open(path, 'wb') as f:
-                f.write(hdr)
-
-        def make_empty_targz(path, files=()):
-            with tarfile.open(path, 'w:gz') as tf:
-                for rel, data in files:
-                    ti = tarfile.TarInfo(rel)
-                    ti.size = len(data)
-                    ti.mode = 0o644
-                    import io
-                    tf.addfile(ti, io.BytesIO(data))
-
         with tempfile.TemporaryDirectory() as d:
-            inputs = os.path.join(d, 'inputs-churro')
-            os.makedirs(inputs)
-            daemon = os.path.join(d, 'echod-arm64')
-            busybox = os.path.join(inputs, 'busybox.static')
-            make_elf(daemon, 183)
-            make_elf(busybox, 183)
-            make_empty_targz(
-                os.path.join(inputs, 'alpine-minirootfs-3.24.2-aarch64.tar.gz'),
-                [('etc/alpine-release', b'3.24.2\n')],
-            )
-            for lst, sub in build.package_dirs('brownie618'):
-                apkdir = os.path.join(inputs, sub)
-                os.makedirs(apkdir, exist_ok=True)
-                for apk in build.apk_list(os.path.join(HERE, 'linux', 'packages-%s.txt' % lst)):
-                    if apk.startswith(build.CHURRO_SKIP):
-                        continue
-                    extra = ()
-                    if apk.startswith('avahi-0.'):
-                        extra = (
-                            ('etc/avahi/services/ssh.service', b'<service-group/>'),
-                            ('etc/avahi/services/sftp-ssh.service', b'<service-group/>'),
-                        )
-                    make_empty_targz(os.path.join(apkdir, apk), extra)
-            os.makedirs(os.path.join(inputs, 'firmware', 'mediatek'))
-            for fw in ('mediatek/mt7663pr2h.bin', 'mediatek/mt7663_n9_v3.bin', 'LICENCE.mediatek'):
-                with open(os.path.join(inputs, 'firmware', fw), 'wb') as f:
-                    f.write(b'fw')
-            os.makedirs(os.path.join(inputs, 'models'))
-            with open(os.path.join(inputs, 'models', 'hey_echo.tflite'), 'wb') as f:
-                f.write(b'tflite')
+            inputs, daemon = arm64_inputs(d, 'brownie618')
+            extras = arm64_extra_files(d)
 
             # Rejects a 32-bit armv7 daemon (e_machine 40) on --board brownie618.
             bad_daemon = os.path.join(d, 'echod-armv7')
@@ -748,12 +700,12 @@ class Image(unittest.TestCase):
             out = os.path.join(d, 'brownie618-rootfs.tar.gz')
             with self.assertRaises(SystemExit) as e:
                 build.main(['--board', 'brownie618', '--daemon', bad_daemon, '--release', 'v0.0.0-test',
-                            '--inputs', inputs, '--out', out])
+                            '--inputs', inputs, '--out', out] + extra_args(extras))
             self.assertIn('not an arm64 program', str(e.exception.code))
 
             # Builds brownie618 rootfs tarball cleanly and sets techo5-brownie release + overlay.
             build.main(['--board', 'brownie618', '--daemon', daemon, '--release', 'v0.0.0-test',
-                        '--inputs', inputs, '--out', out])
+                        '--inputs', inputs, '--out', out] + extra_args(extras))
             self.assertTrue(os.path.isfile(out))
             with tarfile.open(out, 'r:gz') as tf:
                 members = {m.name.rstrip('/'): m for m in tf.getmembers()}
@@ -776,20 +728,155 @@ class Image(unittest.TestCase):
                 with open(os.path.join(HERE, 'linux', 'rootfs-brownie618', 'etc', 'techo5', 'boot.sh'), 'rb') as f:
                     want_boot = f.read()
                 self.assertEqual(tf.extractfile(members['etc/techo5/boot.sh']).read(), want_boot)
-                # No receiver given: no Spotify Connect, and the build says so rather than failing.
-                self.assertNotIn('usr/local/bin/techo5-librespot', members)
 
-            # Spotify Connect: the 32-bit receiver the other Dots ship runs on the Dot 4's 6.18 kernel
-            # (CONFIG_COMPAT=y; it answered the phone's getInfo on the unit, 2026-12-21).
-            librespot = os.path.join(d, 'techo5-librespot-arm')
-            make_elf(librespot, 40)
-            build.main(['--board', 'brownie618', '--daemon', daemon, '--release', 'v0.0.0-test',
-                        '--inputs', inputs, '--out', out, '--librespot', librespot])
+
+class Arm64Extras(unittest.TestCase):
+    """AirPlay 2, Spotify Connect and Amazon's wake engine helpers in the arm64 images that carry them
+    (ARM64_BOARDS 'extras'): all there with their licenses, and a build without one of them stops."""
+
+    BOARDS = [b for b, cfg in build.ARM64_BOARDS.items() if cfg['extras']]
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        # Nothing may be picked up from, or built in, a TECHO5 checkout beside this repository.
+        os.environ['TECHO5'], old = os.path.join(self.d, 'no-techo5'), os.environ.get('TECHO5')
+        self.addCleanup(lambda: os.environ.pop('TECHO5') if old is None else os.environ.__setitem__('TECHO5', old))
+
+    def build(self, board, extras, daemon, inputs):
+        out = os.path.join(self.d, board + '.tar.gz')
+        build.main(['--board', board, '--daemon', daemon, '--release', 'v0.0.0-test', '--inputs', inputs,
+                    '--out', out] + extra_args(extras))
+        return out
+
+    def test_the_image_carries_them(self):
+        import tarfile
+        self.assertIn('brownie618', self.BOARDS)
+        for board in self.BOARDS:
+            inputs, daemon = arm64_inputs(os.path.join(self.d, board), board)
+            out = self.build(board, arm64_extra_files(self.d), daemon, inputs)
             with tarfile.open(out, 'r:gz') as tf:
-                names = {m.name.rstrip('/') for m in tf.getmembers()}
-                self.assertIn('usr/local/bin/techo5-librespot', names)
-                self.assertTrue(any(n.startswith('usr/share/licenses/librespot/') for n in names), 'librespot licenses')
-                self.assertEqual(tf.getmember('usr/local/bin/techo5-librespot').mode & 0o111, 0o111)
+                members = {m.name.rstrip('/'): m for m in tf}
+                for p in ('usr/local/bin/techo5-shairport-sync', 'usr/local/bin/techo5-nqptp',
+                          'usr/local/bin/techo5-librespot', 'usr/local/lib/techo5/pryon_stream',
+                          'usr/local/lib/techo5/vendorwake-exec', 'usr/local/sbin/techo5-vendor-wake-adopt'):
+                    self.assertIn(p, members, board)
+                    self.assertEqual(members[p].mode & 0o755, 0o755, p)
+                    self.assertEqual((members[p].uid, members[p].gid), (0, 0), p)
+                for p in ('usr/local/lib/techo5/vendorwake.wasm.gz', 'usr/local/lib/techo5/wasm_exec.js'):
+                    self.assertIn(p, members, board)
+                for lic in ('shairport-sync', 'ffmpeg', 'nqptp', 'librespot'):
+                    self.assertTrue(any(n.startswith('usr/share/licenses/%s/' % lic) for n in members), lic)
+                # The adopt script is the UBI boards', not the Dot 2's (which reads its eMMC).
+                with open(os.path.join(HERE, 'linux', 'rootfs-618ubi', 'usr', 'local', 'sbin',
+                                       'techo5-vendor-wake-adopt'), 'rb') as f:
+                    want = f.read()
+                self.assertEqual(tf.extractfile(members['usr/local/sbin/techo5-vendor-wake-adopt']).read(), want)
+                self.assertIn(b'system_a', want)
+                self.assertNotIn(b'mmcblk', want)
+                # Nothing of Amazon's.
+                self.assertFalse([n for n in members if 'libpryon' in n or n.startswith(('system/', 'vendor/'))])
+
+    def test_a_missing_one_stops_the_build(self):
+        for board in self.BOARDS:
+            inputs, daemon = arm64_inputs(os.path.join(self.d, board), board)
+            for name in ('techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot', 'pryon_stream',
+                         'vendorwake-exec', 'vendorwake.wasm.gz', 'wasm_exec.js'):
+                extras = arm64_extra_files(tempfile.mkdtemp(dir=self.d))
+                os.remove(extras[name])
+                with self.assertRaises(SystemExit) as e:
+                    self.build(board, extras, daemon, inputs)
+                self.assertIn(name + ' is missing', str(e.exception.code), board)
+                self.assertFalse(os.path.exists(os.path.join(self.d, board + '.tar.gz')))
+
+    def test_a_program_of_the_wrong_kind_stops_the_build(self):
+        inputs, daemon = arm64_inputs(os.path.join(self.d, 'x'), 'brownie618')
+        for name, machine, want in (('techo5-shairport-sync', 40, '64-bit arm64'), ('techo5-nqptp', 40, '64-bit arm64'),
+                                    # An arm64 sandbox launcher would be killed by its own seccomp filter.
+                                    ('vendorwake-exec', 183, '32-bit ARM'), ('pryon_stream', 183, '32-bit ARM'),
+                                    ('techo5-librespot', 183, '32-bit ARM')):
+            extras = arm64_extra_files(tempfile.mkdtemp(dir=self.d))
+            make_elf(extras[name], machine)
+            with self.assertRaises(SystemExit) as e:
+                self.build('brownie618', extras, daemon, inputs)
+            self.assertIn('is not a %s program' % want, str(e.exception.code), name)
+
+    def test_the_armv7_receivers_in_bin_are_not_taken(self):
+        src = open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8').read()
+        self.assertIn("a.shairport or j(REPO, 'bin', 'techo5-shairport-sync-arm64')", src)
+        self.assertIn("a.nqptp or j(REPO, 'bin', 'techo5-nqptp-arm64')", src)
+
+
+def make_elf(path, machine):
+    hdr = bytearray(64)
+    hdr[:4] = b'\x7fELF'
+    hdr[4] = 2 if machine == 183 else 1
+    hdr[5] = 1
+    hdr[6] = 1
+    hdr[18:20] = machine.to_bytes(2, 'little')
+    with open(path, 'wb') as f:
+        f.write(hdr)
+
+
+def make_targz(path, files=()):
+    import io
+    import tarfile
+    with tarfile.open(path, 'w:gz') as tf:
+        for rel, data in files:
+            ti = tarfile.TarInfo(rel)
+            ti.size = len(data)
+            ti.mode = 0o644
+            tf.addfile(ti, io.BytesIO(data))
+
+
+def arm64_inputs(d, board):
+    """Made-up aarch64 inputs under d for an arm64 board, and an arm64 daemon: (inputs, daemon)."""
+    inputs = os.path.join(d, 'inputs-churro')
+    os.makedirs(inputs)
+    daemon = os.path.join(d, 'echod-arm64')
+    busybox = os.path.join(inputs, 'busybox.static')
+    make_elf(daemon, 183)
+    make_elf(busybox, 183)
+    make_targz(os.path.join(inputs, 'alpine-minirootfs-3.24.2-aarch64.tar.gz'), [('etc/alpine-release', b'3.24.2\n')])
+    for lst, sub in build.package_dirs(board):
+        apkdir = os.path.join(inputs, sub)
+        os.makedirs(apkdir, exist_ok=True)
+        for apk in build.apk_list(os.path.join(HERE, 'linux', 'packages-%s.txt' % lst)):
+            if apk.startswith(build.CHURRO_SKIP):
+                continue
+            extra = ()
+            if apk.startswith('avahi-0.'):
+                extra = (('etc/avahi/services/ssh.service', b'<service-group/>'),
+                         ('etc/avahi/services/sftp-ssh.service', b'<service-group/>'))
+            make_targz(os.path.join(apkdir, apk), extra)
+    os.makedirs(os.path.join(inputs, 'firmware', 'mediatek'))
+    for fw in ('mediatek/mt7663pr2h.bin', 'mediatek/mt7663_n9_v3.bin', 'LICENCE.mediatek'):
+        with open(os.path.join(inputs, 'firmware', fw), 'wb') as f:
+            f.write(b'fw')
+    os.makedirs(os.path.join(inputs, 'models'))
+    with open(os.path.join(inputs, 'models', 'hey_echo.tflite'), 'wb') as f:
+        f.write(b'tflite')
+    return inputs, daemon
+
+
+def arm64_extra_files(d):
+    """Made-up AirPlay 2, Spotify Connect and wake engine helpers under d, each of the right kind, by name."""
+    out = {}
+    for name, machine in (('techo5-shairport-sync', 183), ('techo5-nqptp', 183), ('techo5-librespot', 40),
+                          ('pryon_stream', 40), ('vendorwake-exec', 40)):
+        out[name] = os.path.join(d, name)
+        make_elf(out[name], machine)
+    for name in ('vendorwake.wasm.gz', 'wasm_exec.js'):
+        out[name] = os.path.join(d, name)
+        with open(out[name], 'wb') as f:
+            f.write(b'reader')
+    return out
+
+
+def extra_args(extras):
+    return ['--shairport', extras['techo5-shairport-sync'], '--nqptp', extras['techo5-nqptp'],
+            '--librespot', extras['techo5-librespot'], '--pryon-stream', extras['pryon_stream'],
+            '--vendorwake-exec', extras['vendorwake-exec']]
 
 
 def tiny_elf(needed=(), soname=None, interp=None):

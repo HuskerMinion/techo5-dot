@@ -233,7 +233,8 @@ adopt_audio() {
 	[ -e /dev/$vol ] || $BB mdev -s
 	blk=/dev/ubiblock${vol#ubi}
 	if [ ! -e /sys/block/${blk#/dev/} ] && [ ! -b $blk ]; then
-		ubiblock --create /dev/$vol || { say "no block device for system_a: the speaker plays untuned"; return 0; }
+		# echod's ubiblock, never mtd-utils': that one opens the volume for writing, which 6.18 refuses.
+		/usr/local/bin/ubiblock create /dev/$vol || { say "no block device for system_a: the speaker plays untuned"; return 0; }
 		made=1
 	fi
 	i=0
@@ -249,7 +250,7 @@ adopt_audio() {
 	else
 		say "system_a will not mount: $($BB cat /run/techo5/system_a.err 2>/dev/null)"
 	fi
-	[ -n "$made" ] && ubiblock --remove /dev/$vol
+	[ -n "$made" ] && /usr/local/bin/ubiblock remove /dev/$vol
 	if [ -e $AA.new/AFE.cfg ]; then
 		$BB rm -rf $AA
 		$BB mv $AA.new $AA

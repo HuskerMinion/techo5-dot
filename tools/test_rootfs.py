@@ -566,11 +566,12 @@ class Image(unittest.TestCase):
                 f.write(
                     '#!/bin/sh\n'
                     'echo "ubiblock $*" >> "$CALLS"\n'
-                    'if [ "$1" = "--create" ]; then\n'
+                    'if [ "$1" = "create" ]; then\n'
                     '  : > "$FAKE_SYS_BLOCK/ubiblock0_3"\n'
                     '  : > "$FAKE_DEV/ubiblock0_3"\n'
-                    'elif [ "$1" = "--remove" ]; then\n'
+                    'elif [ "$1" = "remove" ]; then\n'
                     '  rm -f "$FAKE_SYS_BLOCK/ubiblock0_3" "$FAKE_DEV/ubiblock0_3"\n'
+                    'else exit 2\n'
                     'fi\n'
                 )
             os.chmod(fake_ubiblock, 0o755)
@@ -609,6 +610,7 @@ class Image(unittest.TestCase):
             harness_fns = harness_fns.replace('/sys/block/', sys_block + '/')
             harness_fns = harness_fns.replace('/proc/mounts', mounts)
             harness_fns = harness_fns.replace('/run/techo5/', run_dir + '/')
+            harness_fns = harness_fns.replace('/usr/local/bin/ubiblock', fake_ubiblock)
             harness_fns = harness_fns.replace('/dev/', dev_dir + '/')
             # Skip `[ ! -b $blk ]` wait in non-root sandbox since fake ubiblock creates a regular file.
             harness_fns = harness_fns.replace('[ ! -b $blk ]', '[ ! -e $blk ]')
@@ -636,10 +638,10 @@ class Image(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(store, 'audio-algorithms', 'Singleton_DEQ.cfg')))
             with open(calls, encoding='utf-8') as f:
                 log = f.read()
-            self.assertIn('ubiblock --create ' + os.path.join(dev_dir, 'ubi0_3'), log)
+            self.assertIn('ubiblock create ' + os.path.join(dev_dir, 'ubi0_3'), log)
             self.assertIn('mount -t squashfs -o ro ' + os.path.join(dev_dir, 'ubiblock0_3'), log)
             self.assertIn('umount ' + os.path.join(run_dir, 'system_a'), log)
-            self.assertIn('ubiblock --remove ' + os.path.join(dev_dir, 'ubi0_3'), log)
+            self.assertIn('ubiblock remove ' + os.path.join(dev_dir, 'ubi0_3'), log)
 
             # Second call skips immediately because AFE.cfg now exists.
             os.remove(calls)
@@ -788,6 +790,17 @@ class Arm64Extras(unittest.TestCase):
                 self.assertNotIn(b'ubiblock --', want)
                 self.assertTrue(members['usr/local/bin/ubiblock'].islnk())
                 self.assertNotIn(b'mmcblk', want)
+
+    def test_6_18_scripts_use_echods_ubiblock(self):
+        # mtd-utils' ubiblock (--create, --remove) opens the volume for writing, which 6.18 refuses for Fire OS's.
+        import re
+        for board in ('rootfs-618ubi', 'rootfs-brownie618', 'rootfs-churro'):
+            for top, _, files in os.walk(os.path.join(HERE, 'linux', board)):
+                for n in files:
+                    with open(os.path.join(top, n), 'rb') as f:
+                        text = f.read().decode('utf-8', 'replace')
+                    self.assertNotIn('ubiblock --', text, os.path.join(top, n))
+                    self.assertIsNone(re.search(r'(?m)(^|[;&|]|then|&&)\s*ubiblock ', text), os.path.join(top, n))
 
     def test_a_missing_one_stops_the_build(self):
         for board in self.BOARDS:

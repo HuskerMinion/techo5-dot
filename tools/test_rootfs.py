@@ -528,9 +528,12 @@ class Image(unittest.TestCase):
         self.assertLess(boot.index(panic_line), boot.index(oops_line))
         self.assertLess(boot.index(oops_line), boot.index('mounted /sys'))
 
-    def test_every_boot_script_hides_kernel_addresses(self):
+    def test_every_boot_script_hardens_the_kernel(self):
         linux = os.path.join(HERE, 'linux')
         line = '\n[ -w /proc/sys/kernel/kptr_restrict ] && echo 2 > /proc/sys/kernel/kptr_restrict\n'
+        sysrq = '\n[ -w /proc/sys/kernel/sysrq ] && echo 0 > /proc/sys/kernel/sysrq\n'
+        bpf = ('\n\techo 2 > /proc/sys/kernel/unprivileged_bpf_disabled 2>/dev/null ||\n'
+               '\t\techo 1 > /proc/sys/kernel/unprivileged_bpf_disabled 2>/dev/null || true\n')
         seen = 0
         for name in sorted(os.listdir(linux)):
             path = os.path.join(linux, name, 'etc', 'techo5', 'boot.sh')
@@ -538,7 +541,10 @@ class Image(unittest.TestCase):
                 continue
             seen += 1
             with self.subTest(name), open(path, encoding='utf-8') as f:
-                self.assertEqual(f.read().count(line), 1)
+                boot = f.read()
+                self.assertEqual(boot.count(line), 1)
+                self.assertEqual(boot.count(sysrq), 1)
+                self.assertEqual(boot.count(bpf), 1)
         self.assertGreaterEqual(seen, 7)
 
     def test_brownie618_boot_script_and_adopt_audio(self):

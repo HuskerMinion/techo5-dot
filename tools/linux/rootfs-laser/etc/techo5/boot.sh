@@ -60,6 +60,13 @@ done
 [ -w /proc/sys/kernel/dmesg_restrict ] && echo 1 > /proc/sys/kernel/dmesg_restrict
 # Kernel addresses hidden from everyone, root included (as on the Echo Pop); echod's security check wants it.
 [ -w /proc/sys/kernel/kptr_restrict ] && echo 2 > /proc/sys/kernel/kptr_restrict
+# Programs that are not root load no BPF programs of their own (2, or 1 on a kernel that knows only that), and
+# no Magic SysRq key, as TECHO5's Show images do.
+if [ -w /proc/sys/kernel/unprivileged_bpf_disabled ]; then
+	echo 2 > /proc/sys/kernel/unprivileged_bpf_disabled 2>/dev/null ||
+		echo 1 > /proc/sys/kernel/unprivileged_bpf_disabled 2>/dev/null || true
+fi
+[ -w /proc/sys/kernel/sysrq ] && echo 0 > /proc/sys/kernel/sysrq
 mounted /sys || $BB mount -t sysfs sysfs /sys
 mounted /dev || $BB mount -t devtmpfs devtmpfs /dev 2>/dev/null || $BB mount -t tmpfs -o mode=0755 tmpfs /dev
 # /dev/null has to be the device, first thing on the fresh /dev: everything from here on writes to

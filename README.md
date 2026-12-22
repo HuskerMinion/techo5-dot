@@ -470,13 +470,13 @@ afterwards updates come from Home Assistant like the other Dots': A/B with rollb
 only, or in place with Fire OS kept (replacing the one slot on userdata). A Dot 4 installed from this
 release updates in place from Home Assistant with nothing more to do; one installed before it updates
 `boot_b` and stages the new release once from a computer — see
-[docs/install-brownie.md](docs/install-brownie.md#updates-with-fire-os-kept-in-place)). Known limits: Bluetooth is not
-working yet and the 3.5 mm jack is not wired. Tested on two units so far.
+[docs/install-brownie.md](docs/install-brownie.md#updates-with-fire-os-kept-in-place)). Bluetooth and the
+3.5 mm jack work on [Linux 6.18](docs/install-brownie.md#dot-4-on-linux-618), not on the 4.9 system. Tested on two units so far.
 
 - **Works:** the wake word and Assist, the speaker (TAS5805M) with Fire OS's own tuning, the four
   microphones with the wake word's direction and the beam, the LED ring, the buttons, the light sensor
   and Wi-Fi.
-- **Not yet:** Bluetooth, the 3.5 mm output.
+- **On Linux 6.18 only:** Bluetooth speakers and the 3.5 mm output.
 - **Optional, TECHO5 only:** `--techo5-only` puts TECHO5 in both boot slots instead of keeping Fire OS
   in slot A, so a bad update falls back to TECHO5. Fire OS does not start again after it
   ([docs/install-brownie.md](docs/install-brownie.md)).
@@ -560,7 +560,7 @@ roll back on their own if the new one does not come up healthy.
 - **Not tried yet:** Assist after the wake word (the unit has not been added to a Home Assistant voice
   pipeline yet), and an update downloaded from Home Assistant (the slots' update and rollback were tried
   with a root filesystem pushed by hand).
-- **Not yet:** Bluetooth (as on the Echo Dot 4th gen), the wake word's direction, the 3.5 mm output, the
+- **Not yet:** Bluetooth, the wake word's direction, the 3.5 mm output, the
   Zigbee/Thread radio.
 
 > **Working on one unit**, installed from stock Fire OS 6575.1 (NS65751/8888) in slot A; the installer

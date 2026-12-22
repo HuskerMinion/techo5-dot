@@ -95,7 +95,7 @@ everything on your computer from Amazon's public 8349 OTA, which it fetches from
   python3 tools/linux/build-dot-rootfs.py --board brownie --daemon <echod-brownie> --release <version> \
       --out build/techo5-brownie-rootfs.tar.gz
   ```
-  It has no Bluetooth stack yet (none is built for the Dot 4's 4.9 kernel).
+  It has no Bluetooth. That needs [Linux 6.18](#dot-4-on-linux-618).
 - **Keep the unit off Wi-Fi** under Fire OS until it is installed.
 
 ## Run it
@@ -164,8 +164,7 @@ excursion limiter (#913).
 
 Known limits:
 
-- Bluetooth is not working yet (the stack needs building for the 4.9 kernel).
-- The 3.5 mm jack is not wired.
+- Bluetooth and the 3.5 mm jack don't work on this 4.9 system. Both work on [Linux 6.18](#dot-4-on-linux-618).
 - With Fire OS kept, userdata holds one slot, so Home Assistant updates replace the running slot in place
   instead of A/B (no automatic rollback to the old version; see "Updates with Fire OS kept (in place)"
   below). A Dot running TECHO5 only (below) updates A/B with rollback as usual.
@@ -327,7 +326,7 @@ OS's own files on userdata are left as they were.
 
 ## Dot 4 on Linux 6.18
 
-This moves a Dot 4 that already runs TECHO5 to Linux 6.18. It works over Wi-Fi from your computer. You don't open the Dot
+This moves a Dot 4 that already runs TECHO5 to Linux 6.18. Bluetooth speakers and the 3.5 mm jack work there. It works over Wi-Fi from your computer. You don't open the Dot
 again and you don't need the USB wires.
 
 **It has not run on a device yet.** I've only tested it against a simulated Dot. Don't use it until this line is gone.

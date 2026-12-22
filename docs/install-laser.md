@@ -112,7 +112,7 @@ OS's own curve for this board, evenly spaced by ear and without distortion at th
 Known limits:
 
 - The microphone array's geometry is not measured yet, so there is no wake word direction.
-- Bluetooth is not working yet, as on the Echo Dot 4th gen: the radio comes up (MT7663, `btmtksdio`), but
+- Bluetooth is not working yet: the radio comes up (MT7663, `btmtksdio`), but
   Amazon's 4.9 kernel has no Bluetooth core, and no stack is built for it yet.
 - The 3.5 mm jack is not wired, and the Zigbee/Thread radio is not used.
 - The light sensor (TSL2572, the Echo Dot 4th gen's chip and driver) read the room on the first unit,

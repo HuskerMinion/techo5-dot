@@ -1,0 +1,310 @@
+#!/bin/busybox.static sh
+# TECHO5 Echo Dot 3rd gen, 2019 (crumpet) initramfs init: boot a root filesystem slot from the store, or
+# stay up as the rescue environment: a root shell over USB, a log in the store's volume, Wi-Fi on the
+# network TECHO5 has saved, and SSH with the keys saved there. Rescue is what it does when there is no
+# store or slot, a slot is broken, five slot boots in a row never became healthy, or `slotctl rescue`
+# asked for it.
+#
+# The unit is the Echo Dot 3rd gen's hardware (donut) on a 32-bit kernel and raw NAND: it boots the donut root
+# filesystem (rootfs-donut), and only its storage and its way in differ. Runs as PID 1 from the ramdisk of
+# the Android boot image in boot_b, which the loader echo-mt8167-installer puts on the unit boots when
+# misc names slot B. The kernel is the unit's own; a stub in front of it blanks skip_initramfs, root= and
+# dm= on the command line so that this ramdisk runs (build-crumpet-image.py). Fire OS stays in slot A.
+#
+# The loader reads which slot to boot from misc and never falls back to the other by itself, so a boot
+# that fails here has to end in this rescue environment. Whatever happens, the Action button held at
+# power-on gives the loader's fastboot, and from it a rescue system in RAM that can select slot A again.
+#
+# Storage is raw NAND under UBI, attached by the kernel (ubi.mtd= on its command line). Everything of
+# TECHO5's is in one UBIFS volume, system_b, mounted at /data: the store, the logs, the daemon's state.
+# Fire OS's userdata is never mounted, and nothing is written to misc, to a boot volume or to system_a.
+# Volumes are found by name in /sys/class/ubi, never by number.
+#
+# What it learns goes to the kernel log and to /data/techo5-linux/first-boot.log.
+#
+# The interpreter is the static busybox: PID 1 must not depend on a dynamic loader.
+
+BB=/bin/busybox.static
+
+$BB mount -t proc proc /proc
+$BB mount -t sysfs sysfs /sys
+# This kernel has no devtmpfs.
+$BB mount -t tmpfs -o mode=0755 tmpfs /dev
+# /dev/null first, by hand: everything after this sends errors to it, and a redirect into a /dev/null
+# that isn't there yet makes a plain file, which mdev then leaves alone.
+$BB mknod -m 666 /dev/null c 1 3
+$BB mknod -m 600 /dev/kmsg c 1 11
+$BB mkdir -p /dev/pts /run /tmp /data
+$BB mount -t devpts devpts /dev/pts
+# 0755, not the 1777 a tmpfs gets without a mode: root's scripts use fixed names in /run, and the root
+# filesystem runs users other than root (TECHO5's feature/addons).
+$BB mount -t tmpfs -o mode=0755 tmpfs /run
+$BB mount -t tmpfs tmpfs /tmp
+
+exec > /dev/kmsg 2>&1
+
+$BB mdev -s
+echo 7 4 1 7 > /proc/sys/kernel/printk
+
+LOGDIR=/tmp
+say() { echo "techo5-crumpet: $*"; echo "$($BB cut -d' ' -f1 /proc/uptime) $*" >> $LOGDIR/first-boot.log 2>/dev/null; }
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/root
+# The applets' names, for the scripts and the shell. The ramdisk carries only the static busybox.
+$BB --install -s 2>/dev/null
+
+say "init started: $($BB uname -r) $($BB uname -m)"
+
+# reboot: this script is PID 1, not an init that acts on busybox's reboot signal, so a plain reboot here
+# would do nothing. It syncs and restarts straight away.
+$BB rm -f /sbin/reboot
+cat > /sbin/reboot <<'EOF'
+#!/bin/busybox.static sh
+/bin/busybox.static sync
+exec /bin/busybox.static reboot -f
+EOF
+$BB chmod 755 /sbin/reboot
+
+# ubivol <name>: the UBI volume of that name, as ubiD_N, or nothing.
+ubivol() {
+	local d
+	for d in /sys/class/ubi/ubi*_*; do
+		[ "$($BB cat $d/name 2>/dev/null)" = "$1" ] && { $BB basename $d; return 0; }
+	done
+	return 1
+}
+
+# --- TECHO5's volume: system_b, Fire OS's spare system slot. The installer empties it, and UBIFS formats
+# an empty volume as it is first mounted. One that still holds Fire OS's SquashFS does not mount and is
+# left as it is.
+DATA_UP=
+mount_data() {
+	local vol
+	vol=$(ubivol system_b) || { echo "no system_b volume" > /tmp/data.err; return 1; }
+	# zlib, not the LZO UBIFS takes by default: the system comes out a fifth smaller, and without that an
+	# update's tarball does not fit beside it. A kernel built without it refuses the option.
+	$BB mount -t ubifs -o noatime,compr=zlib "${vol%%_*}:system_b" /data 2>/dev/null ||
+		$BB mount -t ubifs -o noatime "${vol%%_*}:system_b" /data 2>/tmp/data.err
+}
+if mount_data; then
+	DATA_UP=1
+	$BB mkdir -p /data/techo5-linux
+	# Kept to the last few boots: the volume also has to hold an update.
+	[ -e /data/techo5-linux/first-boot.log ] &&
+		[ "$($BB wc -c < /data/techo5-linux/first-boot.log)" -gt 262144 ] &&
+		$BB mv -f /data/techo5-linux/first-boot.log /data/techo5-linux/first-boot.log.1
+	$BB cat /tmp/first-boot.log >> /data/techo5-linux/first-boot.log 2>/dev/null
+	LOGDIR=/data/techo5-linux
+	say "system_b mounted at /data"
+else
+	say "system_b would not mount: $($BB cat /tmp/data.err 2>/dev/null)"
+fi
+
+# --- The root filesystem: a slot of the store, as on the Echo Dot 5th gen (init-cannoli).
+#
+#   /data/techo5-store/techo5/   the store (tools/linux/rootfs/usr/local/sbin/slotctl has its layout):
+#     slots/a, slots/b           the root filesystems, plain directories. The volume has no room for two whole
+#                                ones: an update builds the other slot from the files that changed, with hard
+#                                links to the rest, and slotctl next goes back to the one before if it fails
+#     modules/, firmware/        the unit's Wi-Fi and Bluetooth driver and firmware, which the slot's
+#                                boot.sh adopts from Fire OS in system_a
+#     rescue-net/                wpa_supplicant and its libraries (hard links to a slot's), for this ramdisk's
+#                                rescue: with them it would be larger than the loader boots
+#     tries                      boots of a slot in a row that never became healthy; the slot's boot.sh
+#                                puts it back to 0 once echod has stayed up. Five, and this ramdisk stays
+#                                in rescue until techo5-retry
+#     rescue                     present: the next boot stays here (slotctl rescue), then removed
+STOREDIR=/data/techo5-store
+S=$STOREDIR/techo5
+# tries_set <text>: write the try counter under the short boot lock (the one slotctl next and commit take),
+# best effort: a lock held for 3 seconds, or no flock, only costs a warning. A boot is never held up.
+tries_set() {
+	(
+		if ( : >> $S/.update.lock.boot ) 2>/dev/null; then
+			exec 8>> $S/.update.lock.boot
+			_n=0
+			while :; do
+				$BB flock -x -n 8 2>/dev/null && break
+				_r=$?
+				_n=$((_n + 1))
+				if [ "$_r" -eq 127 ] || [ "$_n" -gt 3 ]; then
+					echo "tries: warning: the boot lock is not available; writing the counter without it" >&2
+					break
+				fi
+				$BB sleep 1
+			done
+		fi
+		echo "$1" > $S/tries.tmp && $BB mv -f $S/tries.tmp $S/tries
+	)
+}
+TRIES_MAX=5
+
+cat > /sbin/techo5-retry <<EOF
+#!/bin/busybox.static sh
+echo "0 retry" > $S/tries
+echo "try count cleared; rebooting to try the slots again"
+exec /sbin/reboot
+EOF
+$BB chmod 755 /sbin/techo5-retry
+
+boot_slot() {
+	[ -n "$DATA_UP" ] || return 1
+	[ -e $S/.techo5-store ] || { say "no store in system_b ($S): rescue"; return 1; }
+	# An update staged by the running slot (slotctl inplace): with no slot mounted this is the one moment
+	# the slot can be replaced. The slot is "installing" until it is whole, which `slotctl next` never
+	# boots, so a failure here ends in rescue below, and a power cut repeats the unpack at the next boot.
+	if [ -e $S/inplace.pending ]; then
+		applied=$(STORE=$S /usr/local/sbin/slotctl inplace-apply 2>&1 | $BB tr '\n' ' ')
+		say "in-place update staged: $applied"
+		# A new slot starts with a clean count, only when one was installed: a refused or damaged tarball
+		# leaves the old slot and its count as they were; one that failed stays "installing" and is not booted.
+		case "$applied" in *"in-place install done"*) tries_set "0 inplace";; esac
+	fi
+	if [ -e $S/rescue ]; then
+		$BB rm -f $S/rescue
+		$BB sync
+		say "rescue marker found: staying in the ramdisk this boot"
+		return 1
+	fi
+	local tries slot root f m
+	tries=$($BB sed -n '1s/^\([0-9][0-9]*\).*/\1/p' $S/tries 2>/dev/null)
+	tries=${tries:-0}
+	if [ "$tries" -ge $TRIES_MAX ]; then
+		say "$tries slot boots in a row never became healthy: staying in rescue (techo5-retry tries them again)"
+		return 1
+	fi
+	tries_set "$((tries + 1))"
+	slot=$(STORE=$S /usr/local/sbin/slotctl next 2>/tmp/slotctl.err)
+	say "boot try $((tries + 1)) of $TRIES_MAX; slotctl: $($BB tr '\n' ' ' < /tmp/slotctl.err)-> ${slot:-none}"
+	[ -n "$slot" ] || return 1
+	root=$S/slots/$slot
+	for f in sbin/init bin/busybox.static etc/techo5/boot.sh usr/local/bin/echod; do
+		[ -e $root/$f ] || { say "slot $slot has no /$f"; return 1; }
+	done
+
+	$BB mkdir -p /newroot
+	$BB mount --bind $root /newroot || { say "bind of slot $slot failed"; return 1; }
+	$BB mkdir -p /newroot/run/techo5 /newroot/store /newroot/data /newroot/dev /newroot/sys /newroot/proc
+	echo "$slot" > /newroot/run/techo5/slot
+	# The root filesystem is the Dot 3's (rootfs-donut): this tells its boot.sh that storage is this
+	# unit's, with /data and /store mounted already.
+	echo crumpet > /newroot/run/techo5/board
+	# Tells the daemon's updater this ramdisk finishes an in-place update (slotctl inplace-apply, above).
+	echo 1 > /newroot/run/techo5/inplace
+	$BB mount --bind $STOREDIR /newroot/store || { say "bind of the store failed"; $BB umount /newroot; return 1; }
+	say "switching into slot $slot ($($BB cat $root/etc/techo5-release 2>/dev/null))"
+	$BB sync
+	# The store's volume moves in whole (the slot's boot.sh finds it mounted), and so do the kernel's
+	# filesystems; the slot makes its own /run and /tmp. /proc last: the others are looked up in it.
+	$BB umount /run /tmp 2>/dev/null
+	for m in dev sys data proc; do
+		$BB grep -q " /$m " /proc/mounts && $BB mount --move /$m /newroot/$m
+	done
+	exec $BB switch_root /newroot /sbin/init
+	echo "techo5-crumpet: switch_root failed" > /newroot/dev/kmsg
+	return 1
+}
+
+boot_slot
+say "rescue mode: no slot booted"
+
+# --- Rescue: a root shell over USB, a log on the volume, Wi-Fi and SSH with the keys on it.
+snapshot() {
+	{
+		echo "=== uptime $($BB cut -d' ' -f1 /proc/uptime)"
+		echo "--- dmesg"; $BB dmesg | $BB tail -200
+		echo "--- ubi"; for d in /sys/class/ubi/ubi*_*; do echo "$($BB basename $d) $($BB cat $d/name 2>/dev/null)"; done
+		echo "--- mounts"; $BB cat /proc/mounts
+		echo "--- usb"; $BB cat /sys/class/android_usb/android0/state 2>/dev/null
+	} > /tmp/snapshot 2>&1
+	# Once: each one is a write to the flash, and this may stay up for days.
+	[ -n "$DATA_UP" ] && $BB cp /tmp/snapshot /data/techo5-linux/snapshot.log 2>/dev/null && $BB sync
+}
+
+usb_console() {
+	local g=/sys/class/android_usb/android0 sn i=0
+	[ -d $g ] || { say "no android_usb gadget in sysfs"; return 1; }
+	echo 1 > /sys/devices/platform/mt_usb/cmode 2>/dev/null
+	echo 0 > $g/enable 2>/dev/null
+	# Linux Foundation's multifunction composite gadget id, not a Google one: Windows binds 18d1:4ee7 to
+	# its Android ADB driver and the console never becomes a COM port.
+	echo 1d6b > $g/idVendor 2>/dev/null
+	echo 0104 > $g/idProduct 2>/dev/null
+	echo "TECHO5" > $g/iManufacturer 2>/dev/null
+	echo "Echo Dot 3 2019 Linux" > $g/iProduct 2>/dev/null
+	sn=$($BB tr -d '\000 \n' < /proc/idme/serial 2>/dev/null)
+	[ -n "$sn" ] && echo "$sn" > $g/iSerial 2>/dev/null
+	echo 1 > $g/f_acm/instances 2>/dev/null
+	echo acm > $g/functions 2>/dev/null || { say "gadget will not take the acm function"; return 1; }
+	echo 02 > $g/bDeviceClass 2>/dev/null
+	echo 1 > $g/enable 2>/dev/null || { say "gadget will not enable"; return 1; }
+	while [ $i -lt 20 ] && [ ! -e /dev/ttyGS0 ]; do $BB mdev -s; $BB sleep 1; i=$((i + 1)); done
+	[ -e /dev/ttyGS0 ] || { say "no /dev/ttyGS0"; return 1; }
+	say "usb acm up"
+}
+usb_console
+
+# Wi-Fi: the driver and firmware the slot adopted into the store, and the wpa_supplicant it left there.
+wifi() {
+	local fw=$S/firmware mods=$S/modules l i=0
+	[ -e $mods/wlan_mt76x8_sdio.ko ] || { say "no Wi-Fi driver in the store"; return 1; }
+	[ -x /sbin/wpa_supplicant ] || { say "no wpa_supplicant in the store"; return 1; }
+	echo /sbin/mdev > /proc/sys/kernel/hotplug
+	$BB mkdir -p /system/vendor /vendor /etc
+	for l in /lib/firmware /etc/firmware /system/vendor/firmware /vendor/firmware; do
+		$BB ln -sfn $fw $l
+	done
+	while [ "$($BB cut -d. -f1 /proc/uptime)" -lt 15 ]; do $BB sleep 1; done
+	{ [ ! -e $mods/wlan_mt76x8_sdio_prealloc.ko ] || $BB insmod $mods/wlan_mt76x8_sdio_prealloc.ko; } &&
+		$BB insmod $mods/wlan_mt76x8_sdio.ko || { say "Wi-Fi modules would not load"; return 1; }
+	while [ $i -lt 30 ] && [ ! -e /sys/class/net/wlan0 ]; do $BB sleep 1; i=$((i + 1)); done
+	[ -e /sys/class/net/wlan0 ] || { say "no wlan0"; return 1; }
+	say "wlan0 after ${i}s"
+}
+
+rescue_ssh() {
+	$BB pidof dropbear > /dev/null && return 0
+	local keys=/data/misc/echolocal/ssh hostkeys=/data/techo5-linux/dropbear
+	[ -x /usr/sbin/dropbear ] && [ -s $keys/authorized_keys ] || { say "no authorized_keys: no SSH"; return 0; }
+	$BB mkdir -p $hostkeys /root
+	$BB chmod 700 $hostkeys /root
+	[ -s $hostkeys/dropbear_ed25519_host_key ] ||
+		/usr/bin/dropbearkey -t ed25519 -f $hostkeys/dropbear_ed25519_host_key > /dev/null 2>&1
+	$BB ln -sfn $keys /root/.ssh
+	/usr/sbin/dropbear -s -p 22 -r $hostkeys/dropbear_ed25519_host_key >> $LOGDIR/dropbear.log 2>&1 &&
+		say "ssh on port 22"
+}
+
+$BB ip link set lo up 2>/dev/null
+# No network without the firewall: this ramdisk has a root shell on it. In the background, so the console
+# never waits for it; and it goes on looking, so a network set from the console (wifi-set) gets SSH too.
+rescue_network() {
+	local ip
+	if ! /usr/local/sbin/techo5-firewall > /dev/null 2>&1; then
+		say "firewall not applied: no network in rescue"
+		return 1
+	fi
+	[ -n "$DATA_UP" ] && wifi || return 1
+	say "firewall up"
+	/usr/local/sbin/techo5-wlan-mac > /dev/null
+	ip=$(/usr/local/sbin/techo5-net 2>/tmp/net.err)
+	[ -n "$ip" ] || say "no network yet: $($BB tr '\n' ' ' < /tmp/net.err | $BB head -c 300)"
+	until $BB ip -4 addr show wlan0 2>/dev/null | $BB grep -q "inet "; do $BB sleep 5; done
+	say "on the network"
+	rescue_ssh
+}
+rescue_network &
+
+snapshot
+say "rescue ready: $([ -e /dev/ttyGS0 ] && echo "root shell on ttyGS0" || echo "no USB console"), and SSH once on the network; techo5-retry tries the slots again"
+
+# The console is this process's own loop, not a background one: a shell without job control starts those
+# with ^C ignored, and everything run from the console would inherit that. The leader of a session of its
+# own (setsid, then the redirections) has the console as its controlling terminal. The kernel's own
+# messages go quiet here (dmesg has them): it logs every character this console sends, at 921600 baud.
+echo 4 4 1 7 > /proc/sys/kernel/printk
+while true; do
+	[ -e /dev/ttyGS0 ] && $BB setsid $BB sh -c "exec $BB sh -l < /dev/ttyGS0 > /dev/ttyGS0 2>&1"
+	$BB sleep 2
+done

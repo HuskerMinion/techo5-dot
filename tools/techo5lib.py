@@ -52,6 +52,37 @@ def note(what):
     print('   ' + what, flush=True)
 
 
+def check_ssh_identity(identity, pub):
+    """Stops unless ssh can use this private key without asking, and it belongs to the public key. The
+    push to the unit cannot ask for a passphrase and says only "Permission denied", after the flash."""
+    def same(line):
+        return line.split()[:2] == pub.split()[:2]
+    try:
+        r = subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', identity], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return  # no ssh-keygen here to ask
+    if r.returncode == 0:
+        if not same(r.stdout.decode('utf-8', 'replace')):
+            fail('%s is not the private key of --ssh-key; give the matching one with --identity' % identity)
+        return
+    try:
+        held = subprocess.run(['ssh-add', '-L'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=20).stdout.decode('utf-8', 'replace')
+    except (OSError, subprocess.TimeoutExpired):
+        held = ''
+    if any(same(line) for line in held.splitlines()):
+        return
+    said = r.stderr.decode('utf-8', 'replace')
+    if 'bad permissions' in said or 'UNPROTECTED' in said:
+        fail('ssh refuses %s because others on this computer can read it; make it yours alone '
+             '(chmod 600 on Linux and macOS) and start again' % identity)
+    if 'passphrase' in said:
+        fail('%s has a passphrase, and the copy to the unit cannot ask for it; load it first with ssh-add, '
+             'or make a key without one (ssh-keygen -t ed25519) and give that as --ssh-key' % identity)
+    fail('ssh cannot use %s: %s' % (identity, (said.strip().splitlines() or ['no reason given'])[-1]))
+
+
 def run_main(fn):
     """Runs a tool's main, turning a Fail into one line and exit status 1."""
     try:

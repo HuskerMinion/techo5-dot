@@ -112,6 +112,9 @@ python3 tools/install-brownie.py --firebreak ../firebreak --laser-os-builder ../
     --rootfs techo5-brownie-rootfs-<version>.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
 ```
 
+The SSH key must work without a passphrase, or be loaded with `ssh-add` first. The installer checks that
+before it writes anything.
+
 It stops at the first thing not right, and asks for the Dot to be **power-cycled twice**:
 
 1. With the Dot's power out, it starts listening. **Plug the power in** (no buttons). The preloader's USB
@@ -120,6 +123,8 @@ It stops at the first thing not right, and asks for the Dot to be **power-cycled
    `uboot_b` and, last, `misc`. A failure before `misc` leaves the unit booting Fire OS as before.
    `misc` is written whole (its slot-selection block, the rest zeroed); stock Fire OS keeps nothing else
    there that the Dot needs, and `--select-a` writes it the same way to go back.
+   In a virtual machine, USB passthrough can be too slow for that window. Run the installer on the computer
+   itself, or in a container with direct access to its USB.
 2. **Power-cycle again.** The Dot boots the TECHO5 rescue; over its USB console the installer sets the
    Home Assistant key and name, your SSH key and Wi-Fi (the passphrase is asked for and only WPA's key
    leaves your computer), pushes the root filesystem into the store over SSH, reboots into it and waits

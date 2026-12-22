@@ -55,8 +55,8 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from techo5lib import (CONSOLE_TECHO5, Console, ask_name, check_serial_access, fail, note, repo_root,  # noqa: E402
-                       run_main, step, valid_api_key)
+from techo5lib import (CONSOLE_TECHO5, Console, ask_name, check_serial_access,  # noqa: E402
+                       check_ssh_identity, fail, note, repo_root, run_main, step, valid_api_key)
 
 
 def _load(name, path):
@@ -300,6 +300,7 @@ def main():
         a.identity = os.path.expanduser(a.identity or (a.ssh_key[:-4] if a.ssh_key.endswith('.pub') else ''))
         if not a.identity or not os.path.isfile(a.identity):
             fail('the private key for the push was not found; give --identity')
+        check_ssh_identity(a.identity, pub)
         if a.key_file and os.path.exists(a.key_file):
             with open(a.key_file) as f:
                 if not valid_api_key(f.read().strip()):

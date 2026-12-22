@@ -25,6 +25,8 @@ ic = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ic)
 import techo5lib  # noqa: E402
 
+ic.check_ssh_identity = lambda identity, pub: None  # the keys here are placeholders; test_install_brownie.py tests it
+
 SERIAL = 'G0000CHURROTEST1'
 SERIAL_TWO = 'G0000CHURROTEST2'
 TEST_IP = '198.51.100.42'

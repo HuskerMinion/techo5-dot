@@ -29,6 +29,7 @@ def _load(name, path):
 
 
 il = _load('install_laser', os.path.join(HERE, 'install-laser.py'))
+il.check_ssh_identity = lambda identity, pub: None  # the keys here are placeholders; test_install_brownie.py tests it
 ib = il.ib
 
 try:

@@ -4,6 +4,7 @@ Run: python3 -m unittest tools/test_install_brownie.py"""
 import importlib.util
 import io
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -285,6 +286,70 @@ class Techo5OnlyVendorWake(unittest.TestCase):
             self.assertIn("a.keep_vendor_wake = ask_keep_vendor_wake()", src)
             self.assertIn("convert_techo5_only(console, a.keep_vendor_wake, 'docs/install-%s.md')" % name, src)
             self.assertNotIn("console.run('techo5-only", src)
+
+
+@unittest.skipUnless(shutil.which('ssh-keygen'), 'needs ssh-keygen')
+@unittest.skipIf(os.name == 'nt', 'file modes are not Windows permissions')
+class SSHIdentity(unittest.TestCase):
+    """A key the push could not use stops an install before anything is written."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = d.name
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('SSH_AUTH_SOCK', None)
+
+    def key(self, name, passphrase=''):
+        path = os.path.join(self.dir, name)
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', passphrase, '-C', 'a test', '-f', path], check=True)
+        with open(path + '.pub') as f:
+            return path, f.read().strip()
+
+    def refused(self, path, pub, words):
+        with self.assertRaises(techo5lib.Fail) as e:
+            techo5lib.check_ssh_identity(path, pub)
+        self.assertIn(words, str(e.exception))
+
+    def test_a_matching_key_is_taken(self):
+        path, pub = self.key('a')
+        techo5lib.check_ssh_identity(path, pub)
+        techo5lib.check_ssh_identity(path, ' '.join(pub.split()[:2]) + ' another comment')
+
+    def test_another_keys_private_half_is_refused(self):
+        self.refused(self.key('a')[0], self.key('b')[1], 'is not the private key')
+
+    def test_a_passphrase_is_refused(self):
+        self.refused(*self.key('a', 'words'), 'has a passphrase')
+
+    def test_a_key_others_can_read_is_refused(self):
+        path, pub = self.key('a')
+        os.chmod(path, 0o644)
+        self.refused(path, pub, 'others on this computer can read it')
+
+    def test_what_is_not_a_key_is_refused(self):
+        path = os.path.join(self.dir, 'x')
+        with open(path, 'w') as f:
+            f.write('not a key\n')
+        os.chmod(path, 0o600)
+        self.refused(path, self.key('a')[1], 'ssh cannot use')
+
+    def test_a_passphrase_key_the_agent_holds_is_taken(self):
+        path, pub = self.key('a', 'words')
+        run = subprocess.run
+
+        def fake(cmd, **kw):
+            if cmd[0] == 'ssh-add':
+                return subprocess.CompletedProcess(cmd, 0, (pub + '\n').encode(), b'')
+            return run(cmd, **kw)
+        with mock.patch.object(techo5lib.subprocess, 'run', fake):
+            techo5lib.check_ssh_identity(path, pub)
+
+    def test_without_ssh_keygen_nothing_is_said(self):
+        with mock.patch.object(techo5lib.subprocess, 'run', side_effect=FileNotFoundError):
+            techo5lib.check_ssh_identity('/nowhere', 'ssh-ed25519 AAAA')
 
 
 if __name__ == '__main__':

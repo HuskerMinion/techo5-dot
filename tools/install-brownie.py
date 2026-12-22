@@ -56,9 +56,10 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from techo5lib import (CONSOLE_TECHO5, Console, Fail, ask_keep_vendor_wake, ask_name, ask_wifi,  # noqa: E402
-                       check_console_line, check_serial_access, convert_techo5_only, fail, interactive, new_api_key,
-                       note, repo_root, run_main, step, valid_api_key, write_private)
+from techo5lib import (CONSOLE_TECHO5, Console, Fail, ask_keep_vendor_wake, ask_name,  # noqa: E402
+                       ask_wifi, check_console_line, check_serial_access, check_ssh_identity,
+                       convert_techo5_only, fail, interactive, new_api_key, note, repo_root,
+                       run_main, step, valid_api_key, write_private)
 
 # --- What everything is built from: brownie's Fire OS 6.5.7.5 (NS6575/8349) OTA.
 OTA_NAME = 'update-kindle-brownie_mt8512_nand-NS6575_user_8349_0013323246980.bin'
@@ -678,6 +679,7 @@ def main():
         a.identity = os.path.expanduser(a.identity or (a.ssh_key[:-4] if a.ssh_key.endswith('.pub') else ''))
         if not a.identity or not os.path.isfile(a.identity):
             fail('the private key for the push was not found; give --identity')
+        check_ssh_identity(a.identity, pub)
         if a.key_file and os.path.exists(a.key_file):
             with open(a.key_file) as f:
                 if not valid_api_key(f.read().strip()):

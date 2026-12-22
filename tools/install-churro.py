@@ -63,9 +63,9 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import techo5lib  # noqa: E402
-from techo5lib import (ask_name, ask_wifi, check_serial_access, confirm,  # noqa: E402
-                       interactive, new_api_key, repo_root, run_main,
-                       valid_api_key, wifi_conf, write_private)
+from techo5lib import (ask_name, ask_wifi, check_serial_access, check_ssh_identity,  # noqa: E402
+                       confirm, interactive, new_api_key, repo_root, run_main, valid_api_key,
+                       wifi_conf, write_private)
 
 
 def mask_home(text):
@@ -3932,6 +3932,7 @@ def run(argv=None):
         )
         if not a.identity or not os.path.isfile(a.identity):
             fail('SSH private key not found; pass --identity')
+        check_ssh_identity(a.identity, pubkey)
         if a.wifi_passphrase_file:
             with open(os.path.expanduser(a.wifi_passphrase_file)) as pf:
                 pw = pf.read().rstrip('\r\n')

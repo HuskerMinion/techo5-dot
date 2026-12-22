@@ -496,6 +496,21 @@ class Image(unittest.TestCase):
         self.assertIn('-tags dot,cannoli,brownie,laser', rsrc)
         self.assertIn('--board laser --bt-modules', rsrc)
 
+    def test_release_ships_the_dot_4s_bluetooth_with_its_source(self):
+        # The modules are GPL-2.0: they ship only with their complete source, and nothing but them does.
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        names = rsrc[rsrc.index('$names = '):rsrc.index('if ($ThirdPartySources) {', rsrc.index('$names = '))]
+        self.assertIn("'techo5-brownie-bt-modules-source.tar.xz'", names)
+        self.assertIn('--board brownie --bt-modules $BrownieBtModules', rsrc)
+        self.assertIn('if (Compare-Object $wantKo $koInBrownie) { throw', rsrc)
+        # The Echo 4th gen has another kernel: never these modules.
+        self.assertIn("--board laser --bt-modules (Join-Path $out 'no-bt-modules-for-laser')", rsrc)
+        with open(os.path.join(HERE, 'linux', 'build-brownie-bt-modules.sh'), encoding='utf-8') as f:
+            build = f.read()
+        self.assertIn('= --source-tarball ]', build)
+        self.assertIn('bluetooth\\nhci_vhci\\nrfcomm\\n', build)
+
     def test_churro_boot_panics_on_oops(self):
         import subprocess
         path = os.path.join(HERE, 'linux', 'rootfs-churro', 'etc', 'techo5', 'boot.sh')

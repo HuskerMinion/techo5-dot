@@ -408,7 +408,7 @@ def main(argv=None):
             a.bt_modules = j(REPO, 'build', 'brownie-bt-modules' if brownie else 'cannoli-bt-modules')
         order_file = j(a.bt_modules, 'load-order')
         if brownie and not os.path.exists(order_file):
-            print('no %s: the image has no Bluetooth stack (none is built for the 4.9 kernel yet)' % order_file)
+            print('no %s: the image has no Bluetooth stack (tools/linux/build-brownie-bt-modules.sh builds the Echo Dot 4th gen\'s)' % order_file)
             order, modules = [], []
         elif not os.path.exists(order_file):
             sys.exit('missing %s (tools/linux/build-cannoli-bt-modules.sh)' % order_file)

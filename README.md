@@ -472,12 +472,13 @@ only, or in place with Fire OS kept (replacing the one slot on userdata). A Dot 
 release updates in place from Home Assistant with nothing more to do; one installed before it updates
 `boot_b` and stages the new release once from a computer — see
 [docs/install-brownie.md](docs/install-brownie.md#updates-with-fire-os-kept-in-place)). Bluetooth and the
-3.5 mm jack work on [Linux 6.18](docs/install-brownie.md#dot-4-on-linux-618), not on the 4.9 system. Tested on two units so far.
+3.5 mm jack work on [Linux 6.18](docs/install-brownie.md#dot-4-on-linux-618), and on the 4.9 system in releases after dot-v1.0.113.
+Tested on two units so far.
 
 - **Works:** the wake word and Assist, the speaker (TAS5805M) with Fire OS's own tuning, the four
   microphones with the wake word's direction and the beam, the LED ring, the buttons, the light sensor
   and Wi-Fi.
-- **On Linux 6.18 only:** Bluetooth speakers and the 3.5 mm output.
+- **In releases after dot-v1.0.113:** Bluetooth and the 3.5 mm output, on 4.9 as well as on Linux 6.18.
 - **Optional, TECHO5 only:** `--techo5-only` puts TECHO5 in both boot slots instead of keeping Fire OS
   in slot A, so a bad update falls back to TECHO5. Fire OS does not start again after it
   ([docs/install-brownie.md](docs/install-brownie.md)).
@@ -756,7 +757,8 @@ See [NOTICE](NOTICE) for the full list.
   (Echo_Input_src-6.5.4.7-20210719, as imported in
   [bengris32/android_kernel_amazon_cupcake](https://github.com/bengris32/android_kernel_amazon_cupcake)).
   For the Echo Dot 5th gen's Bluetooth and hardware-fixup modules,
-  Echo_Dot_5th_Gen_src-6.5.7.1-20251027 and Echo_Dot_5th_Gen_src-6.5.5.5-20221208.
+  Echo_Dot_5th_Gen_src-6.5.7.1-20251027 and Echo_Dot_5th_Gen_src-6.5.5.5-20221208. For the Echo Dot 4th
+  gen's Bluetooth modules, Echo_Dot_4th_Gen_src-6.5.6.4-20240803.
 - [wpa_supplicant](https://w1.fi/wpa_supplicant/) (Jouni Malinen and contributors, BSD): Wi-Fi on
   the Echo Dot 3rd and 5th gen, rebuilt with small patches.
 - [Alpine Linux](https://alpinelinux.org/), [BlueZ](https://www.bluez.org/) and BusyBox: the system

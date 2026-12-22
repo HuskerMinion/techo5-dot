@@ -2,7 +2,10 @@
 # build-brownie-bt-modules.sh — the Bluetooth stack as modules for the Echo Dot 4th gen's stock 4.9.77+
 # kernel, which is built without it (CONFIG_BT is off). Linux, no root; run it in a container.
 #
-#   tools/linux/build-brownie-bt-modules.sh <stock boot.img> <stock module>...
+#   tools/linux/build-brownie-bt-modules.sh [--source-tarball OUT.tar.xz] <stock boot.img> <stock module>...
+#
+# --source-tarball writes the complete corresponding source of the modules (the tree as built, its config, the
+# list of what came from mainline, these scripts) for the release: the modules are GPL-2.0.
 #
 # The radio's side stays MediaTek's: the stock btmtksdio.ko makes /dev/stpbt, raw H4, and btbridge turns
 # that into hci0 through hci_vhci, as on the Echo Dots 3rd and 5th gen. Built here: bluetooth.ko,
@@ -46,6 +49,11 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
+SRCTAR=
+if [ "${1:-}" = --source-tarball ]; then
+	SRCTAR=$(realpath -m "${2:?--source-tarball needs a file}")
+	shift 2
+fi
 BOOTIMG=$(realpath "${1:?usage: $0 <stock boot.img> <stock module>...}"); shift
 [ $# -gt 0 ] || { echo "give at least one stock module" >&2; exit 1; }
 STOCK=(); for m in "$@"; do STOCK+=("$(realpath "$m")"); done
@@ -179,4 +187,15 @@ if [ $rc != 0 ]; then
 fi
 printf 'bluetooth\nhci_vhci\nrfcomm\n' > "$NEW/load-order"
 rm -rf "$OUTDIR"; mkdir -p "$(dirname "$OUTDIR")"; cp -r "$NEW" "$OUTDIR"
+if [ -n "$SRCTAR" ]; then
+	extra=(techo5-bt-modules.config techo5-filled-from-4.9.77.txt techo5-build-brownie-bt-modules.sh techo5-kcrc.py)
+	cp "$O/.config" "$SRC/${extra[0]}"
+	cp "$WORK/FILLED" "$SRC/${extra[1]}"
+	cp "$HERE/build-brownie-bt-modules.sh" "$SRC/${extra[2]}"
+	cp "$KCRC" "$SRC/${extra[3]}"
+	mkdir -p "$(dirname "$SRCTAR")"
+	XZ_OPT=${XZ_OPT:--T0} tar -C "$WORK" --exclude=.git --owner=0 --group=0 --numeric-owner -cJf "$SRCTAR" "$(basename "$SRC")"
+	(cd "$SRC" && rm "${extra[@]}")
+	ls -l "$SRCTAR"
+fi
 (cd "$OUTDIR" && sha256sum *.ko && cat load-order)

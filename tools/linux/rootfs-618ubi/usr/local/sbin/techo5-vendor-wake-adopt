@@ -85,7 +85,7 @@ unmount_system() {
 		fi
 	fi
 	if [ -z "$MOUNTED" ] && [ -n "$MADE_BLK" ] && [ -n "$UBI_VOL" ]; then
-		ubiblock --remove "/dev/$UBI_VOL" 2>/dev/null || true
+		/usr/local/bin/ubiblock remove "/dev/$UBI_VOL" 2>/dev/null || true
 		MADE_BLK=
 	fi
 	if [ -z "$MOUNTED" ] && [ -n "$MNT_MADE" ]; then
@@ -213,7 +213,9 @@ fi
 # A ubiblock device is read-only. One may already be there: only create (and later remove) one when none
 # is, as boot.sh does for the speaker's tuning.
 if [ ! -e "/sys/block/${blk#/dev/}" ] && [ ! -b "$blk" ]; then
-	ubiblock --create "/dev/$vol" 2>/dev/null || { echo "no Fire OS system on this unit" >&2; exit 5; }
+	# TECHO5's own ubiblock (echod), never mtd-utils': that one opens the volume for writing, which the
+	# 6.18 kernel refuses for system_a.
+	/usr/local/bin/ubiblock create "/dev/$vol" || { echo "Fire OS's system_a could not be opened for reading" >&2; exit 1; }
 	MADE_BLK=1
 fi
 i=0

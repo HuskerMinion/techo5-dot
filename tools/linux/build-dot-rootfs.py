@@ -31,7 +31,7 @@ ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's.
 programs) and Spotify Connect (the 32-bit librespot) as --board brownie618 does (below). No ext4 tools (UBIFS
 only).
 
-btbridge, on every board but the Echo Pop, and ubiblock, on the Echo Dot 5th gen, are echod itself:
+btbridge, on every board but the Echo Pop, and ubiblock, on the Echo Dot 5th gen and the Dot 4 on 6.18, are echod itself:
 /usr/local/bin/btbridge and /usr/local/bin/ubiblock are hard links to /usr/local/bin/echod, which runs
 as the program it is named for (TECHO5's echod/cmd/internal/multicall), so the image carries one Go
 runtime rather than three (#1073, techo5-dot#113). The daemon must be one that carries them (MULTICALL).
@@ -651,6 +651,9 @@ def main_churro(a, argv=None):
     except OSError:
         commit = 'unknown'
     extra_args, extra_dests = arm64_extras(a, cfg['parts'])
+    # The adopt script reads system_a through echod's ubiblock: mtd-utils' own opens the volume for writing,
+    # which the 6.18 kernel refuses there.
+    programs = ['ubiblock'] if 'adopt' in cfg['parts'] else []
     tmp = tempfile.mkdtemp()
     try:
         overlay = j(tmp, 'overlay')
@@ -680,12 +683,14 @@ def main_churro(a, argv=None):
             cmd += ['--data', '%s=/usr/share/techo5/models/%s' % (m, os.path.basename(m))]
         cmd += notice_data()
         cmd += extra_args
+        cmd += multicall_links(a.daemon, programs)
         rc = subprocess.run(cmd).returncode
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if rc != 0:
         sys.exit('building the root filesystem failed')
-    check_image(out, {'bin/busybox': 'bin/busybox.static'})
+    links = {'usr/local/bin/' + p: 'usr/local/bin/echod' for p in programs}
+    check_image(out, dict(links, **{'bin/busybox': 'bin/busybox.static'}))
     check_has(out, extra_dests)
     print('rootfs (%s, arm64) for release %s -> %s' % (a.board, a.release, out))
 

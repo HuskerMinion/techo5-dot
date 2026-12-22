@@ -28,8 +28,9 @@ esac
 FAKE_UBIBLOCK = r'''#!/bin/sh
 echo "ubiblock $*" >> "$T/calls"
 case "$1" in
---create) : > "$T/sys-block/ubiblock0_3"; : > "$T/dev/ubiblock0_3" ;;
---remove) rm -f "$T/sys-block/ubiblock0_3" "$T/dev/ubiblock0_3" ;;
+create) : > "$T/sys-block/ubiblock0_3"; : > "$T/dev/ubiblock0_3" ;;
+remove) rm -f "$T/sys-block/ubiblock0_3" "$T/dev/ubiblock0_3" ;;
+*) echo 'usage: ubiblock create|remove' >&2; exit 2 ;;
 esac
 '''
 
@@ -64,6 +65,7 @@ class Adopt(unittest.TestCase):
             (r'/sys/block/', j('sys-block') + '/'),
             (r'/proc/mounts', j('mounts')),
             (r'/usr/local/lib/techo5/', j('bin') + '/'),
+            (r'/usr/local/bin/ubiblock', j('bin', 'ubiblock')),
             (r'blk=/dev/ubiblock', 'blk=%s/ubiblock' % j('dev')),
             (r'"/dev/\$(vol|UBI_VOL)"', r'"%s/$\1"' % j('dev')),
             (r'\[ -b "\$blk" \]', '[ -e "$blk" ]'),  # the fake block device is a plain file
@@ -92,10 +94,10 @@ class Adopt(unittest.TestCase):
         r, log = self.run_it(*args)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         dev, mnt = os.path.join(self.d, 'dev'), os.path.join(self.d, 'run', 'vw-system')
-        self.assertIn('ubiblock --create %s/ubi0_3\n' % dev, log)
+        self.assertIn('ubiblock create %s/ubi0_3\n' % dev, log)
         self.assertIn('mount -t squashfs -o ro,nosuid,nodev,noexec %s/ubiblock0_3 %s\n' % (dev, mnt), log)
         self.assertIn('vendorwake-exec adopt --system %s/system --store %s/store' % (mnt, self.d), log)
-        self.assertLess(log.index('umount '), log.index('ubiblock --remove %s/ubi0_3' % dev))
+        self.assertLess(log.index('umount '), log.index('ubiblock remove %s/ubi0_3' % dev))
         self.assertTrue(os.path.isfile(os.path.join(self.d, 'store', 'vendor-wake.on')))
         return log
 
@@ -145,7 +147,7 @@ class Adopt(unittest.TestCase):
         self.write('mount-fails', '')
         r, log = self.run_it()
         self.assertEqual(r.returncode, NO_FIRE_OS, r.stdout + r.stderr)
-        self.assertIn('ubiblock --remove', log)
+        self.assertIn('ubiblock remove', log)
         self.assertNotIn('vendorwake-exec', log)
 
     def test_fire_os_without_the_engine(self):
@@ -153,7 +155,7 @@ class Adopt(unittest.TestCase):
         r, log = self.run_it()
         self.assertEqual(r.returncode, NO_ENGINE, r.stdout + r.stderr)
         self.assertIn('umount ', log)
-        self.assertIn('ubiblock --remove', log)
+        self.assertIn('ubiblock remove', log)
         self.assertNotIn('vendorwake-exec', log)
 
     def test_a_block_device_already_there_is_left_there(self):

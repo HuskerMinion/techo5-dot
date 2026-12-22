@@ -775,6 +775,7 @@ class Arm64Extras(unittest.TestCase):
                 # Nothing of Amazon's.
                 self.assertFalse([n for n in members if 'libpryon' in n or n.startswith(('system/', 'vendor/'))])
                 if 'adopt' not in parts:
+                    self.assertNotIn('usr/local/bin/ubiblock', members)
                     continue
                 # The adopt script is the UBI boards', not the Dot 2's (which reads its eMMC).
                 with open(os.path.join(HERE, 'linux', 'rootfs-618ubi', 'usr', 'local', 'sbin',
@@ -782,6 +783,10 @@ class Arm64Extras(unittest.TestCase):
                     want = f.read()
                 self.assertEqual(tf.extractfile(members['usr/local/sbin/techo5-vendor-wake-adopt']).read(), want)
                 self.assertIn(b'system_a', want)
+                # echod's ubiblock by its full path: mtd-utils' own asks to write, which 6.18 refuses there.
+                self.assertIn(b'/usr/local/bin/ubiblock create "/dev/$vol"', want)
+                self.assertNotIn(b'ubiblock --', want)
+                self.assertTrue(members['usr/local/bin/ubiblock'].islnk())
                 self.assertNotIn(b'mmcblk', want)
 
     def test_a_missing_one_stops_the_build(self):
@@ -854,6 +859,8 @@ def arm64_inputs(d, board):
     daemon = os.path.join(d, 'echod-arm64')
     busybox = os.path.join(inputs, 'busybox.static')
     make_elf(daemon, 183)
+    with open(daemon, 'ab') as f:
+        f.write(b'echod/cmd/internal/ubiblock')
     make_elf(busybox, 183)
     make_targz(os.path.join(inputs, 'alpine-minirootfs-3.24.2-aarch64.tar.gz'), [('etc/alpine-release', b'3.24.2\n')])
     for lst, sub in build.package_dirs(board):
@@ -986,13 +993,13 @@ class SmallerImage(unittest.TestCase):
     def test_which_boards_link_which_program(self):
         with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
             src = f.read()
-        # btbridge on the Dots that bridge /dev/stpbt, ubiblock on the Echo Dot 5th gen (not the Dot 4, whose
+        # btbridge on the Dots that bridge /dev/stpbt, ubiblock on the Echo Dot 5th gen and the Dot 4 on 6.18 (not the Dot 4 on 4.9, whose
         # mtd-utils-ubi has its own), neither on the Echo Pop; the standalone ones are no longer added.
         self.assertIn("programs = ['btbridge'] + (['ubiblock'] if cannoli and not brownie else [])", src)
         self.assertNotIn("'=/usr/local/bin/btbridge'", src)
         self.assertNotIn("'=/usr/local/bin/ubiblock'", src)
         churro = src[src.index('def main_churro'):]
-        self.assertNotIn('multicall_links', churro)
+        self.assertIn("programs = ['ubiblock'] if 'adopt' in cfg['parts'] else []", churro)
         self.assertIn("'--link', '/bin/busybox=/bin/busybox.static'", churro)
         self.assertIn('drop_unused_args()', churro)
 

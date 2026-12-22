@@ -36,8 +36,9 @@
     techo5-boot-brownie618-<version>.fit  its Linux 6.18 kernel and ramdisk for boot_b, built from
                                       tools/linux/mt8512/kernel in TECHO5 (GPL-2.0)
     linux-6.18.56-techo5-mt8512-source.tar.xz  the complete source of that kernel
-    techo5-cannoli-files-<version>.pack and .idx.gz, techo5-brownie-files-<version>.pack and .idx.gz
-                                      the Echo Dot 5th and 4th gen root filesystems again as per-file packs
+    techo5-cannoli-files-<version>.pack and .idx.gz, techo5-brownie-files-<version>.pack and .idx.gz,
+    techo5-donut-files-<version>.pack and .idx.gz
+                                      the Echo Dot 5th, 4th and 3rd gen root filesystems again as per-file packs
                                       and their indexes (TECHO5 cmd/mkpack), so a unit fetches only the
                                       files that changed; the manifest names them with the tarballs
     echod-arm-laser                   the Echo 4th gen's daemon (-tags dot,cannoli,brownie,laser)
@@ -548,6 +549,8 @@ foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp') {
 foreach ($h in 'pryon_stream', 'vendorwake-exec') {
     if ($inDonut -notcontains "usr/local/lib/techo5/$h") { throw "$rootfsDonut has no usr/local/lib/techo5/${h}" }
 }
+# The mark the 2019 Echo Dot 3rd gen looks for before it installs a release (TECHO5 boardfit_linux.go).
+if ($inDonut -notcontains 'etc/techo5/boards/crumpet') { throw "$rootfsDonut has no etc/techo5/boards/crumpet: the 2019 Echo Dot 3rd gen would refuse it" }
 if ($inDonut -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsDonut has no usr/local/sbin/techo5-vendor-wake-adopt" }
 Copy-Item -Force $BtModulesSource (Join-Path $out 'techo5-donut-bt-modules-source.tar.xz')
 $rootfsCannoli = Join-Path $out "techo5-cannoli-rootfs-$Version.tar.gz"
@@ -650,13 +653,16 @@ foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot') {
 $koInChurro = @($inChurro | Where-Object { $_ -match '\.ko$' })
 if ($koInChurro.Count) { throw "$rootfsChurro carries kernel modules ($($koInChurro -join ', ')), but the Echo Pop's kernel has every driver built in" }
 
-Write-Host "== delta packs: the Echo Dot 4th and 5th gen fetch only the files that changed"
+Write-Host "== delta packs: the Echo Dot 4th and 5th gen, and the 2019 Echo Dot 3rd gen, fetch only the files that changed"
 # Each regular file of the root filesystem compressed alone, and the index naming them (TECHO5 cmd/mkpack).
 # mkmanifest makes the index again from the tarball below and refuses to sign a pair that differs.
 $deltaCannoli = @((Join-Path $out "techo5-cannoli-files-$Version.idx.gz"), (Join-Path $out "techo5-cannoli-files-$Version.pack"))
 $deltaBrownie = @((Join-Path $out "techo5-brownie-files-$Version.idx.gz"), (Join-Path $out "techo5-brownie-files-$Version.pack"))
+# The 2019 Echo Dot 3rd gen (crumpet) runs the Dot 3's root filesystem from NAND with no room for the tarball beside
+# two slots. The 2018 one and the Echo Input take the tarball as before (TECHO5 deltaBoard).
+$deltaDonut = @((Join-Path $out "techo5-donut-files-$Version.idx.gz"), (Join-Path $out "techo5-donut-files-$Version.pack"))
 Push-Location (Join-Path $Techo5 'echod')
-foreach ($d in @(@('arm-cannoli', $rootfsCannoli), @('arm-brownie', $rootfsBrownie))) {
+foreach ($d in @(@('arm-cannoli', $rootfsCannoli), @('arm-brownie', $rootfsBrownie), @('arm-donut', $rootfsDonut))) {
     & $Go run ./cmd/mkpack -board $d[0] -version $Version -rootfs $d[1] -out-dir $out
     if ($LASTEXITCODE -ne 0) { Pop-Location; throw "mkpack failed for $($d[0])" }
 }
@@ -688,6 +694,7 @@ $from = "https://github.com/$repo/releases/download/$tag"
     -arm-brownie (Join-Path $out 'echod-arm-brownie') -rootfs-arm-brownie $rootfsBrownie -brownie-tree-flash-bytes $treeBrownie @brownie618Args `
     -arm-laser (Join-Path $out 'echod-arm-laser') -rootfs-arm-laser $rootfsLaser `
     -delta "arm-cannoli=$($deltaCannoli[0]),$($deltaCannoli[1])" -delta "arm-brownie=$($deltaBrownie[0]),$($deltaBrownie[1])" `
+    -delta "arm-donut=$($deltaDonut[0]),$($deltaDonut[1])" `
     -expires $ManifestExpires `
     -arm64-churro (Join-Path $out 'echod-arm64-churro') -rootfs-arm64-churro $rootfsChurro `
     -asset (Join-Path $out 'boot-churro-techo5.fit') -asset (Join-Path $out 'boot-churro-flash.fit') `
@@ -705,6 +712,7 @@ $names = 'echod-arm-dot', "techo5-dot-rootfs-$Version.tar.gz", 'manifest.json', 
     'echod-arm-cannoli', "techo5-cannoli-rootfs-$Version.tar.gz", 'techo5-cannoli-bt-modules-source.tar.xz',
     'echod-arm-brownie', "techo5-brownie-rootfs-$Version.tar.gz",
     "techo5-cannoli-files-$Version.idx.gz", "techo5-cannoli-files-$Version.pack", "techo5-brownie-files-$Version.idx.gz", "techo5-brownie-files-$Version.pack",
+    "techo5-donut-files-$Version.idx.gz", "techo5-donut-files-$Version.pack",
     'echod-arm-laser', "techo5-laser-rootfs-$Version.tar.gz",
     'echod-arm64-churro', "techo5-churro-rootfs-$Version.tar.gz", 'boot-churro-techo5.fit', 'boot-churro-flash.fit', 'linux-6.18.56-techo5-mt8519-source.tar.xz'
 $names += $brownie618Names
@@ -764,7 +772,7 @@ New-Item -ItemType Directory $check | Out-Null
 & gh release download $tag --repo $repo --dir $check -p "techo5-*-files-$Version.*"
 if ($LASTEXITCODE -ne 0) { throw "published, but the delta packs could not be downloaded again to check them" }
 Push-Location (Join-Path $Techo5 'echod')
-foreach ($d in @(@('arm-cannoli', 'cannoli', $rootfsCannoli), @('arm-brownie', 'brownie', $rootfsBrownie))) {
+foreach ($d in @(@('arm-cannoli', 'cannoli', $rootfsCannoli), @('arm-brownie', 'brownie', $rootfsBrownie), @('arm-donut', 'donut', $rootfsDonut))) {
     & $Go run ./cmd/mkpack -verify -board $d[0] -version $Version -rootfs $d[2] `
         -index (Join-Path $check "techo5-$($d[1])-files-$Version.idx.gz") -pack (Join-Path $check "techo5-$($d[1])-files-$Version.pack")
     if ($LASTEXITCODE -ne 0) { Pop-Location; throw "published, but the $($d[0]) delta pack does not rebuild the tarball: delete its two files from the release so units fetch the tarball" }

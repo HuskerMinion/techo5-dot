@@ -1368,6 +1368,11 @@ class EndToEndMockedFlows(unittest.TestCase):
             def boot_ram_fit(self, fit_path):
                 pass
 
+            def var(self, name):
+                if name == 'current-slot':
+                    return 'a'
+                return ''
+
             def reboot(self):
                 reboot_log.append('reboot')
 
@@ -1541,8 +1546,8 @@ class EndToEndMockedFlows(unittest.TestCase):
         self.assertEqual(self.rebooted, ['reboot', 'reboot'])
         self.assertEqual(pushed, [('slot_a_and_b', TEST_IP, 'Office Pop')])
 
-    def test_flash_boot_is_limited_to_install_and_backup_only(self):
-        for flag in ('--update-kernel', '--select-a', '--restore'):
+    def test_flash_boot_is_limited_to_install_backup_only_and_select_a(self):
+        for flag in ('--update-kernel', '--restore'):
             with self._patched_env(live_misc_rec=ic.MISC_RECORD_B):
                 with self.assertRaises(techo5lib.Fail):
                     ic.main(self._base_args() + [
@@ -1550,6 +1555,10 @@ class EndToEndMockedFlows(unittest.TestCase):
                         '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
                         flag, '--flash-boot', '--force',
                     ])
+        with self._patched_env() as (flashed, _, _, _):
+            ic.main(self._base_args() + ['--select-a', '--flash-boot', '--force'])
+        self.assertEqual([v for v, _, _ in flashed], ['misc'])
+        self.assertEqual(flashed[0][2], ic.sha(ic.build_misc_image('a')))
 
     def test_flash_boot_backup_only_requires_confirmation_and_marks_staged(self):
         with self._patched_env() as (flashed, _, _, _):
@@ -1563,17 +1572,59 @@ class EndToEndMockedFlows(unittest.TestCase):
             self.assertEqual(flashed, [])
 
         with self._patched_env() as (flashed, _, _, _):
+            # Preexisting stock backup: must NOT be tagged STAGED.
             ic.main(self._base_args() + [
                 '--ro-fit', self.ro_fit, '--wifi', 'TestNet',
                 '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
                 '--backup-only', '--flash-boot', '--force',
             ])
-        self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'uboot_b', 'misc'])
+        self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'uboot_b', 'misc', 'misc'])
+        self.assertEqual(flashed[3][2], ic.sha(ic.build_misc_image('a')))
         bdir = os.path.join(self.d, 'backups', SERIAL)
+        self.assertFalse(os.path.exists(os.path.join(bdir, 'STAGED')))
+
+        # Fresh backup created by --flash-boot: staged files are verified and STAGED marker is written.
+        with self._patched_env() as (flashed, _, _, _):
+            shutil.rmtree(bdir)
+            ro_bytes = pathlib.Path(self.ro_fit).read_bytes()
+            tb_bytes = (pathlib.Path(self.d) / 'work' / 'out' / 'techo5b-8349.img').read_bytes() if (pathlib.Path(self.d) / 'work' / 'out' / 'techo5b-8349.img').exists() else None
+            def fresh_backup(ro_ip, identity, ro_known, ser, backups_root, **kw):
+                os.makedirs(bdir, exist_ok=True)
+                pathlib.Path(os.path.join(bdir, 'boot_b.img')).write_bytes(ro_bytes)
+                ub_src = pathlib.Path(os.path.join(self.d, 'work', 'out', 'techo5b-8349.img')).read_bytes()
+                pathlib.Path(os.path.join(bdir, 'uboot_b.img')).write_bytes(ub_src)
+                pathlib.Path(os.path.join(bdir, 'misc.img')).write_bytes(ic.build_misc_image('b'))
+                return bdir, {'uboot_a.img': '0'*64}, ic.MISC_RECORD_B.hex()
+            with mock.patch.object(ic, 'back_up_unit_ro', side_effect=fresh_backup):
+                ic.main(self._base_args() + [
+                    '--ro-fit', self.ro_fit, '--wifi', 'TestNet',
+                    '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
+                    '--backup-only', '--flash-boot', '--force',
+                ])
         self.assertTrue(os.path.isfile(os.path.join(bdir, 'STAGED')))
         with self.assertRaises(techo5lib.Fail) as ctx:
             ic.verify_stock_restore_set(mock.MagicMock(), mock.MagicMock(), bdir, SERIAL)
         self.assertIn('STAGED', str(ctx.exception))
+
+    def test_flash_boot_refuses_non_a_slot_and_incomplete_backup_before_write(self):
+        fake_loader = mock.MagicMock()
+        fake_loader.var.return_value = 'b'
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            ic.stage_ro_kernel_in_slot_b(fake_loader, self.ro_fit, self.ro_fit)
+        self.assertIn('current-slot', str(ctx.exception))
+        fake_loader.flash.assert_not_called()
+
+        with self._patched_env() as (flashed, _, _, _):
+            bdir = os.path.join(self.d, 'backups', SERIAL)
+            os.remove(os.path.join(bdir, 'SHA256SUMS'))
+            with self.assertRaises(techo5lib.Fail) as ctx2:
+                ic.main(self._base_args() + [
+                    '--ro-fit', self.ro_fit, '--boot-fit', self.boot_fit, '--rootfs', self.rootfs,
+                    '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+                    '--ssh-key', self.ssh_pub, '--name', 'Office Pop', '--force', '--flash-boot',
+                ])
+            self.assertIn('incomplete', str(ctx2.exception))
+            self.assertEqual(flashed, [])
 
     def test_allow_no_bis_only_applies_to_techo5_marker_version(self):
         replies = {

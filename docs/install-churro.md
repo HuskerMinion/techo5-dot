@@ -42,9 +42,10 @@ there.
   kernel in slot B (`boot_b`, no-fallback `uboot_b`, slot-B `misc`) and boots it from flash instead:
   - **Trade-off:** the pre-write backup's `boot_b.img`, `uboot_b.img`, and `misc.img` hold those staged
     bootstrap images rather than stock Fire OS slot B. Slot A Fire OS (`mtd0..mtd6`, `uboot_a`, `tee1`,
-    `boot_a`, `system_a`) is untouched, so `--select-a` still returns the unit to Fire OS.
-  - `--flash-boot` is valid with a full install and `--backup-only`; `--restore`, `--update-kernel`,
-    and `--select-a` keep the RAM-boot path.
+    `boot_a`, `system_a`) is untouched, so `--select-a --flash-boot` (or `--select-a` on 2023 units) still
+    returns the unit to Fire OS.
+  - `--flash-boot` is valid with a full install, `--backup-only` (which returns `misc` to slot A at the
+    end), and `--select-a`; `--restore` and `--update-kernel` keep the RAM-boot path.
 - **Without `--flash-boot`, the newer boot chain is not written to:** on the newer boot chain,
   BL2 does run TECHO5's RAM access loader (shown there by changing the loader's version string), but the
   loader's boot settings do not take, and starting a kernel from it resets the Pop inside U-Boot. The
@@ -287,8 +288,8 @@ add `--adb-root` to let the installer try them (it changes adb on the unit, writ
    for from the backup folder, no boot command Fire OS left in `misc`), and then only:
    - `misc` selects slot A: power-cycling starts slot A (Fire OS);
    - `misc` is exactly the slot-B image the installer builds: the next start tries slot B. The check does not
-     verify what slot B holds; if TECHO5 does not come up, the USB route (path c) with `--select-a` selects
-     slot A again.
+     verify what slot B holds; if TECHO5 does not come up, the USB route (path c) with `--select-a`
+     (add `--flash-boot` on `2019.04-g0a0a16d` units) selects slot A again.
    A `PENDING` recorded before the Pop last restarted has no writer; `--check-pop` names it as safe to
    delete, and it does not stop the USB route.
    If an install stopped without giving its claim back (a cable bump, a host that slept, an installer that

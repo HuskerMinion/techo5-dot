@@ -1328,10 +1328,15 @@ def stage_ro_kernel_in_slot_b(loader, ro_fit, slot_b_uboot):
 
     `fastboot boot` of an unsigned FIT resets g0a0a16d units after 5.0 s, so slot B is made
     bootable instead: BL2 loads uboot_b, which runs `ubi read boot_b; bootm`. Slot A is not touched.
-    The staged images are what a later backup records for boot_b, uboot_b, and misc."""
+    Refuses to stage unless the unit reports current-slot == 'a'. Returns {vol: (size, sha256)}."""
+    cur_slot = loader.var('current-slot')
+    if cur_slot != 'a':
+        fail("refusing to stage slot B: current-slot is %r, expected 'a' (nothing was written)" % cur_slot)
+    staged_meta = {}
     for vol, src in (('boot_b', ro_fit), ('uboot_b', slot_b_uboot), ('misc', build_misc_image('b'))):
-        loader.flash(vol, src)
+        staged_meta[vol] = loader.flash(vol, src)
     loader.reboot()
+    return staged_meta
 
 
 FACT_VARS = ('product', 'version-bootloader', 'secure', 'unlock_status', 'unlocked', 'fastboot_locked',
@@ -1403,7 +1408,7 @@ RESULTS = {
     'dry-run-b': 'dry run finished; path (b) (rooted Fire OS) would be taken, behind --untested-route',
     'dry-run-c': 'dry run finished; path (c) (the USB route) would be taken',
     'backup-done': 'backup finished; nothing was written to flash',
-    'backup-done-staged': 'backup finished (boot_b, uboot_b, and slot-B misc were staged; slot A is untouched)',
+    'backup-done-staged': 'backup finished (boot_b and uboot_b were staged; misc is back on slot A)',
     'finished': 'finished',
     'other': 'other error (not shareable; ask on the issue)',
 }
@@ -3895,7 +3900,7 @@ def parse_args(argv=None):
     ap.add_argument('--flash-boot', action='store_true',
                     help='boot the read-only kernel from slot B instead of `fastboot boot`; needed on units '
                          'whose stock U-Boot is 2019.04-g0a0a16d, where an unsigned RAM FIT resets the SoC '
-                         'after 5 s (full install and --backup-only)')
+                         'after 5 s (full install, --backup-only, and --select-a)')
 
     ap.add_argument('--adb', default='adb', help='adb to look for a rooted Fire OS with (path b)')
     ap.add_argument('--untested-route', action='store_true',
@@ -3989,8 +3994,8 @@ def run(argv=None):
         fail('firebreak could not be loaded (%s)' % e)
 
     is_install = not (a.dry_run or a.backup_only or a.update_kernel or a.select_a or a.restore)
-    if a.flash_boot and not (is_install or a.backup_only):
-        fail('--flash-boot is only valid with a full install or --backup-only')
+    if a.flash_boot and not (is_install or a.backup_only or a.select_a):
+        fail('--flash-boot is only valid with a full install, --backup-only, or --select-a')
     if a.wipe_userdata and not (is_install or a.restore):
         fail('--wipe-userdata is only valid with a full install or --restore')
 
@@ -4035,7 +4040,8 @@ def run(argv=None):
     if not a.dry_run and path != 'b':
         check_fastboot_version('fastboot')
 
-    if not a.dry_run and not a.ro_fit and path != 'b':
+    select_a_flash = a.select_a and a.flash_boot
+    if not a.dry_run and not a.ro_fit and path != 'b' and not select_a_flash:
         fail('--ro-fit is required whenever a unit is touched through fastboot (mandatory read-only backup '
              'and verification)')
     if (is_install or a.update_kernel) and not a.boot_fit:
@@ -4044,7 +4050,7 @@ def run(argv=None):
         fail('--rootfs is required for installation (build-dot-rootfs.py --board churro)')
 
     pubkey = name = wpa_block = None
-    if not a.dry_run:
+    if not a.dry_run and not select_a_flash:
         if not a.wifi:
             fail('--wifi is required: backup and read-only flash verification stream over RAM-only Wi-Fi SSH')
         if not a.ssh_key:
@@ -4101,10 +4107,20 @@ def run(argv=None):
                 a.force,
                 [
                     '--backup-only --flash-boot stages the read-only kernel in slot B (boot_b, uboot_b,',
-                    'and slot-B misc) before taking the backup, leaving the Pop on slot B.',
+                    'and slot-B misc) before taking the backup, then returns misc to slot A at the end.',
                     'Slot A Fire OS (mtd0..mtd6, uboot_a, tee1, boot_a, system_a) is left untouched.',
                 ],
                 word='STAGE',
+            )
+        elif a.select_a and a.flash_boot:
+            confirm(
+                a.force,
+                [
+                    '--select-a --flash-boot writes slot-A misc via the RAM access loader so the next',
+                    'power-on boots stock Fire OS. Slot A itself is untouched; boot_b and uboot_b remain',
+                    'in slot B.',
+                ],
+                word='SELECT_A',
             )
 
     ensure_private_dir(a.work)
@@ -4167,32 +4183,81 @@ def run(argv=None):
         loader.verify_session(det['facts']['version-bootloader'])
         note("Pop's own unlocked fastboot (%s)" % loader.expected_version)
     serial = loader.serial
+    if select_a_flash:
+        if path != 'c':
+            fail('--flash-boot is only valid on path (c) (the USB route); nothing was written')
+        bdir_opt = os.path.join(a.backups, serial)
+        misc_base = None
+        misc_path = os.path.join(bdir_opt, 'misc.img')
+        if os.path.isfile(misc_path) and not os.path.islink(misc_path):
+            misc_base = pathlib.Path(misc_path).read_bytes()
+        loader.flash('misc', build_misc_image('a', misc_base))
+        loader.reboot()
+        step('slot A selected: power-cycle the Pop if needed and it boots stock Fire OS')
+        set_outcome('finished')
+        return
+
     priv_dir = unit_private_dir(a.work, serial)
     if a.restore:
         verify_stock_restore_set(fit_mod, sig_mod, os.path.join(a.backups, serial), serial)
 
+    bdir_pre = os.path.join(a.backups, serial)
+    had_existing_backup = False
+    staged_meta = None
     if a.flash_boot:
         if path != 'c':
             fail('--flash-boot is only valid on path (c) (the USB route); did not stage')
+        if os.path.lexists(bdir_pre):
+            if not os.path.isdir(bdir_pre) or os.listdir(bdir_pre):
+                if backup_complete(bdir_pre) is None:
+                    fail('backup folder %s already exists but is incomplete or failed SHA256SUMS verification; '
+                         'move it aside rather than overwriting partial originals (nothing was written)'
+                         % mask_serial(bdir_pre, serial))
+                had_existing_backup = True
         note('staging the read-only kernel in slot B; slot A is not touched')
-        stage_ro_kernel_in_slot_b(loader, a.ro_fit, techo5b_8349)
+        staged_meta = stage_ro_kernel_in_slot_b(loader, a.ro_fit, techo5b_8349)
         note('slot B boots the read-only kernel from flash; waiting for it on USB (%s:%s)' % CONSOLE_POP)
     else:
         loader.boot_ram_fit(a.ro_fit)
     ro_ip, ro_known = start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, ro_host_priv, ro_host_pub)
     current_misc = []
-    bdir, backup_sums, live_misc_rec = back_up_unit_ro(
-        ro_ip, a.identity, ro_known, serial, a.backups, require_existing_stock=a.restore,
-        allow_misc_drift=True, current_misc_out=current_misc,
-    )
-    if a.flash_boot:
+    try:
+        bdir, backup_sums, live_misc_rec = back_up_unit_ro(
+            ro_ip, a.identity, ro_known, serial, a.backups, require_existing_stock=a.restore,
+            allow_misc_drift=True, current_misc_out=current_misc,
+        )
+    except techo5lib.Fail as e:
+        if a.flash_boot:
+            fail('%s (slot B was staged; run --select-a --flash-boot to return misc to slot A)' % e)
+        raise
+
+    if a.flash_boot and not had_existing_backup:
+        for vol, (vsize, vsha) in staged_meta.items():
+            bfile = os.path.join(bdir, vol + '.img')
+            if not os.path.isfile(bfile) or os.path.getsize(bfile) < vsize:
+                fail('backed-up %s.img is missing or shorter than staged %s (%d bytes); slot B was staged'
+                     % (vol, vol, vsize))
+            with open(bfile, 'rb') as bf:
+                got_sha = sha(bf.read(vsize))
+            if got_sha != vsha:
+                fail('backed-up %s.img (%s) does not match staged %s (%s); slot B was staged'
+                     % (vol, got_sha[:16], vol, vsha[:16]))
         staged_path = os.path.join(bdir, 'STAGED')
         if not os.path.lexists(staged_path):
-            write_private_exclusive(bdir, 'STAGED', b'boot_b, uboot_b, and misc are staged --flash-boot images, not stock slot B\n')
+            write_private_exclusive(
+                bdir, 'STAGED',
+                b'boot_b, uboot_b, and misc are staged --flash-boot images, not stock slot B\n',
+            )
 
     if a.backup_only:
         if a.flash_boot:
-            step('backup complete in %s (boot_b, uboot_b, and slot-B misc were staged; slot A is untouched)'
+            step('2b. returning misc to slot A so the Pop boots Fire OS again')
+            ret_loader = RamLoader('fastboot', expected_serial=serial)
+            ret_loader.allow_no_bis = True
+            ret_loader.load(access_8349, ver_8349, detect=True)
+            ret_loader.flash('misc', build_misc_image('a'))
+            ret_loader.reboot()
+            step('backup complete in %s (boot_b and uboot_b were staged; misc is back on slot A for Fire OS)'
                  % mask_serial(bdir, serial))
             set_outcome('backup-done-staged')
         else:

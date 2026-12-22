@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="images/biscuit.png" alt="BISCUIT" width="110">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="110">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="110">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="110">&nbsp;&nbsp;<img src="images/brownie.png" alt="BROWNIE" width="110">&nbsp;&nbsp;<img src="images/cannoli.png" alt="CANNOLI" width="110">&nbsp;&nbsp;<img src="images/churro.png" alt="CHURRO" width="110">
+  <img src="images/biscuit.png" alt="BISCUIT" width="110">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="110">&nbsp;&nbsp;<img src="images/laser.png" alt="LASER" width="110">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="110">&nbsp;&nbsp;<img src="images/crumpet.png" alt="CRUMPET" width="110">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="110">&nbsp;&nbsp;<img src="images/brownie.png" alt="BROWNIE" width="110">&nbsp;&nbsp;<img src="images/ganache.png" alt="GANACHE" width="110">&nbsp;&nbsp;<img src="images/cannoli.png" alt="CANNOLI" width="110">&nbsp;&nbsp;<img src="images/churro.png" alt="CHURRO" width="110">
 </p>
 
 <h1 align="center">TECHO5 Dot</h1>
@@ -722,6 +722,13 @@ See [NOTICE](NOTICE) for the full list.
   [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Cannoli_siciliani_(7472226896).jpg),
   [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/). CHURRO is churros de lazo, looped churros, photo by
   Juan Emilio Prades Bel, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Churros_de_lazo.jpg),
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). CRUMPET is two crumpets, photo by Joe Nixon from Leeds,
+  [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Two_crumpets_copy.jpg),
+  [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/). GANACHE is chocolate ganache being poured, photo by
+  Luisa Contreras, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:00_Ganach%C3%A9_de_chocolate.jpg),
+  [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/). LASER is the laser guide star of ESO's Very Large
+  Telescope pointed at the Milky Way's center, photo by ESO/Yuri Beletsky,
+  [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Laser_Towards_Milky_Ways_Centre.jpg),
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - [EchoLocal](https://github.com/ygelfand/echolocal) (MIT, Yuri Gelfand): the Echo Dot 2 daemon this
   project is built on (see above).

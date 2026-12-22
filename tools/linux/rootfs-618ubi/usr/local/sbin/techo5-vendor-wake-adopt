@@ -201,7 +201,7 @@ fi
 
 vol=$(ubivol system_a) || { echo "no Fire OS system on this unit" >&2; exit 5; }
 [ -e "/dev/$vol" ] || bb mdev -s
-[ -e "/dev/$vol" ] || { echo "no Fire OS system on this unit" >&2; exit 5; }
+[ -e "/dev/$vol" ] || { echo "no device node for Fire OS's system_a" >&2; exit 1; }
 blk=/dev/ubiblock${vol#ubi}
 UBI_VOL=$vol
 # Mounted as UBIFS under the volume's own node rather than its name: a slot all the same.
@@ -224,16 +224,16 @@ while [ "$i" -lt 5 ] && [ ! -b "$blk" ]; do
 	bb sleep 1
 	i=$((i + 1))
 done
-[ -b "$blk" ] || { echo "no Fire OS system on this unit" >&2; exit 5; }
+[ -b "$blk" ] || { echo "no block device for Fire OS's system_a" >&2; exit 1; }
 
 [ -L "$MNT" ] && bb rm -f "$MNT"
 bb mkdir -p -m 700 "$MNT"
 bb chmod 700 "$MNT"
 MNT_MADE=1
 
-if ! bb mount -t squashfs -o ro,nosuid,nodev,noexec "$blk" "$MNT" 2>/dev/null; then
-	echo "no Fire OS system on this unit" >&2
-	exit 5
+if ! err=$(bb mount -t squashfs -o ro,nosuid,nodev,noexec "$blk" "$MNT" 2>&1); then
+	echo "Fire OS's system_a will not mount: $err" >&2
+	exit 1
 fi
 MOUNTED=1
 

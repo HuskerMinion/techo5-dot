@@ -17,7 +17,7 @@ FAKE_BB = r'''#!/bin/sh
 cmd=$1; shift
 case "$cmd" in
 id) echo 0 ;;
-mount) echo "mount $*" >> "$T/calls"; [ -e "$T/mount-fails" ] && exit 1; for mp; do :; done; cp -r "$T/fireos/." "$mp"/ ;;
+mount) echo "mount $*" >> "$T/calls"; [ -e "$T/mount-fails" ] && { echo "mount: bad superblock" >&2; exit 1; }; for mp; do :; done; cp -r "$T/fireos/." "$mp"/ ;;
 umount) echo "umount $*" >> "$T/calls"; rm -rf "$1"; mkdir -p "$1" ;;
 mdev|sync|sleep|flock|mknod) exit 0 ;;
 timeout) shift 3; exec "$@" ;;
@@ -143,10 +143,19 @@ class Adopt(unittest.TestCase):
         self.write('sys-ubi/ubi0_3/name', 'other\n')
         self.assert_left_alone()
 
-    def test_no_fire_os_in_it(self):
+    def test_a_volume_that_cannot_be_opened_is_not_called_no_fire_os(self):
+        self.write('bin/ubiblock', "#!/bin/sh\necho 'ubiblock: read-only file system' >&2\nexit 1\n", 0o755)
+        r, log = self.run_it()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('read-only file system', r.stderr)
+        self.assertTrue(r.stderr.strip().endswith('could not be opened for reading'), r.stderr)
+        self.assertNotIn('mount', log)
+
+    def test_a_volume_that_will_not_mount_says_why(self):
         self.write('mount-fails', '')
         r, log = self.run_it()
-        self.assertEqual(r.returncode, NO_FIRE_OS, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("system_a will not mount: mount: bad superblock", r.stderr)
         self.assertIn('ubiblock remove', log)
         self.assertNotIn('vendorwake-exec', log)
 

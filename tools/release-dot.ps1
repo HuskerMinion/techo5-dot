@@ -30,6 +30,12 @@
     techo5-brownie-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board brownie),
                                       without a Bluetooth stack yet (its Wi-Fi/Bluetooth driver and
                                       firmware stay on each unit)
+    echod-arm64-brownie               the Echo Dot 4th gen's daemon on Linux 6.18 (the same tags, arm64)
+    techo5-brownie618-rootfs-<version>.sqfs  its root filesystem there, a SquashFS image
+                                      (build-dot-rootfs.py --board brownie618, then mkimage-brownie618.py)
+    techo5-boot-brownie618-<version>.fit  its Linux 6.18 kernel and ramdisk for boot_b, built from
+                                      tools/linux/mt8512/kernel in TECHO5 (GPL-2.0)
+    linux-6.18.56-techo5-mt8512-source.tar.xz  the complete source of that kernel
     techo5-cannoli-files-<version>.pack and .idx.gz, techo5-brownie-files-<version>.pack and .idx.gz
                                       the Echo Dot 5th and 4th gen root filesystems again as per-file packs
                                       and their indexes (TECHO5 cmd/mkpack), so a unit fetches only the
@@ -126,6 +132,16 @@ param(
     [string]$ChurroKernelSource = (Join-Path (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'kernel-churro') 'linux-6.18.56-techo5-mt8519-source.tar.xz'),
     [string]$ChurroBootFitSha256 = '',
     [string]$ChurroFlashFitSha256 = '',
+    # The Echo Dot 4th gen on Linux 6.18: CI's echod-arm64-brownie, and the kernel and its complete source, built
+    # by TECHO5's tools/linux/mt8512/kernel (build.sh with TECHO5=1, GO= and T5_RETURN_FLOOR=, its boot-brownie-techo5.fit),
+    # with the sha256 from that build's SHA256SUMS. The image takes the Echo Pop's -InputsChurro.
+    [string]$PrebuiltArm64Brownie = '',
+    [string]$Brownie618BootFit = (Join-Path (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'kernel-brownie618') 'boot-brownie-techo5.fit'),
+    [string]$Brownie618KernelSource = (Join-Path (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'kernel-brownie618') 'linux-6.18.56-techo5-mt8512-source.tar.xz'),
+    [string]$Brownie618BootFitSha256 = '',
+    # Leave the Echo Dot 4th gen's 6.18 files out. Said out loud, because a Dot 4 already on 6.18 is offered
+    # nothing by a release without them.
+    [switch]$NoBrownie618,
     # The sources of the programs the root filesystems carry built from others' sources (Shairport Sync,
     # nqptp, librespot; NOTICE), from TECHO5's tools/linux/third-party-sources.sh: their licenses want the
     # source beside the binaries. Published as techo5-third-party-sources.tar.gz.
@@ -157,10 +173,14 @@ if (-not (Test-Path $KernelRadar61Source)) { throw "no radar Linux 6.1 kernel so
 # The Echo Pop's kernels: each a FIT (a flattened device tree, magic d00dfeed), the two different, each the
 # sha256 its build logged (required: the boot one is what every Pop runs), and GPL-2.0, so only with their
 # complete source beside them.
-foreach ($k in @(
-        @{ Name = '-ChurroBootFit'; Path = $ChurroBootFit; Want = $ChurroBootFitSha256 },
-        @{ Name = '-ChurroFlashFit'; Path = $ChurroFlashFit; Want = $ChurroFlashFitSha256 })) {
-    if (-not (Test-Path -LiteralPath $k.Path -PathType Leaf)) { throw "no Echo Pop kernel at $($k.Path): build it (TECHO5 tools/linux/mt8519/kernel/build.sh) or pass $($k.Name)" }
+$fits = @(
+        @{ Name = '-ChurroBootFit'; Path = $ChurroBootFit; Want = $ChurroBootFitSha256; What = 'Echo Pop'; Soc = 'mt8519' },
+        @{ Name = '-ChurroFlashFit'; Path = $ChurroFlashFit; Want = $ChurroFlashFitSha256; What = 'Echo Pop'; Soc = 'mt8519' })
+if (-not $NoBrownie618) {
+    $fits += @{ Name = '-Brownie618BootFit'; Path = $Brownie618BootFit; Want = $Brownie618BootFitSha256; What = 'Echo Dot 4 6.18'; Soc = 'mt8512' }
+}
+foreach ($k in $fits) {
+    if (-not (Test-Path -LiteralPath $k.Path -PathType Leaf)) { throw "no $($k.What) kernel at $($k.Path): build it (TECHO5 tools/linux/$($k.Soc)/kernel/build.sh) or pass $($k.Name)" }
     if (-not $k.Want) { throw "$($k.Name)Sha256 is required: the sha256 from the kernel build's SHA256SUMS" }
     $fs = [IO.File]::OpenRead($k.Path)
     try { $magic = New-Object byte[] 4; [void]$fs.Read($magic, 0, 4) } finally { $fs.Dispose() }
@@ -170,11 +190,38 @@ foreach ($k in @(
 }
 if ($ChurroBootFitSha256.ToLower() -eq $ChurroFlashFitSha256.ToLower()) { throw "-ChurroBootFit and -ChurroFlashFit are the same file: each is its own kernel" }
 if (-not (Test-Path -LiteralPath $ChurroKernelSource -PathType Leaf)) { throw "no Echo Pop kernel source at ${ChurroKernelSource}: the kernel build writes it beside the FITs, or pass -ChurroKernelSource" }
+if (-not $NoBrownie618) {
+    if ($Brownie618BootFitSha256.ToLower() -in $ChurroBootFitSha256.ToLower(), $ChurroFlashFitSha256.ToLower()) { throw "-Brownie618BootFit is one of the Echo Pop's kernels: each board has its own" }
+    if (-not (Test-Path -LiteralPath $Brownie618KernelSource -PathType Leaf)) { throw "no Echo Dot 4 6.18 kernel source at ${Brownie618KernelSource}: the kernel build writes it beside the FIT, or pass -Brownie618KernelSource" }
+}
 if (-not (Test-Path (Join-Path $InputsChurro 'busybox.static'))) { throw "no Echo Pop inputs at ${InputsChurro}: fetch them (tools/linux/fetch-churro-inputs.py) or pass -InputsChurro" }
 # A kernel on the wrong board comes up on the other board's device trees, if at all, and leaves no rescue
 # to reach, so each kernel is proved to be its board's before anything is built: the two must differ,
 # and each must carry its own board's config (CONFIG_ARCH_MTK_PROJECT, read by tools/dotimage.py).
 $py = if ($IsLinux -or $IsMacOS) { 'python3' } else { 'python' }
+# Two of the Echo Dot 4th gen's tools need Linux programs (sqfstar from squashfs-tools 4.6 or later, liblzo2).
+# On Windows they run in WSL, asked for here so that a PC without them stops before anything is built.
+function ConvertTo-LinuxPath([string]$Path) {
+    if ($IsLinux) { return $Path }
+    $p = (& wsl.exe -e wslpath -a -u ($Path -replace '\\', '/')) -join ''
+    if ($LASTEXITCODE -ne 0 -or -not $p) { throw "WSL has no path for $Path" }
+    return $p.Trim()
+}
+function Invoke-LinuxPython([string[]]$Arguments) {
+    if ($IsLinux) { & python3 @Arguments } else { & wsl.exe -e python3 @Arguments }
+}
+Invoke-LinuxPython @((ConvertTo-LinuxPath (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'brownie-tree-flash-bytes.py')), '--check')
+if ($LASTEXITCODE -ne 0) { throw "the Echo Dot 4th gen's size tool needs liblzo2 (on Windows, in WSL): apt install liblzo2-2" }
+if (-not $NoBrownie618) {
+    if ($IsLinux) { & sqfstar -version | Out-Null } else { & wsl.exe -e sqfstar -version | Out-Null }
+    if ($LASTEXITCODE -ne 0) { throw "the Echo Dot 4th gen's 6.18 image needs sqfstar (on Windows, in WSL): apt install squashfs-tools" }
+}
+# What a root filesystem tarball takes on the Echo Dot 4th gen's flash, for the manifest.
+function Get-TreeFlashBytes([string]$Tarball) {
+    $n = (Invoke-LinuxPython @((ConvertTo-LinuxPath (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'brownie-tree-flash-bytes.py')), (ConvertTo-LinuxPath $Tarball))) -join ''
+    if ($LASTEXITCODE -ne 0 -or $n.Trim() -notmatch '^[1-9]\d{6,9}$') { throw "could not work out what $Tarball takes on flash (got '$n')" }
+    return $n.Trim()
+}
 $kernelHash = (Get-FileHash -Algorithm SHA256 $Kernel).Hash.ToLower()
 $kernelRadarHash = (Get-FileHash -Algorithm SHA256 $KernelRadar).Hash.ToLower()
 $kernelRadar61Hash = (Get-FileHash -Algorithm SHA256 $KernelRadar61).Hash.ToLower()
@@ -232,7 +279,7 @@ function Assert-PrebuiltIs([string]$Path, [string]$Name) {
     $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
     if ($got -ne $want) { throw "$Path is not CI's $Name (sha256 $got, SHA256SUMS says $want)" }
 }
-if ($PrebuiltArmDot -or $PrebuiltArmDonut -or $PrebuiltArmCannoli -or $PrebuiltArmBrownie -or $PrebuiltArmLaser -or $PrebuiltArm64Churro) {
+if ($PrebuiltArmDot -or $PrebuiltArmDonut -or $PrebuiltArmCannoli -or $PrebuiltArmBrownie -or $PrebuiltArmLaser -or $PrebuiltArm64Churro -or $PrebuiltArm64Brownie) {
     $tagCommit = (git -C $Techo5 rev-list -n 1 "refs/tags/$tag" 2>$null)
     if (-not $tagCommit -or $tagCommit.Trim() -ne (git -C $Techo5 rev-parse HEAD).Trim()) { throw "$Techo5 HEAD is not tag ${tag}: check out the tag so the vendor-wake helpers match CI's daemons" }
 }
@@ -352,6 +399,27 @@ if ($PrebuiltArm64Churro) {
         Pop-Location
     } finally {
         $env:GOOS = $null; $env:GOARCH = $null; $env:CGO_ENABLED = $null
+    }
+}
+if (-not $NoBrownie618) {
+    if ($PrebuiltArm64Brownie) {
+        Write-Host "== using prebuilt echod-arm64-brownie (CI, tag $tag)"
+        if (-not (Test-Path -LiteralPath $PrebuiltArm64Brownie -PathType Leaf)) { throw "prebuilt binary not found: $PrebuiltArm64Brownie" }
+        & gh attestation verify $PrebuiltArm64Brownie --repo HuskerMinion/techo5 --source-ref "refs/tags/$tag" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "$PrebuiltArm64Brownie is not attested as built by CI from tag $tag" }
+        Assert-PrebuiltIs $PrebuiltArm64Brownie 'echod-arm64-brownie'
+        Copy-Item $PrebuiltArm64Brownie (Join-Path $out 'echod-arm64-brownie') -Force
+    } else {
+        Write-Host "== building echod-arm64-brownie $Version (TECHO5 $commit)"
+        $env:GOOS = 'linux'; $env:GOARCH = 'arm64'; $env:CGO_ENABLED = '0'
+        try {
+            Push-Location (Join-Path $Techo5 'echod')
+            & $Go build -tags dot,cannoli,brownie -trimpath -ldflags $ldflags -o (Join-Path $out 'echod-arm64-brownie') ./cmd/echod
+            if ($LASTEXITCODE -ne 0) { throw 'daemon build failed' }
+            Pop-Location
+        } finally {
+            $env:GOOS = $null; $env:GOARCH = $null; $env:CGO_ENABLED = $null
+        }
     }
 }
 $env:GOOS = 'linux'; $env:GOARCH = 'arm'; $env:GOARM = '7'; $env:CGO_ENABLED = '0'
@@ -513,6 +581,41 @@ foreach ($h in 'pryon_stream', 'vendorwake-exec') {
     if ($inBrownie -notcontains "usr/local/lib/techo5/$h") { throw "$rootfsBrownie has no usr/local/lib/techo5/${h}" }
 }
 if ($inBrownie -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsBrownie has no usr/local/sbin/techo5-vendor-wake-adopt" }
+$treeBrownie = Get-TreeFlashBytes $rootfsBrownie
+$brownie618Args = @()
+$brownie618Names = @()
+if (-not $NoBrownie618) {
+    # Linux 6.18: the tarball is only the way to the image, which is what a slot there holds, so it is not published.
+    $rootfsBrownie618Tar = Join-Path $out "brownie618-rootfs-$Version.tar.gz"
+    & $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board brownie618 --daemon (Join-Path $out 'echod-arm64-brownie') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $InputsChurro --out $rootfsBrownie618Tar
+    if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 4 6.18 root filesystem failed' }
+    $release = (& tar -xzOf $rootfsBrownie618Tar ./etc/techo5-release) -join ''
+    if ($release -notmatch "techo5-brownie $([regex]::Escape($Version)) ") { throw "the Echo Dot 4 6.18 root filesystem says '$release', not $Version" }
+    $inBrownie618 = @(& tar -tzf $rootfsBrownie618Tar) -replace '^\./', ''
+    foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot') {
+        if ($inBrownie618 -notcontains "usr/local/bin/$b") { throw "$rootfsBrownie618Tar has no usr/local/bin/${b}" }
+    }
+    foreach ($h in 'pryon_stream', 'vendorwake-exec') {
+        if ($inBrownie618 -notcontains "usr/local/lib/techo5/$h") { throw "$rootfsBrownie618Tar has no usr/local/lib/techo5/${h}" }
+    }
+    if ($inBrownie618 -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsBrownie618Tar has no usr/local/sbin/techo5-vendor-wake-adopt" }
+    $koInBrownie618 = @($inBrownie618 | Where-Object { $_ -match '\.ko$' })
+    if ($koInBrownie618.Count) { throw "$rootfsBrownie618Tar carries kernel modules ($($koInBrownie618 -join ', ')), but its kernel has every driver built in" }
+    $rootfsBrownie618 = Join-Path $out "techo5-brownie618-rootfs-$Version.sqfs"
+    # The lowest kernel ABI the image boots on: build.sh's T5_KERNEL_ABI.
+    $abiBrownie618 = 1
+    Invoke-LinuxPython @((ConvertTo-LinuxPath (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'mkimage-brownie618.py')), (ConvertTo-LinuxPath $rootfsBrownie618Tar), '-o', "$(ConvertTo-LinuxPath $out)/techo5-brownie618-rootfs-$Version.sqfs", '--min-kernel-abi', "$abiBrownie618")
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $rootfsBrownie618 -PathType Leaf)) { throw 'making the Echo Dot 4 6.18 image failed' }
+    $treeBrownie618 = Get-TreeFlashBytes $rootfsBrownie618Tar
+    $fitBrownie618 = Join-Path $out "techo5-boot-brownie618-$Version.fit"
+    $sourceBrownie618 = Join-Path $out 'linux-6.18.56-techo5-mt8512-source.tar.xz'
+    Copy-Item -Force $Brownie618BootFit $fitBrownie618
+    Copy-Item -Force $Brownie618KernelSource $sourceBrownie618
+    $brownie618Args = @('-arm64-brownie', (Join-Path $out 'echod-arm64-brownie'), '-rootfs-arm64-brownie618', $rootfsBrownie618,
+        '-brownie618-min-kernel-abi', "$abiBrownie618", '-brownie618-tree-flash-bytes', $treeBrownie618,
+        '-asset', $fitBrownie618, '-asset', $sourceBrownie618)
+    $brownie618Names = @('echod-arm64-brownie', "techo5-brownie618-rootfs-$Version.sqfs", "techo5-boot-brownie618-$Version.fit", 'linux-6.18.56-techo5-mt8512-source.tar.xz')
+}
 $rootfsLaser = Join-Path $out "techo5-laser-rootfs-$Version.tar.gz"
 & $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board laser --bt-modules (Join-Path $out 'no-bt-modules-for-laser') --daemon (Join-Path $out 'echod-arm-laser') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --out $rootfsLaser
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo 4th gen root filesystem failed' }
@@ -582,7 +685,7 @@ $from = "https://github.com/$repo/releases/download/$tag"
     -arm-dot (Join-Path $out 'echod-arm-dot') -rootfs-arm-dot $rootfs `
     -arm-donut (Join-Path $out 'echod-arm-donut') -rootfs-arm-donut $rootfsDonut `
     -arm-cannoli (Join-Path $out 'echod-arm-cannoli') -rootfs-arm-cannoli $rootfsCannoli `
-    -arm-brownie (Join-Path $out 'echod-arm-brownie') -rootfs-arm-brownie $rootfsBrownie `
+    -arm-brownie (Join-Path $out 'echod-arm-brownie') -rootfs-arm-brownie $rootfsBrownie -brownie-tree-flash-bytes $treeBrownie @brownie618Args `
     -arm-laser (Join-Path $out 'echod-arm-laser') -rootfs-arm-laser $rootfsLaser `
     -delta "arm-cannoli=$($deltaCannoli[0]),$($deltaCannoli[1])" -delta "arm-brownie=$($deltaBrownie[0]),$($deltaBrownie[1])" `
     -expires $ManifestExpires `
@@ -604,6 +707,7 @@ $names = 'echod-arm-dot', "techo5-dot-rootfs-$Version.tar.gz", 'manifest.json', 
     "techo5-cannoli-files-$Version.idx.gz", "techo5-cannoli-files-$Version.pack", "techo5-brownie-files-$Version.idx.gz", "techo5-brownie-files-$Version.pack",
     'echod-arm-laser', "techo5-laser-rootfs-$Version.tar.gz",
     'echod-arm64-churro', "techo5-churro-rootfs-$Version.tar.gz", 'boot-churro-techo5.fit', 'boot-churro-flash.fit', 'linux-6.18.56-techo5-mt8519-source.tar.xz'
+$names += $brownie618Names
 if ($ThirdPartySources) {
     Copy-Item $ThirdPartySources (Join-Path $out 'techo5-third-party-sources.tar.gz') -Force
     $names += 'techo5-third-party-sources.tar.gz'

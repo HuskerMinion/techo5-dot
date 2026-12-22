@@ -2,6 +2,7 @@
 it, with no inputs fetched. Run: python3 -m unittest tools/test_rootfs.py"""
 import importlib.util
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -437,6 +438,28 @@ class Image(unittest.TestCase):
         self.assertIn("Assert-PrebuiltIs $PrebuiltArm64Churro 'echod-arm64-churro'", rsrc)
         self.assertIn('--board churro --daemon', rsrc)
 
+    def test_release_ships_the_echo_dot_4_on_618(self):
+        # The Echo Dot 4th gen's 6.18 daemon, SquashFS image, kernel and its source are published and signed into
+        # the manifest under the names install-brownie618.py asks for, or left out only when -NoBrownie618 says so.
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        part = rsrc[rsrc.index('$brownie618Args = @()'):rsrc.index('$rootfsLaser = Join-Path $out')]
+        self.assertIn('if (-not $NoBrownie618) {', part)
+        self.assertIn('--board brownie618 --daemon', part)
+        self.assertIn('mkimage-brownie618.py', part)
+        for asset in ("'echod-arm64-brownie'", '"techo5-brownie618-rootfs-$Version.sqfs"',
+                      '"techo5-boot-brownie618-$Version.fit"', "'linux-6.18.56-techo5-mt8512-source.tar.xz'"):
+            self.assertIn(asset, part[part.index('$brownie618Names = @(\'echod'):])
+        for flag in ('-arm64-brownie', '-rootfs-arm64-brownie618', '-brownie618-min-kernel-abi', '-brownie618-tree-flash-bytes'):
+            self.assertIn("'%s'" % flag, part)
+        self.assertIn("'-asset', $fitBrownie618, '-asset', $sourceBrownie618", part)
+        self.assertIn('$names += $brownie618Names', rsrc)
+        manifest = rsrc[rsrc.index('& $Go run ./cmd/mkmanifest'):rsrc.index('$names = ')]
+        self.assertIn('-brownie-tree-flash-bytes $treeBrownie @brownie618Args', manifest)
+        self.assertIn("Assert-PrebuiltIs $PrebuiltArm64Brownie 'echod-arm64-brownie'", rsrc)
+        with open(os.path.join(HERE, 'install-brownie618.py'), encoding='utf-8') as f:
+            self.assertIn("KERNEL_ASSET = 'techo5-boot-brownie618-%s.fit'", f.read())
+
     def test_release_ships_delta_packs(self):
         # The Echo Dot 4th and 5th gen root filesystems are published again as per-file packs with their
         # indexes (TECHO5 cmd/mkpack), signed into the manifest beside their tarballs (mkmanifest -delta,
@@ -836,6 +859,14 @@ class Arm64Extras(unittest.TestCase):
         for part in build.ARM64_BOARDS['churro']['parts']:
             for path in self.FILES[part]:
                 self.assertIn("'%s'" % path.rsplit('/', 1)[1], churro, path)
+
+    def test_the_release_checks_the_echo_dot_4_on_618_for_them(self):
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        part = rsrc[rsrc.index('--board brownie618 --daemon'):rsrc.index('$rootfsLaser = Join-Path $out')]
+        for p in build.ARM64_BOARDS['brownie618']['parts']:
+            for path in self.FILES[p]:
+                self.assertRegex(part, r"(^|['/])%s'" % re.escape(path.rsplit('/', 1)[1]), path)
 
     def test_the_armv7_receivers_in_bin_are_not_taken(self):
         src = open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8').read()

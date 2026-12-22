@@ -1,14 +1,17 @@
 #!/bin/busybox.static sh
-# techo5-wlan-mac: give wlan0 the same address on every boot of the Echo Dot 5th gen (cannoli).
+# techo5-wlan-mac: give wlan0 the same address on every boot of the Echo Dot 5th gen (cannoli) and of the
+# Echo Dot 3rd gen of 2019 (crumpet), and one of its own.
 #
 # On Fire OS, MediaTek's nvram_daemon writes the unit's address into the NVRAM file the Wi-Fi driver
-# reads (init.mt8519.rc). Linux in slot B runs no nvram_daemon, so the driver makes up an address at
-# every load and DHCP hands out a new lease each time. The address is the factory one from idme when the
-# unit has it there, and otherwise a locally administered one made once and kept on userdata
-# (/data/techo5-linux/wlan-mac), so both slots and the rescue ramdisk agree on it.
+# reads (init.mt8519.rc). Linux in slot B runs no nvram_daemon, so the Dot 5's driver makes up an address
+# at every load and DHCP hands out a new lease each time, and the 2019 Dot 3's takes the chip's own, the
+# same on every unit. The address is the factory one from idme when the unit has it there, and otherwise a
+# locally administered one made once and kept on userdata (/data/techo5-linux/wlan-mac), so both slots and
+# the rescue ramdisk agree on it.
 #
 # Run after wlan0 appears and before wpa_supplicant (techo5-net) starts: the interface goes down for it.
-# Used by the rescue ramdisk (init-cannoli) and by the root filesystem (etc/techo5/boot.sh) alike.
+# Used by the root filesystem (etc/techo5/boot.sh) and by the rescue ramdisk (init-crumpet; init-cannoli has
+# a copy of its own) alike.
 BB=/bin/busybox.static
 KEPT=/data/techo5-linux/wlan-mac
 say() { echo "techo5-wlan-mac: $*" > /dev/kmsg; echo "$*"; }

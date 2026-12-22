@@ -2078,6 +2078,22 @@ class Techo5Only(Base):
         self.quiet(u, release_gate=True)
         self.gate_gone(u)
 
+    def test_a_restart_that_fails_after_retire_keeps_the_gate(self):
+        def no_restart(gate):
+            raise Fail('the unit did not take the restart')
+        for active in 'ab':
+            for kw in ({'one_slot': True}, {}):
+                u = FakeUnit().techo5_only(active)
+                i = self.make(u, **kw)
+                i.restart_49 = no_restart
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Fail):
+                    i.go()
+                self.assertTrue(u.slot_b_mount and S + '/slot-volumes' not in u.fs)
+                self.assertTrue(u.has(inst.GATE), (active, kw))
+                u.power_cycle()
+                self.quiet(u, one_slot=True)
+                self.gate_gone(u)
+
     def test_a_unit_that_went_back_and_then_became_techo5_only(self):
         make_original(self.backups, unit_id())
         u = FakeUnit(returned=True).techo5_only('a')

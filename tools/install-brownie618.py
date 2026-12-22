@@ -2612,6 +2612,7 @@ class Install(ReturnFront, UsbRoute):
                 fail('the Dot did not settle on slot a; slot b was kept')
         if two:
             self.say('taking the second slot out of use')
+            self.keep_trial = True          # from here a refusal keeps the gate until the restart (RELEASE_SETTLED)
             self.one_slot_write(RETIRE, 'taking the second slot out of use', gate)
             if self.rd(MARKER_OLD) is not None or not self.exists(KEPT_49):
                 fail('the second slot was not taken out of use')

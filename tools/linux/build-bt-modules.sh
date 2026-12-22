@@ -10,8 +10,13 @@
 # /tmp/techo5-donut-kernel/modules.
 #
 # Amazon's source for the Dot 3 is not published; the Echo Input's (cupcake) is the same 4.4.22 MT8516
-# tree. It lacks the Bluetooth sources Amazon left out, which come from mainline 4.4.22 unchanged
+# tree. It lacks sources Amazon left out, which come from mainline 4.4.22 unchanged
 # (bt-modules/added-from-4.4.22.txt; no Amazon file is replaced).
+#
+# The Bluetooth code itself (net/bluetooth, include/net/bluetooth, hci_vhci.c) is not 4.4.22's, which has
+# none of the security fixes since 2016, but the Civil Infrastructure Platform's 4.4 (CIP), kernel.org's
+# still maintained 4.4 tree, taken whole. Outside those, only three small helpers come from it
+# (bt-modules/compat-4.4.22.h). To bring the fixes up to date, name a newer CIP tag and its commit below.
 #
 # Runs in WSL or Linux. --source-tarball writes the complete corresponding source of the modules (the
 # tree as built, its config, the list of what came from mainline, this script) for the release.
@@ -34,6 +39,9 @@ CUPCAKE=https://github.com/bengris32/android_kernel_amazon_cupcake.git
 CUPCAKE_COMMIT=d16134f046e32aee147e8faf59eeacf2a3903aed # "Import from Echo_Input_src-6.5.4.7-20210719"
 MAINLINE=https://cdn.kernel.org/pub/linux/kernel/v4.x/linux-4.4.22.tar.xz
 MAINLINE_SHA256=629d5661dc3b554fb0214b4635d80bb20f7977c6e814810945de31cfa86d1a0f
+CIP=https://git.kernel.org/pub/scm/linux/kernel/git/cip/linux-cip.git
+CIP_TAG=v4.4.302-cip116
+CIP_COMMIT=e5b7cf3a31a3280485ecbd28e460139ce327210e
 TOOLCHAIN=https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9/+archive/refs/heads/android10-release.tar.gz
 
 mkdir -p "$W"
@@ -66,6 +74,23 @@ while read -r f; do
 	mkdir -p "src/$(dirname "$f")"
 	cp "linux-4.4.22/$f" "src/$f"
 done < "$HERE/bt-modules/added-from-4.4.22.txt"
+# The Bluetooth code, all of it CIP's; the Kconfig files stay.
+if [ "$(git -C cip rev-parse -q --verify "$CIP_COMMIT^{commit}" 2>/dev/null)" != "$CIP_COMMIT" ]; then
+	rm -rf cip
+	git init -q cip
+	git -C cip fetch -q --depth 1 "$CIP" "refs/tags/$CIP_TAG"
+	[ "$(git -C cip rev-parse 'FETCH_HEAD^{commit}')" = "$CIP_COMMIT" ] || { echo "$CIP_TAG is not $CIP_COMMIT" >&2; exit 1; }
+fi
+find src/net/bluetooth src/include/net/bluetooth -type f ! -name Kconfig -delete
+git -C cip archive "$CIP_COMMIT" net/bluetooth include/net/bluetooth drivers/bluetooth/hci_vhci.c |
+	tar -x -C src --exclude=Kconfig
+# Three small helpers it calls are newer than 4.4.22.
+cp "$HERE/bt-modules/compat-4.4.22.h" src/net/bluetooth/techo5-compat.h
+for f in hci_sock l2cap_core hidp/core; do
+	echo "CFLAGS_${f##*/}.o += -include \$(srctree)/net/bluetooth/techo5-compat.h" >> "src/net/bluetooth/$(dirname "$f")/Makefile"
+done
+# BlueBorne's fix (CVE-2017-1000251), as a check that the new code is what gets built.
+grep -q 'endptr - ptr' src/net/bluetooth/l2cap_core.c || { echo "the Bluetooth code is not CIP's" >&2; exit 1; }
 # The stock kernel's version is 4.4.22+, the plus for a git tree off a release tag; a module's must
 # match it. .scmversion gives the plus to a tree from the source tarball too, which has no git.
 echo "+" > src/.scmversion
@@ -83,17 +108,20 @@ make -C src O=../out olddefconfig
 
 if [ -n "$SRCTAR" ]; then
 	cp out/.config src/techo5-bt-modules.config
-	cp "$0" src/techo5-build-bt-modules.sh
+	cp "$HERE/build-bt-modules.sh" src/techo5-build-bt-modules.sh
 	cp "$HERE/bt-modules/added-from-4.4.22.txt" src/techo5-added-from-4.4.22.txt
+	echo "net/bluetooth, include/net/bluetooth and drivers/bluetooth/hci_vhci.c: $CIP $CIP_TAG ($CIP_COMMIT)" > src/techo5-bluetooth-from-cip.txt
 	# The GPL travels with the source it covers: the kernel's own copy, from the 4.4.22 tree.
 	cp linux-4.4.22/COPYING src/COPYING
 	tar -C "$W" --exclude=.git --owner=0 --group=0 --numeric-owner -cJf "$SRCTAR" src
-	rm src/techo5-bt-modules.config src/techo5-build-bt-modules.sh src/techo5-added-from-4.4.22.txt src/COPYING
+	rm src/techo5-bt-modules.config src/techo5-build-bt-modules.sh src/techo5-added-from-4.4.22.txt \
+		src/techo5-bluetooth-from-cip.txt src/COPYING
 	ls -l "$SRCTAR"
 fi
 
 # -fcommon: the 4.4 dtc's yylloc does not link with a newer host gcc.
-make -C src O=../out -j"$(nproc)" HOSTCFLAGS=-fcommon Image modules
+# unused-result: 4.4.22 marks strscpy() __must_check, which CIP's 4.4 no longer does.
+make -C src O=../out -j"$(nproc)" HOSTCFLAGS=-fcommon KCFLAGS=-Wno-error=unused-result Image modules
 
 for m in crypto/cmac.ko net/bluetooth/bluetooth.ko drivers/bluetooth/hci_vhci.ko net/bluetooth/rfcomm/rfcomm.ko; do
 	cp "out/$m" modules/

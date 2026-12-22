@@ -547,6 +547,26 @@ class Image(unittest.TestCase):
                 self.assertEqual(boot.count(bpf), 1)
         self.assertGreaterEqual(seen, 7)
 
+    def test_boot_keeps_all_its_log_lines(self):
+        """boot.sh lifts the kernel's /dev/kmsg limit for its own start, on every board, then puts it back."""
+        linux = os.path.join(HERE, 'linux')
+        knob = '[ -w /proc/sys/kernel/printk_devkmsg ] && echo %s > /proc/sys/kernel/printk_devkmsg\n'
+        seen = 0
+        for name in sorted(os.listdir(linux)):
+            path = os.path.join(linux, name, 'etc', 'techo5', 'boot.sh')
+            if not os.path.isfile(path):
+                continue
+            seen += 1
+            with self.subTest(name), open(path, encoding='utf-8') as f:
+                boot = f.read()
+                on, off, ready = '\n' + knob % 'on', '\n' + knob % 'ratelimit', '\nsay "ready at '
+                for text in (on, off, ready):
+                    self.assertEqual(boot.count(text), 1)
+                self.assertLess(boot.index('mount -t proc proc /proc'), boot.index(on))
+                self.assertLess(boot.index(on), boot.index('\nsay() {'))
+                self.assertLess(boot.index(ready), boot.index(off))
+        self.assertGreaterEqual(seen, 7)
+
     def test_brownie618_boot_script_and_adopt_audio(self):
         import re
         import subprocess

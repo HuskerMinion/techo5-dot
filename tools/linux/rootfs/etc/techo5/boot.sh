@@ -25,6 +25,9 @@ $BB mount -o remount,rw / 2>/dev/null
 $BB chmod 755 / 2>/dev/null
 
 $BB mount -t proc proc /proc 2>/dev/null
+# Every line of this start is kept: the kernel's limit for /dev/kmsg (10 lines in 5 seconds, then dropped)
+# would lose some, errors too. Back to the limit once the start is done.
+[ -w /proc/sys/kernel/printk_devkmsg ] && echo on > /proc/sys/kernel/printk_devkmsg
 # Another user's processes, and their command lines, are root's to see: the services that drop root
 # (avahi, the AirPlay and Spotify Connect receivers) see only their own. As on TECHO5's images.
 $BB mount -o remount,hidepid=2 /proc 2>/dev/null
@@ -532,6 +535,7 @@ fi
 # --- Everything the daemon needs is there: let it start (techo5-run waits on this).
 $BB touch /run/techo5/ready
 say "ready at $($BB date)"
+[ -w /proc/sys/kernel/printk_devkmsg ] && echo ratelimit > /proc/sys/kernel/printk_devkmsg
 
 # A boot is healthy once the daemon has stayed up for a while. Then the slot is committed (a slot fresh
 # from an update stops being on trial) and the try count the initramfs keeps in MISC goes back to zero

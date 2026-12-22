@@ -48,6 +48,9 @@ $BB mount -o remount,rw / 2>/dev/null
 $BB chmod 755 / 2>/dev/null
 mounted() { $BB grep -q " $1 " /proc/mounts; }
 mounted /proc || $BB mount -t proc proc /proc
+# Every line of this start is kept: the kernel's limit for /dev/kmsg (10 lines in 5 seconds, then dropped)
+# would lose some, errors too. Back to the limit once the start is done.
+[ -w /proc/sys/kernel/printk_devkmsg ] && echo on > /proc/sys/kernel/printk_devkmsg
 $BB mount -o remount,hidepid=2 /proc 2>/dev/null
 # Users other than root run here (avahi, the receivers, and add-ons, each as a user of its own:
 # TECHO5's feature/addons), and root writes files of fixed names. The kernel's protections, where it has
@@ -510,6 +513,7 @@ fi
 # --- Everything the daemon needs is there: let it start (techo5-run waits on this).
 $BB touch /run/techo5/ready
 say "ready at $($BB date)"
+[ -w /proc/sys/kernel/printk_devkmsg ] && echo ratelimit > /proc/sys/kernel/printk_devkmsg
 
 # A boot is healthy once the daemon has stayed up for a while: then the slot is committed and the try
 # count in the store (init-brownie counts it) goes back to zero. If it is not, SSH is started here with

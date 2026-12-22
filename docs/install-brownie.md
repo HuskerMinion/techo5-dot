@@ -366,7 +366,7 @@ Your settings, Home Assistant key and Fire OS in slot A stay as they are. You ca
 ### Before you start
 
 - The Dot runs TECHO5 from `install-brownie.py` and is up to date. It can still have Fire OS in slot A, or be
-  [TECHO5 only](#techo5-only-optional). The TECHO5 only route hasn't run on a Dot yet.
+  [TECHO5 only](#techo5-only-optional).
 - SSH is on, and you have the key you installed it with.
 - Your computer has Python 3, `ssh` and about 300 MB free.
 - Plug the Dot in somewhere it can stay for half an hour. **Don't unplug it while the installer runs.** Losing power while it

@@ -1120,7 +1120,7 @@ class ReturnFront:
         lines = ['This takes unit %s back to TECHO5 on Linux 4.9%s (%s way back, slot a was %s).'
                  % (self.unit_id, ', release ' + self.dl['version'] if self.dl else '', entry, state),
                  'It puts the 4.9 boot image in boot_b and the 4.9 rescue payload in system_b, and reboots the unit. Slot A '
-                 '(Fire OS) and misc are not touched.',
+                 'and misc are not touched.',
                  'Keep the Dot plugged in until it says done. Your backup folder is %s.' % os.path.join(self.a.backups, self.unit_id)]
         confirm_go(self.a.yes, lines, GO_BACK_WORD)
 
@@ -1748,7 +1748,7 @@ class UsbRoute:
 
     def confirm_usb(self):
         lines = ['This reinstalls TECHO5 on Linux 4.9 on unit %s over USB. It rewrites boot_b, system_b, uboot_b and misc, removes the '
-                 '6.18 records from userdata, and puts the 4.9 system in. Slot A (Fire OS) is not touched.' % self.unit_id,
+                 '6.18 records from userdata, and puts the 4.9 system in. Slot A is not touched.' % self.unit_id,
                  'Your settings and store are saved first under %s.' % os.path.join(self.a.backups, self.unit_id),
                  LOW_SPACE_CAVEAT, 'The Dot must be unplugged and plugged in again when it asks.']
         confirm_go(self.a.yes, lines, 'REINSTALL')

@@ -40,7 +40,8 @@ the address it pins and checks against its pinned hash.
   reader.
 - udev access to the preloader (`0e8d:2000`) and the loader's fastboot (`1949:02c0`): firebreak's
   `contrib/73-laser.rules`, installed as its guide says, plus the TECHO5 rescue's USB console, for example
-  in `/etc/udev/rules.d/74-techo5.rules`:
+  in `/etc/udev/rules.d/72-techo5.rules` (the name has to sort before `73-seat-late.rules`, or `uaccess` does
+  nothing):
   ```
   SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", MODE="0660", GROUP="dialout", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
   ```

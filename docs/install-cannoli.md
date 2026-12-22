@@ -419,14 +419,15 @@ filesystem, or go back to Fire OS.
   staged tarball again (up to three tries; a power cut during an unpack uses one of them, because the try is
   counted before the unpack starts). A tarball that cannot be unpacked empties the half-written slot, so
   the store is not left full. If the tarball is gone or three tries failed, the unit stays in the rescue
-  environment: Wi-Fi and SSH as in "Going back", `slotctl status` shows `installing`. Then:
+  environment: Wi-Fi and SSH as in "Going back". Set `S=/data/techo5-store/techo5` there first;
+  `slotctl -s $S status` shows `installing`. Then:
   - to **try again** with the tarball still in the store (`ls $S` shows `inplace.tar.gz` and
-    `inplace.pending`): `rm $S/inplace.attempts` and reboot. Do not run `slotctl inplace-cancel`: it deletes
+    `inplace.pending`): `rm $S/inplace.attempts` and reboot. Do not run `slotctl -s $S inplace-cancel`: it deletes
     the only copy of the tarball;
   - to **install something else**: first empty the half slot (`rm -rf $S/slots/<x>/*`, with `<x>` the slot
-    `slotctl status` shows as `installing`) and `slotctl inplace-cancel`, then `slotctl install` a new
-    rootfs. `slotctl install` unpacks into the *other* slot, so while the half tree is still there the
-    store has no room for it (`S=/data/techo5-store/techo5` in the rescue environment);
+    `slotctl -s $S status` shows as `installing`) and `slotctl -s $S inplace-cancel`, then
+    `slotctl -s $S install` a new rootfs. It unpacks into the *other* slot, so while the half tree is
+    still there the store has no room for it;
 - on trial: **there is no old slot to fall back to.** If the new version does not stay up (it never reaches
   90 s with the daemon running), its two tries run out, the slot is marked bad and the unit ends in the
   rescue environment, with Wi-Fi and SSH but no TECHO5 system. To recover from rescue (`ssh root@<address>`;

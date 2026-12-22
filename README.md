@@ -17,6 +17,7 @@
   <img src="https://img.shields.io/badge/Alexa-none-3a2c22" alt="No Alexa">
   <img src="https://img.shields.io/badge/Home%20Assistant-ESPHome%20API-41BDF5?logo=homeassistant&logoColor=white" alt="Home Assistant">
   <img src="https://img.shields.io/badge/updates-signed-2ea44f" alt="Signed updates">
+  <a href="https://awesome.alexgaoth.com/#q=techo5-dot"><img src="https://img.shields.io/badge/listed%20in-awesome--reverse--engineered-ffb000?labelColor=0e0f0d" alt="Listed in Awesome Reverse-Engineered"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 

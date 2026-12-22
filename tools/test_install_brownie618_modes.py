@@ -27,6 +27,7 @@ import test_install_brownie618 as T
 inst = T.inst
 S = inst.STORE
 Fail, Freeze = T.Fail, T.Freeze
+RealUsb = inst.UsbTransport           # the tests put another in its place
 kv_of = T.kv_of
 sha = T.sha
 
@@ -298,6 +299,7 @@ class FakeUsb:
     def __init__(self, unit, tmp, push_rc=0):
         self.unit, self.tmp, self.log, self.push_rc = unit, tmp, [], push_rc
         self.at_push = None
+        self.key_error = None
         self.misc_flashes = 0
 
     def prepare(self, a):
@@ -308,6 +310,10 @@ class FakeUsb:
 
     def public_key(self, path):
         return 'ssh-ed25519 AAAA'
+
+    def check_key(self, identity, pub):
+        if self.key_error:
+            raise Fail(self.key_error)
 
     def build(self, a):
         self.log.append('build')
@@ -1597,6 +1603,28 @@ class UsbRefusals(UsbBase):
                 i.go()
         self.assertIn('USB reinstall stopped after the flash was written', err.getvalue())
         self.assertIn('owner', err.getvalue())
+
+    def test_an_ssh_key_that_cannot_be_used_stops_it_before_anything_is_written(self):
+        u = self.unit()
+        fake = FakeUsb(u, self.tmp)
+        fake.key_error = 'has a passphrase'
+        i = self.make(u, usb_reinstall=True, rootfs_tar='x.tar.gz', ssh_key='/nonexistent-key')
+        i.usb = fake
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Fail) as cm:
+            i.go()
+        self.assertIn('has a passphrase', str(cm.exception))
+        self.assertEqual([x for x in fake.log if x != 'prepare'], [])
+        self.assertEqual(u.writes, [])
+
+    def test_the_key_check_names_this_installers_own_option(self):
+        seen = []
+        real, inst.check_ssh_identity = inst.check_ssh_identity, lambda *a: seen.append(a)
+        try:
+            RealUsb.check_key(None, 'key', 'pub')
+        finally:
+            inst.check_ssh_identity = real
+        self.assertEqual(seen[0][:2], ('key', 'pub'))
+        self.assertIn('--ssh-pub', seen[0][2])
 
     def test_a_push_that_fails_says_where_the_rescue_is(self):
         u = self.unit()

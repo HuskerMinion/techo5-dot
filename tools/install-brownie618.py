@@ -76,7 +76,7 @@ import time
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from techo5lib import CONSOLE_TECHO5, Fail, Release, default_dir, fail, interactive, note, run_main, step, verify_manifest  # noqa: E402
+from techo5lib import CONSOLE_TECHO5, Fail, Release, check_ssh_identity, default_dir, fail, interactive, note, run_main, step, verify_manifest  # noqa: E402
 
 REPO = 'HuskerMinion/techo5-dot'
 # What a release calls the 6.18 files: the kernel FIT is one of its signed assets, the root filesystem image the manifest's rootfs
@@ -1542,6 +1542,9 @@ class UsbTransport:
     def public_key(self, path):
         return self.ib.read_pubkey(path)
 
+    def check_key(self, identity, pub):
+        check_ssh_identity(identity, pub, 'give the matching public key with --ssh-pub')
+
     def build(self, a):
         a.select_a = False
         os.makedirs(a.work, exist_ok=True)
@@ -1647,6 +1650,7 @@ class UsbRoute:
             if err:
                 fail('--rootfs-tar: ' + err)
             pub = usb.public_key(a.ssh_pub or a.ssh_key + '.pub')
+            usb.check_key(a.ssh_key, pub)
         self.say('the USB reinstall: read-only checks first%s' % (' (dry run)' if self.dry else ''))
         un = self.kernel()
         if un is None:

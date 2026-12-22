@@ -52,7 +52,7 @@ def note(what):
     print('   ' + what, flush=True)
 
 
-def check_ssh_identity(identity, pub):
+def check_ssh_identity(identity, pub, otherwise='give the matching one with --identity'):
     """Stops unless ssh can use this private key without asking, and it belongs to the public key. The
     push to the unit cannot ask for a passphrase and says only "Permission denied", after the flash."""
     def same(line):
@@ -64,7 +64,7 @@ def check_ssh_identity(identity, pub):
         return  # no ssh-keygen here to ask
     if r.returncode == 0:
         if not same(r.stdout.decode('utf-8', 'replace')):
-            fail('%s is not the private key of --ssh-key; give the matching one with --identity' % identity)
+            fail('%s is not the private key of the public key given; %s' % (identity, otherwise))
         return
     try:
         held = subprocess.run(['ssh-add', '-L'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

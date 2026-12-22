@@ -320,6 +320,9 @@ class SSHIdentity(unittest.TestCase):
 
     def test_another_keys_private_half_is_refused(self):
         self.refused(self.key('a')[0], self.key('b')[1], 'is not the private key')
+        with self.assertRaises(techo5lib.Fail) as e:
+            techo5lib.check_ssh_identity(self.key('c')[0], self.key('d')[1], 'use --other')
+        self.assertIn('use --other', str(e.exception))
 
     def test_a_passphrase_is_refused(self):
         self.refused(*self.key('a', 'words'), 'has a passphrase')

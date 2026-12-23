@@ -117,7 +117,7 @@ To add the Bluetooth kernel to a Dot installed before it existed, turn on SSH in
 | Device | Installer | Guide |
 |---|---|---|
 | Echo Dot 2nd gen, Echo 2nd gen, Echo Dot 3rd gen (2018), Echo Input | `tools/install-dot.py` | Steps above and [Device notes](#device-notes) |
-| Echo Dot 3rd gen, 2019 refresh | `tools/install-crumpet.py` | [docs/install-crumpet.md](docs/install-crumpet.md) |
+| Echo Dot 3rd gen, 2019 refresh | `tools/setup-crumpet.py` from the start, or `tools/install-crumpet.py` once unlocked | [docs/setup-crumpet.md](docs/setup-crumpet.md), [docs/install-crumpet.md](docs/install-crumpet.md) |
 | Echo Dot 4th gen | `tools/install-brownie.py` | [docs/install-brownie.md](docs/install-brownie.md) |
 | Echo Dot 4th gen with clock | `tools/install-ganache.py` | [docs/install-ganache.md](docs/install-ganache.md) |
 | Echo 4th gen | `tools/install-laser.py` | [docs/install-laser.md](docs/install-laser.md) |

@@ -365,6 +365,9 @@ def main(argv=None):
     ap.add_argument('--bt-modules', default=j(REPO, 'build', 'bt-modules'),
                     help="with --board donut: build-bt-modules.sh's cmac.ko, bluetooth.ko, hci_vhci.ko and rfcomm.ko; "
                          "with --board cannoli the default is build/cannoli-bt-modules, build-cannoli-bt-modules.sh's")
+    ap.add_argument('--crumpet-bt-modules', default=j(REPO, 'build', 'crumpet-bt-modules'),
+                    help="with --board donut: the same four for the 2019 Echo Dot 3's 32-bit kernel, "
+                         "build-crumpet-bt-modules.sh's; without them the image has no Bluetooth audio there")
     ap.add_argument('--release', required=True, help='the version this root filesystem is, e.g. v0.6.0')
     ap.add_argument('--wmtup', default=j(REPO, 'bin', 'wmtup'))
     ap.add_argument('--techo5', default=None,
@@ -426,10 +429,17 @@ def main(argv=None):
                 print('no %s: the image has no restart hold for the Echo Dot 4th gen with clock (tools/linux/build-brownie-bt-modules.sh builds it)' % dsphold)
     else:
         modules = [j(a.bt_modules, m + '.ko') for m in ('cmac', 'bluetooth', 'hci_vhci', 'rfcomm')]
+    # The 2019 Echo Dot 3 (crumpet) runs the 2018 one's image on a 32-bit kernel: boot.sh loads its own four from
+    # modules/crumpet there. All of them or none.
+    crumpet_modules = [j(a.crumpet_bt_modules, os.path.basename(m)) for m in modules] if donut else []
+    if crumpet_modules and not os.path.isdir(a.crumpet_bt_modules):
+        print('no %s: the image has no Bluetooth stack for the 2019 Echo Dot 3 '
+              '(tools/linux/build-crumpet-bt-modules.sh builds it)' % a.crumpet_bt_modules)
+        crumpet_modules = []
     bluealsa = [] if cannoli and not os.path.exists(a.bluealsa) else [a.bluealsa]
     if not bluealsa:
         print("no %s: Alpine's bluez-alsa 4.3.1 goes in (build-bluealsa.sh has the AAC fix)" % a.bluealsa)
-    needs = [a.daemon, busybox] + bluealsa + ([a.wpa_supplicant] + modules if donut or cannoli else [a.wmtup])
+    needs = [a.daemon, busybox] + bluealsa + ([a.wpa_supplicant] + modules + crumpet_modules if donut or cannoli else [a.wmtup])
     for f in needs:
         if not os.path.exists(f):
             sys.exit('missing %s (docs/building.md says how to fetch or build it)' % f)
@@ -499,6 +509,8 @@ def main(argv=None):
         cmd += ['--add', a.wpa_supplicant + '=/sbin/wpa_supplicant']
         for m in modules:
             cmd += ['--data', '%s=/usr/lib/techo5/modules/%s' % (m, os.path.basename(m))]
+        for m in crumpet_modules:
+            cmd += ['--data', '%s=/usr/lib/techo5/modules/crumpet/%s' % (m, os.path.basename(m))]
     else:
         cmd += ['--add', a.wmtup + '=/usr/local/bin/wmtup']
     # Each program built from others' sources carries its licenses (tools/linux/licenses) in /usr/share/licenses.

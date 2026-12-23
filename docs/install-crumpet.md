@@ -142,8 +142,7 @@ slot's files and take no room.
 ## Not done yet
 
 - `install-crumpet.py` on a Dot that has only Fire OS, and on Linux and Windows.
-- Bluetooth audio: the modules have to be built for the 32-bit kernel.
-- Setup over Bluetooth, which needs the same modules. The Bluetooth proxy works without them: with it on, Home Assistant
-  heard 54 devices through the unit in 8 seconds. It only listens, and makes no connections.
-- Not tested: Spotify Connect, AirPlay, and a rollback on the unit itself (it was tried in a
+- Bluetooth was tried on one unit, on Fire OS 6.5.6.5's kernel: music from a phone, and setup over Bluetooth. The
+  Bluetooth proxy was tried before it had these modules: Home Assistant heard 54 devices through the unit in 8 seconds.
+- Not tested: Spotify Connect, AirPlay, playing to a Bluetooth speaker, and a rollback on the unit itself (it was tried in a
   container).

@@ -47,7 +47,7 @@ It's a hobby project, not a product. Expect rough edges, and keep your backups.
 | [Echo Dot 2nd gen](#echo-dot-2nd-gen) (2016) | RS03QR | `biscuit` | In daily use, bench unit plus two more | [Getting started](https://github.com/HuskerMinion/techo5/blob/main/docs/getting-started.md#echo-dot-2nd-gen) |
 | [Echo 2nd gen](#echo-2nd-gen) (2017) | XC56PY | `radar` | Working on one unit | [Echo 2nd gen](#echo-2nd-gen) |
 | [Echo Dot 3rd gen, 2018](#echo-dot-3rd-gen) | D9N29T | `donut` | Working on two units | [Echo Dot 3rd gen](#echo-dot-3rd-gen) |
-| [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on four units; no Bluetooth audio yet | [install-crumpet.md](docs/install-crumpet.md) |
+| [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on four units; Bluetooth audio in releases after dot-v1.0.113 | [install-crumpet.md](docs/install-crumpet.md) |
 | [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on one unit | [Echo Input](#echo-input) |
 | [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on two units | [install-brownie.md](docs/install-brownie.md) |
 | [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on four units | [install-ganache.md](docs/install-ganache.md) |
@@ -310,11 +310,11 @@ What works:
 - The speaker, four microphones and echo reference
 - The light ring and buttons
 - Wi-Fi and delta updates
+- Bluetooth with a phone playing to it, the Bluetooth proxy and Wi-Fi setup over Bluetooth, in releases after dot-v1.0.113 (tried on one unit)
 
 What doesn't yet:
 
-- Bluetooth audio; the Bluetooth modules still need building for the 32-bit kernel
-- Not yet tested: Spotify Connect, AirPlay, the Bluetooth proxy and on-unit rollback
+- Not yet tested: Spotify Connect, AirPlay, playing to a Bluetooth speaker and on-unit rollback
 
 What's different:
 

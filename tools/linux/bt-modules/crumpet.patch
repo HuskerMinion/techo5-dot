@@ -1,0 +1,29 @@
+What the 2019 Echo Dot 3's shipped kernel has and the published source has not (build-crumpet-bt-modules.sh).
+
+task_struct.ptracer_cred is from mainline 64b875f7ac8a ("ptrace: Capture the ptracer's creds not
+PT_PTRACE_CAP"), whose 4.4 backport the shipped kernel has: every field after it sits 4 bytes on. Only the
+field is added, nothing here uses it.
+
+diff --git a/arch/arm/mach-mediatek/Kconfig b/arch/arm/mach-mediatek/Kconfig
+--- a/arch/arm/mach-mediatek/Kconfig
++++ b/arch/arm/mach-mediatek/Kconfig
+@@ -25,4 +25,8 @@ config MACH_MT8135
+ 	bool "MediaTek MT8135 SoCs support"
+ 	default ARCH_MEDIATEK
+ 
++config MACH_MT8167
++	bool "MediaTek MT8167 SoCs support"
++	default ARCH_MEDIATEK
++
+ endif
+diff --git a/include/linux/sched.h b/include/linux/sched.h
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -1711,6 +1711,7 @@ struct task_struct {
+ 	struct list_head cpu_timers[3];
+ 
+ /* process credentials */
++	const struct cred __rcu *ptracer_cred; /* Tracer's credentials at attach */
+ 	const struct cred __rcu *real_cred; /* objective and real subjective task
+ 					 * credentials (COW) */
+ 	const struct cred __rcu *cred;	/* effective (overridable) subjective task

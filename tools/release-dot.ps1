@@ -22,6 +22,8 @@
     techo5-donut-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board donut), with
                                       the Bluetooth stack its stock kernel lacks as modules (GPL-2.0)
     techo5-donut-bt-modules-source.tar.xz  the complete source of those modules (build-bt-modules.sh)
+    techo5-crumpet-bt-modules-source.tar.xz  the complete source of the ones in it for the 2019 Echo Dot 3rd
+                                      gen's 32-bit kernel (build-crumpet-bt-modules.sh)
     echod-arm-cannoli                 the Echo Dot 5th gen's daemon (-tags dot,cannoli)
     techo5-cannoli-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board cannoli), with
                                       the Bluetooth stack for its stock 5.4.86 kernel as modules (GPL-2.0)
@@ -98,6 +100,10 @@ param(
     # copied to build/bt-modules and build/techo5-donut-bt-modules-source.tar.xz).
     [string]$BtModules = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'bt-modules'),
     [string]$BtModulesSource = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'techo5-donut-bt-modules-source.tar.xz'),
+    # The same four for the 2019 Echo Dot 3's 32-bit kernel and their source (tools/linux/build-crumpet-bt-modules.sh
+    # --source-tarball, copied to build/crumpet-bt-modules and build/techo5-crumpet-bt-modules-source.tar.xz).
+    [string]$CrumpetBtModules = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'crumpet-bt-modules'),
+    [string]$CrumpetBtModulesSource = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'techo5-crumpet-bt-modules-source.tar.xz'),
     # The Echo Dot 5's Bluetooth modules and their source (tools/linux/build-cannoli-bt-modules.sh --source-tarball,
     # copied to build/cannoli-bt-modules and build/techo5-cannoli-bt-modules-source.tar.xz).
     [string]$CannoliBtModules = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'cannoli-bt-modules'),
@@ -253,9 +259,11 @@ if (-not (Test-Path (Join-Path $Techo5 'echod'))) { throw "no TECHO5 checkout at
 if (-not (Test-Path $WpaSupplicant)) { throw "no Echo Dot 3 wpa_supplicant at ${WpaSupplicant}: build it (tools/linux/build-wpa-supplicant.sh) or pass -WpaSupplicant" }
 foreach ($m in 'cmac', 'bluetooth', 'hci_vhci', 'rfcomm') {
     if (-not (Test-Path (Join-Path $BtModules "$m.ko"))) { throw "no $m.ko in ${BtModules}: build them (tools/linux/build-bt-modules.sh) or pass -BtModules" }
+    if (-not (Test-Path (Join-Path $CrumpetBtModules "$m.ko"))) { throw "no $m.ko in ${CrumpetBtModules}: build them (tools/linux/build-crumpet-bt-modules.sh) or pass -CrumpetBtModules" }
 }
 # The modules are GPL-2.0: they ship only with their complete source beside them.
 if (-not (Test-Path $BtModulesSource)) { throw "no module source at ${BtModulesSource}: build-bt-modules.sh --source-tarball writes it" }
+if (-not (Test-Path $CrumpetBtModulesSource)) { throw "no 2019 Echo Dot 3 module source at ${CrumpetBtModulesSource}: build-crumpet-bt-modules.sh --source-tarball writes it" }
 $cannoliOrder = Join-Path $CannoliBtModules 'load-order'
 if (-not (Test-Path $cannoliOrder)) { throw "no load-order in ${CannoliBtModules}: build them (tools/linux/build-cannoli-bt-modules.sh) or pass -CannoliBtModules" }
 foreach ($m in (Get-Content $cannoliOrder | Where-Object { $_.Trim() })) {
@@ -555,7 +563,7 @@ foreach ($h in 'pryon_stream', 'vendorwake-exec') {
 }
 if ($inRootfs -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfs has no usr/local/sbin/techo5-vendor-wake-adopt" }
 $rootfsDonut = Join-Path $out "techo5-donut-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board donut --daemon (Join-Path $out 'echod-arm-donut') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --bt-modules $BtModules --out $rootfsDonut
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board donut --daemon (Join-Path $out 'echod-arm-donut') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --bt-modules $BtModules --crumpet-bt-modules $CrumpetBtModules --out $rootfsDonut
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 3 root filesystem failed' }
 $release = (& tar -xzOf $rootfsDonut ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-donut $([regex]::Escape($Version)) ") { throw "the Echo Dot 3 root filesystem says '$release', not $Version" }
@@ -570,7 +578,12 @@ foreach ($h in 'pryon_stream', 'vendorwake-exec') {
 # The mark the 2019 Echo Dot 3rd gen looks for before it installs a release (TECHO5 boardfit_linux.go).
 if ($inDonut -notcontains 'etc/techo5/boards/crumpet') { throw "$rootfsDonut has no etc/techo5/boards/crumpet: the 2019 Echo Dot 3rd gen would refuse it" }
 if ($inDonut -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsDonut has no usr/local/sbin/techo5-vendor-wake-adopt" }
+# Its Bluetooth stack: without these modules that one has no Bluetooth audio, and nothing would say so here.
+foreach ($m in 'cmac', 'bluetooth', 'hci_vhci', 'rfcomm') {
+    if ($inDonut -notcontains "usr/lib/techo5/modules/crumpet/$m.ko") { throw "$rootfsDonut has no usr/lib/techo5/modules/crumpet/$m.ko" }
+}
 Copy-Item -Force $BtModulesSource (Join-Path $out 'techo5-donut-bt-modules-source.tar.xz')
+Copy-Item -Force $CrumpetBtModulesSource (Join-Path $out 'techo5-crumpet-bt-modules-source.tar.xz')
 $rootfsCannoli = Join-Path $out "techo5-cannoli-rootfs-$Version.tar.gz"
 & $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board cannoli --daemon (Join-Path $out 'echod-arm-cannoli') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --bt-modules $CannoliBtModules --out $rootfsCannoli
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 5 root filesystem failed' }
@@ -730,7 +743,7 @@ Pop-Location
 Get-Content (Join-Path $out 'manifest.json')
 
 $names = 'echod-arm-dot', "techo5-dot-rootfs-$Version.tar.gz", 'manifest.json', 'manifest.json.sig', 'techo5-dot-kernel-bt.zImage-dtb', 'techo5-dot-kernel-bt-radar.zImage-dtb', 'techo5-dot-kernel-61-radar.zImage-dtb', 'techo5-dot-kernel-61-radar-source.tar.xz', 'techo5-dot-rescue-apks.tar',
-    'echod-arm-donut', "techo5-donut-rootfs-$Version.tar.gz", 'techo5-donut-bt-modules-source.tar.xz',
+    'echod-arm-donut', "techo5-donut-rootfs-$Version.tar.gz", 'techo5-donut-bt-modules-source.tar.xz', 'techo5-crumpet-bt-modules-source.tar.xz',
     'echod-arm-cannoli', "techo5-cannoli-rootfs-$Version.tar.gz", 'techo5-cannoli-bt-modules-source.tar.xz',
     'echod-arm-brownie', "techo5-brownie-rootfs-$Version.tar.gz", 'techo5-brownie-bt-modules-source.tar.xz',
     "techo5-cannoli-files-$Version.idx.gz", "techo5-cannoli-files-$Version.pack", "techo5-brownie-files-$Version.idx.gz", "techo5-brownie-files-$Version.pack",

@@ -134,6 +134,15 @@ Linux kernel, https://git.kernel.org (GPL-2.0)
       turned on as modules.
     - The script that does all of it is tools/linux/build-bt-modules.sh. It builds in a fixed
       directory, so no path of the machine that built them is compiled in.
+  The same archive carries these modules built for the 2019 Echo Dot 3rd gen's 32-bit kernel, under
+  /usr/lib/techo5/modules/crumpet. They are GPL-2.0 too, and each release that has them carries their
+  complete source: techo5-crumpet-bt-modules-source.tar.xz.
+    - Base: the same source as above. Every file it lacks for a 32-bit build comes unchanged from upstream
+      linux-4.4.22; the source archive lists them (techo5-added-from-4.4.22.txt).
+    - Changes: tools/linux/bt-modules/crumpet.patch (one field of task_struct that the shipped kernel has, and
+      the MT8167 as a 32-bit machine).
+    - Configuration: cupcake_defconfig, then tools/linux/bt-modules/crumpet.fragment.
+    - The script that does all of it is tools/linux/build-crumpet-bt-modules.sh.
   The Echo Dot 3rd gen's kernel itself is the unit's own, from its own boot partition, and is never
   distributed.
 

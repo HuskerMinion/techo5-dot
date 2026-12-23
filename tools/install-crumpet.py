@@ -469,12 +469,16 @@ class Flash:
             fail('/dev/%s is not system_b' % self.vol_b)
         self.u.sh(': > %s/nothing; %s restore /dev/%s %s/nothing' % (TMP, self.ubi, self.vol_b, TMP), 180)
 
-    def restore_system_b(self, copy):
-        """Fire OS's system_b back from its copy, which is more than half of the Dot's memory: it gets a tmpfs of its own."""
-        size, image = os.path.getsize(copy), TMP + '/image'
+    def room_for(self, copy):
+        """Stops when the Dot's memory cannot take system_b's copy, which is more than half of it."""
         free = re.search(r'^MemAvailable: +(\d+) kB', self.u.sh('cat /proc/meminfo'), re.M)
-        if not free or int(free[1]) * 1024 < size + (32 << 20):
-            fail('the Dot has not enough memory free for system_b: unplug it, plug it in again and run this again')
+        if not free or int(free[1]) * 1024 < os.path.getsize(copy) + (32 << 20):
+            fail('the Dot has not enough memory free for system_b; nothing was written. Unplug it, plug it in again and run '
+                 'this again')
+
+    def restore_system_b(self, copy):
+        """Fire OS's system_b back from its copy, which gets a tmpfs of its own on the Dot."""
+        size, image = os.path.getsize(copy), TMP + '/image'
         if self.u.sh('%s volume /dev/%s' % (self.ubi, self.vol_b)).strip() != 'system_b':
             fail('/dev/%s is not system_b' % self.vol_b)
         self.u.sh('mkdir -p %s; mount -t tmpfs -o size=%d,mode=0700 tmpfs %s' % (image, size + (4 << 20), image))
@@ -557,9 +561,14 @@ class Flash:
         if len(old) != 2 or self.chosen(old) != 'a':
             note('misc: slot A selected; its copy does not say that slot A starts, so nothing is taken from it')
             return
+        # Slot A may have been seen to start since the copy, or have more tries left now: that is kept.
+        a, b = old
+        kept = self.slots[0] >> 4 > a >> 4
+        if kept:
+            a = self.slots[0] & 0xf0 | a & 15
         before = self.misc_page()
         page = bytearray(int(x, 16) for x in before)
-        page[0x365:0x367] = old
+        page[0x365:0x367] = bytes((a, b))
         local = copy + '.page'
         with open(local, 'wb') as f:
             f.write(page)
@@ -569,10 +578,11 @@ class Flash:
             os.remove(local)
         self.u.sh('%s bcb-write-page /dev/mtd/%s %s/new-page' % (self.mtd, self.parts['misc'], TMP))
         self.slots = self.read_slots()
-        if self.slots != tuple(old):
-            fail('misc does not have the slots of its copy (slot A %02x, slot B %02x)' % self.slots)
+        if self.slots != (a, b):
+            fail('misc does not have the slots it was given (slot A %02x, slot B %02x)' % self.slots)
         self.only_slots_changed(before, 'putting the slots back')
-        note('misc: slot A %02x, slot B %02x, as in its copy' % self.slots)
+        note('misc: slot A %02x, slot B %02x, as in its copy%s'
+             % (self.slots + (", but with slot A's mark of now, which is better" if kept else '',)))
 
 
 def u_hex(od):
@@ -609,6 +619,22 @@ def unit_id(u, flash):
     return 'crumpet-' + flash.read('/dev/mtd/' + n, ERASE, 8, 'sha256sum')[:12], False
 
 
+def save_checksum(path, digest):
+    """Beside a copy that was just checked against the Dot, as sha256sum writes it."""
+    with open(path + '.sha256', 'w') as f:
+        f.write('%s  %s\n' % (digest, os.path.basename(path)))
+
+
+def checksum_says(path):
+    """Whether a copy is still what its checksum says; None when it has none, as copies made before there were any."""
+    try:
+        with open(path + '.sha256') as f:
+            want = f.read().split()
+    except FileNotFoundError:
+        return None
+    return bool(want) and hash_file(path) == want[0]
+
+
 def back_up(u, flash, folder):
     """What will be replaced, and boot_a, which the new boot image is made from. Returns boot_a's copy."""
     os.makedirs(folder, exist_ok=True)
@@ -633,6 +659,7 @@ def back_up(u, flash, folder):
             where[name] = first if not have else os.path.join(folder, '%s-%s.img' % (name, time.strftime('%Y%m%d-%H%M%S')))
             u.get(flash.read_command(name), where[name], size, want)
             note('%s copied and checked, %d bytes' % (name, size))
+        save_checksum(where[name], want)
     if 'system_b' not in names:
         note('system_b has no Fire OS in it: not copied')
     return where['boot_a']
@@ -804,6 +831,11 @@ def is_techo5_boot(image):
         return False
 
 
+# The unlock patches the slot that is not running, and switches to it, when both hold the same Fire OS.
+OFF_THE_NETWORK = ("Keep Fire OS off the network. The unlock's update blocker may have been only in the Fire OS of slot B, and without\n"
+                   'it an update of Amazon\'s can write over TECHO5 and take the unlock off.')
+
+
 def switch_slot(u, flash, slot, work):
     names = {'a': 'Fire OS', 'b': 'TECHO5'}
     if slot == 'a' and flash.slots[0] >> 4 == 0:
@@ -811,6 +843,8 @@ def switch_slot(u, flash, slot, work):
     # A slot B that still has its tries counted starts now, and not for long: it is selected again, with the mark.
     if flash.chosen(flash.slots) == slot and (slot == 'a' or flash.slots[1] >> 4 == WORKS):
         print('\nSlot %s, with %s, is the one that starts already. Unplug the Dot and plug it in again.' % (slot.upper(), names[slot]))
+        if slot == 'a':
+            print(OFF_THE_NETWORK)
         return
     if slot == 'b':
         flash.check_unlock()
@@ -824,38 +858,54 @@ def switch_slot(u, flash, slot, work):
             fail('there is no whole TECHO5 in slot B, and a Dot that starts from it would not start; nothing was written')
     flash.select(slot)
     print('\nDone. Unplug the Dot and plug it in again, with no button held: it starts %s.' % names[slot])
-    if slot == 'a' and flash.inside_b == UBIFS:
-        print("Amazon's updates go to the slot that is not running, which is TECHO5's. Unless the unlock blocked them, keep\n"
-              'Fire OS off the network, or an update may write over TECHO5.')
+    if slot == 'a':
+        print(OFF_THE_NETWORK)
 
 
 def copies_of_fire_os(folder):
-    """{part: its copy} from before TECHO5. Copies made later have the time in their name, and come after the first."""
+    """({part: its copy}, [what is missing or damaged]) from before TECHO5. Copies made later have the time in their name,
+    and come after the first."""
     def looks(name, data):
         return data[:4] == b'hsqs' if name == 'system_b' else name == 'misc' or data[:8] == b'ANDROID!' and not is_techo5_boot(data)
-    out = {}
+    out, wrong = {}, []
     for name, size in (('system_b', LEBS * LEB), ('boot_b', BOOT_BYTES), ('misc', 8 * ERASE)):
+        damaged = []
         dated = sorted(f for f in (os.listdir(folder) if os.path.isdir(folder) else ()) if re.match(name + r'-\d{8}-\d{6}\.img$', f))
         for path in (os.path.join(folder, f) for f in [name + '.img'] + dated):
-            if os.path.exists(path) and os.path.getsize(path) == size:
+            if not os.path.exists(path):
+                continue
+            if checksum_says(path) is False:
+                damaged.append(os.path.basename(path))
+            elif os.path.getsize(path) == size:
                 with open(path, 'rb') as f:
                     if looks(name, f.read()):
                         out[name] = path
                         break
         else:
-            fail("%s has no whole copy of Fire OS's %s; nothing was written. The installer only makes one of a Dot that still "
-                 'has it. The full backup of the unlock has it too' % (folder, name))
-    return out
+            wrong.append(name + (' (%s is not what its checksum says)' % ', '.join(damaged) if damaged else ''))
+    return out, wrong
 
 
 def restore(u, flash, a):
     """Slot B and misc as they were before the first install, from the copies it made. Slot A is only read."""
     folder = os.path.join(a.backups, unit_id(u, flash)[0])
-    copies = copies_of_fire_os(folder)
+    copies, wrong = copies_of_fire_os(folder)
+    if wrong:
+        fail("%s has no whole copy of Fire OS's %s; nothing was written. The installer only makes one of a Dot that still "
+             'has it. The full backup of the unlock has it too' % (folder, ' and '.join(wrong)))
     for name in copies:
-        note('%s from %s' % (name, copies[name]))
+        note('%s from %s%s' % (name, copies[name], '' if checksum_says(copies[name]) else ' (no checksum was saved with it)'))
+    if flash.inside_b == SQUASHFS:
+        # Not TECHO5: a restore that was cut short after system_b, which goes on, or a Fire OS there is no copy of here.
+        if flash.chosen(flash.slots) != 'a':
+            fail('slot B has Fire OS in it, not TECHO5, and slot A is not the one that starts. It may be a newer Fire OS than '
+                 'the copies, from an update of Amazon\'s; nothing was written')
+        if flash.hash('system_b')['system_b'] != hash_file(copies['system_b']):
+            fail('slot B has a Fire OS in it that is not the one of the copies, maybe a newer one from an update of Amazon\'s, '
+                 'and there is no TECHO5 to take off; nothing was written')
     if flash.slots[0] >> 4 == 0:
         fail('slot A is marked as one that does not start; nothing was written')
+    flash.room_for(copies['system_b'])
     confirm(a.force, ['system_b and boot_b are written over with the copies above. The TECHO5 on this Dot goes, with its settings.',
                       'Fire OS, in slot A, is not touched, and is what starts. Do not unplug the Dot until this says so.'])
     errors = flash.flash_errors()
@@ -874,10 +924,12 @@ def restore(u, flash, a):
         fail("the Dot's flash reported errors on the way (dmesg on the Dot has them). It still starts Fire OS from slot A")
     u.sh('rm -rf %s; sync' % TMP)
     print('\nDone: slot B is as it was before TECHO5. Unplug the Dot and plug it in again, with no button held: it starts Fire OS.')
+    print(OFF_THE_NETWORK)
 
 
 WIRES = ('Leave the USB wires on the board until TECHO5 has started once. Slot B is marked as one that works, so the Dot does not go\n'
-         'back to Fire OS by itself if TECHO5 does not start: --select a does that, over those wires.')
+         'back to Fire OS by itself if TECHO5 does not start: --select a does that, over those wires.\n'
+         'Keep Fire OS off the network then.')
 
 
 def main():
@@ -953,10 +1005,11 @@ def main():
         fail('slot A is marked as one that does not start, so there would be no way back to Fire OS; nothing was written')
     if starts is None:
         fail('misc does not say which slot starts (slot A %02x, slot B %02x); nothing was written. Run this with --select a, '
-             'see that Fire OS starts, and then install' % flash.slots)
+             'see that Fire OS starts, off the network, and then install' % flash.slots)
     if starts == 'b' and flash.inside_b == SQUASHFS:
         fail('this Dot starts Fire OS from slot B, which is where TECHO5 goes; nothing was written. Fire OS has to '
-             'start from slot A first (--select a, if the one in slot A is good)')
+             'start from slot A first (--select a, if the one in slot A is good). Keep it off the network there: the update '
+             'blocker may be only in slot B')
 
     folder = os.path.join(a.backups, serial)
     step('copies to %s' % folder)
@@ -970,9 +1023,12 @@ def main():
               'again:\nit starts as before.')
         return
 
-    lines = ['system_b is emptied and boot_b replaced. %s' % (
-        "The TECHO5 on this Dot goes, with its settings and Wi-Fi." if flash.inside_b == UBIFS else
-        'They are Fire OS\'s spare copy; --restore puts them back from the copies made above.')]
+    lines = ['system_b is emptied and boot_b replaced. ' + {
+        UBIFS: 'The TECHO5 on this Dot goes, with its settings and Wi-Fi.', SQUASHFS: "They are Fire OS's spare copy."}.get(
+            flash.inside_b, 'There is nothing whole in system_b now.')]
+    wrong = copies_of_fire_os(folder)[1]
+    lines.append("--restore can put Fire OS back in slot B, from the copies in %s." % folder if not wrong else
+                 "--restore will not be able to put Fire OS back in slot B: there is no whole copy of its %s." % ' and '.join(wrong))
     lines.append('Fire OS itself, in slot A, is not touched. Do not unplug the Dot until this says so.')
     lines.append(WIRES.replace('\n', '\n   '))
     confirm(a.force, lines)
@@ -1021,7 +1077,7 @@ def main():
         print('\nDone: it is running TECHO5, and healthy.')
     elif healthy is False:
         fail("TECHO5 did not start, and the Dot is in its rescue: a root shell on the USB console, where\n"
-             '   /data/techo5-linux/first-boot.log says why. --select a goes back to Fire OS')
+             '   /data/techo5-linux/first-boot.log says why. --select a goes back to Fire OS; keep that off the network')
     elif not a.no_wait:
         print('\nThis computer could not see how the first start went. That alone is not a failure: look for the Dot in\n'
               'Home Assistant in a few minutes.')
@@ -1031,7 +1087,7 @@ def main():
         print("Home Assistant finds '%s' under Settings, Devices & services. When it asks for the key:\n\n    %s\n\n"
               '(also in %s)' % (name, key, key_file))
     print("Back to Fire OS at any time: this script with --select a, and --select b to return.\n"
-          'It needs the USB wires on the board.')
+          'It needs the USB wires on the board. ' + OFF_THE_NETWORK.replace('\n', ' ', 1))
 
 
 if __name__ == '__main__':

@@ -49,6 +49,7 @@ It keeps the Home Assistant key in `backups/<serial>/`, and shows it.
 
 **Leave the USB wires on the board until TECHO5 has started once.** Slot B is marked as one that works, so the Dot
 does not go back to Fire OS by itself if TECHO5 does not start. `--select a` does that, over those wires.
+Keep Fire OS off the network then ([the ways back](#the-ways-back)).
 
 There is no `--for-someone-else`: a Dot installed that way gets its network over a Bluetooth connection, and on this
 one TECHO5 can only listen for Bluetooth LE yet. To give one away, use `--wifi` with the new owner's network and `--let-home-assistant-add`.
@@ -58,7 +59,7 @@ when some part of the flash does not read. It looks for the unlock itself in `te
 rescue system starts on a Dot without it too.
 
 If Fire OS runs from slot B, it stops as well. Run it with `--select a`, see that Fire OS
-starts from slot A too, and then install.
+starts from slot A too, off the network, and then install.
 
 Running it on a Dot that has TECHO5 installs afresh: its settings and Wi-Fi go. If the key is still in
 `backups/<serial>/`, it is used again.
@@ -128,12 +129,15 @@ slot's files and take no room.
 - **A boot image that does not start:** the loader does not change slots by itself. Run the installer with
   `--select a`: hold the Action button at power-on for fastboot, as for the install.
 - **Fire OS:** the same, and `--select b` to return. On the unit Fire OS started, and TECHO5 after it, with its settings
-  as they were. **Amazon's updates go to the slot that is not running, which is TECHO5's.** Unlock with the update
-  blocker of echo-mt8167-installer on, as it is by default, or keep Fire OS off the network.
+  as they were. **Keep Fire OS off the network.** Amazon's updates go to the slot that is not running, which is TECHO5's,
+  and one can take the unlock off too. The update blocker of echo-mt8167-installer may not be in slot A: when both slots
+  held the same Fire OS, the unlock patched the one that was not running and switched to it.
 - **Fire OS in slot B too, as before TECHO5:** `--restore`, with the Dot in fastboot as for the install. It selects slot
   A, writes `system_b` and `boot_b` from the copies in `backups/<serial>/`, reads both back, and puts the two slots'
-  bytes back in `misc`. The copies are `system_b.img`, `boot_b.img` and `misc.img`; it stops if one is missing or holds
-  TECHO5. It was tried on copies of one unit's flash, not on a unit yet.
+  bytes back in `misc`. The copies are `system_b.img`, `boot_b.img` and `misc.img`, each with its checksum in a
+  `.sha256` file beside it; it stops if one is missing, damaged or holds TECHO5. It stops as well when slot B has a Fire OS
+  in it that starts or is not the one of the copies: it may be a newer one, from an update of Amazon's. If slot A's mark in
+  `misc` is better now than in the copy, it stays. It was tried on copies of one unit's flash, not on a unit yet.
 
 ## Not done yet
 

@@ -550,7 +550,7 @@ class Install(Bench):
         # Home Assistant knows it by the same key, and the copies of Fire OS's are still those.
         self.assertEqual(read(d.file('misc/echolocal/psk')), key)
         self.assertEqual({n: read(self.backup(n + '.img')) for n in first}, first)
-        self.assertEqual(len([f for f in os.listdir(self.backup('')) if f.startswith('system_b')]), 1)
+        self.assertEqual(len([f for f in os.listdir(self.backup('')) if re.match('system_b.*img$', f)]), 1)
 
     def test_a_cut_in_the_middle_and_again(self):
         d = self.dot()
@@ -611,6 +611,32 @@ class Install(Bench):
             out, stopped = self.run_installer()
         self.assertIsNone(stopped, out)
         self.assertEqual(out.count('Leave the USB wires on'), 2)
+
+    def test_the_question_promises_only_copies_that_are_there(self):
+        def asked(d, *args):
+            write(d.root + '/state', 'fastboot')
+            with mock.patch.object(techo5lib, 'interactive', lambda: True), mock.patch('builtins.input', lambda q: 'no'):
+                out, stopped = self.run_installer(*args)
+            self.assertIn('stopped', stopped)
+            return out
+        can, cannot = '--restore can put Fire OS back', '--restore will not be able to'
+        d = self.dot()
+        write(d.root + '/sys/class/ubi/ubi1_1/upd_marker', '1\n')
+        out = asked(d)
+        self.assertIn(cannot, out)
+        self.assertIn('nothing whole in system_b', out)
+        self.assertNotIn(can, out)
+        # Fire OS whole in slot B: copied now, and still promised when TECHO5 is in its place.
+        d = self.dot('whole')
+        elsewhere = ('--backups', self.tmp + '/backups-2')
+        self.assertIn(can, asked(d, *elsewhere))
+        write(d.root + '/state', 'fastboot')
+        self.assertIsNone(self.run_installer('--force', *elsewhere)[1])
+        out = asked(d, *elsewhere)
+        self.assertIn('The TECHO5 on this Dot goes', out)
+        self.assertIn(can, out)
+        # With TECHO5 there and no copies on this computer.
+        self.assertIn(cannot, asked(d, '--backups', self.tmp + '/backups-3'))
 
     def test_home_assistant_adds_it(self):
         d = self.dot()
@@ -825,7 +851,7 @@ class Select(Bench):
             out, stopped = self.run_installer('--select', slot)
             self.assertIsNone(stopped, out)
             self.assertIn(words, out)
-            self.assertEqual("Amazon's updates" in out, words == 'it starts Fire OS')
+            self.assertEqual('Keep Fire OS off the network' in out, slot == 'a')
             self.assertEqual(d.slots(), bytes_)
             self.assertEqual(d.fingerprint(but=('misc',)), installed)
 
@@ -836,7 +862,7 @@ class Select(Bench):
         write(d.part('misc'), bytes(misc))
         out, stopped = self.run_installer('--select', 'a')
         self.assertIsNone(stopped, out)
-        self.assertNotIn("Amazon's updates", out)
+        self.assertIn('Keep Fire OS off the network', out)
         self.assertEqual(d.slots(), (0x8f, 0x8e))
         write(d.root + '/state', 'fastboot')
         out, stopped = self.run_installer('--force')
@@ -945,9 +971,82 @@ class Restore(Bench):
 
     def test_too_little_memory(self):
         d, _ = self.installed()
+        now = d.fingerprint()
         write(d.root + '/proc/meminfo', 'MemAvailable:   20000 kB\n')
         self.assertIn('memory', self.run_installer('--restore', '--force')[1])
-        self.assertEqual(d.slots(), (0x8f, 0x8e))
+        self.assertEqual(d.fingerprint(), now)
+
+    def test_a_fire_os_in_slot_b_is_left_alone(self):
+        d, _ = self.installed()
+        newer = b'hsqs' + b'N' * 5000
+        write(d.root + '/dev/ubi1_1', newer.ljust(4 * ic.LEB, b'\xff'))
+        write(d.part('boot_b'), boot_image(b'newer fire os').ljust(ic.BOOT_BYTES, b'\xff'))
+        # As an update of Amazon's leaves it, then with slot A selected, then with neither ahead.
+        for a, b in ((0x8e, 0x7f), (0x8f, 0x7e), (0x8f, 0x8f)):
+            misc = bytearray(read(d.part('misc')))
+            misc[0x365:0x367] = bytes((a, b))
+            write(d.part('misc'), bytes(misc))
+            write(d.root + '/state', 'fastboot')
+            now = d.fingerprint()
+            self.assertIn('slot B has ', self.run_installer('--restore', '--force')[1])
+            self.assertEqual(d.fingerprint(), now)
+
+    def test_the_fire_os_of_the_copies_when_it_is_what_starts(self):
+        d = self.dot()
+        self.assertIsNone(self.run_installer('--dry-run')[1])
+        misc = bytearray(read(d.part('misc')))
+        misc[0x365:0x367] = b'\x8e\x8f'
+        write(d.part('misc'), bytes(misc))
+        write(d.root + '/state', 'fastboot')
+        now = d.fingerprint()
+        self.assertIn('slot B has Fire OS in it', self.run_installer('--restore', '--force')[1])
+        self.assertEqual(d.fingerprint(), now)
+
+    def test_cut_after_system_b_and_again(self):
+        d, before = self.installed()
+        with mock.patch.object(ic.Flash, 'write_boot_b', side_effect=techo5lib.Fail('cut here')):
+            self.assertEqual(self.run_installer('--restore', '--force')[1], 'cut here')
+        out, stopped = self.run_installer('--restore', '--force')
+        self.assertIsNone(stopped, out)
+        self.assertEqual(d.fingerprint(), before)
+        self.assertIn('Keep Fire OS off the network', out)
+
+    def test_a_better_mark_of_slot_a_is_kept(self):
+        for name, then, now, after in (('better', 0x5f, 0x8e, 0x8f), ('tries', 0x3f, 0x5e, 0x5f), ('worse', 0x8f, 0x5e, 0x8f)):
+            d = self.dot(name)
+            misc = bytearray(read(d.part('misc')))
+            misc[0x365:0x367] = bytes((then, 0x7e))
+            write(d.part('misc'), bytes(misc))
+            args = ('--force', '--backups', self.tmp + '/backups-' + name)
+            self.assertIsNone(self.run_installer(*args)[1])
+            misc = bytearray(read(d.part('misc')))
+            misc[0x365] = now
+            write(d.part('misc'), bytes(misc))
+            write(d.root + '/state', 'fastboot')
+            out, stopped = self.run_installer('--restore', *args)
+            self.assertIsNone(stopped, out)
+            self.assertEqual(d.slots(), (after, 0x7e), name)
+            self.assertEqual('which is better' in out, name != 'worse')
+
+    def test_a_copy_that_was_damaged_since(self):
+        d, before = self.installed()
+        now = d.fingerprint()
+        for name in ('boot_b', 'system_b', 'misc'):
+            good = read(self.backup(name + '.img'))
+            self.assertEqual(read(self.backup(name + '.img.sha256')).decode(),
+                             '%s  %s.img\n' % (hashlib.sha256(good).hexdigest(), name))
+            write(self.backup(name + '.img'), good[:-1] + b'\0')
+            stopped = self.run_installer('--restore', '--force')[1]
+            self.assertIn("no whole copy of Fire OS's %s (%s.img is not what its checksum says)" % (name, name), stopped)
+            write(self.backup(name + '.img'), good)
+        self.assertEqual(d.fingerprint(), now)
+        # Copies from before there were checksums are taken, and it says so.
+        for name in ('boot_b', 'system_b', 'misc'):
+            os.remove(self.backup(name + '.img.sha256'))
+        out, stopped = self.run_installer('--restore', '--force')
+        self.assertIsNone(stopped, out)
+        self.assertEqual(out.count('no checksum was saved'), 3)
+        self.assertEqual(d.fingerprint(), before)
 
     def test_not_with_the_others(self):
         self.dot()

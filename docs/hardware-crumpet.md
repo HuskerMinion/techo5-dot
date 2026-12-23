@@ -21,7 +21,7 @@ Fire OS 6.5.6.5. [install-crumpet.md](install-crumpet.md) says what goes where a
 | SoC | MediaTek, the 2018 Dot 3's family: the kernel's drivers are `mt8167`'s and its sound card is `mt8516-soc-card` |
 | Memory | 256 MB (233,532 kB seen by Linux, about 183,000 kB available with TECHO5 running) |
 | Storage | raw NAND with 256 KiB erase blocks, UBI over it |
-| Kernel | Amazon's **4.4.22+, 32-bit** (the 2018 Dot 3's is 64-bit); no Bluetooth stack |
+| Kernel | Amazon's **4.4.22+, 32-bit** (the 2018 Dot 3's is 64-bit); no Bluetooth stack of its own ([Bluetooth](#bluetooth)) |
 | Speaker, microphones, echo reference, ring, keys, mute | as the [Echo Dot 3rd gen](hardware-donut.md) |
 | Mute latch | its state comes back on GPIO 108, whose pull-up `boot.sh` turns off: started from flash the pin has it on, and the latch cannot pull it down |
 | Wi-Fi and Bluetooth | `wlan_mt76x8_sdio_prealloc.ko`, `wlan_mt76x8_sdio.ko` and `btmtksdio.ko`, from the unit's own Fire OS |

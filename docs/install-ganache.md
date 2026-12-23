@@ -95,8 +95,8 @@ If FTVDB is down, it takes the same file from Amazon's own server.
       --out build/techo5-brownie-rootfs.tar.gz
   ```
   The clock is lit by the daemon ([below](#the-clock-display)): a root filesystem whose echod predates the
-  clock display leaves it dark, and everything else works the same. Bluetooth and the 3.5 mm jack need a
-  release after dot-v1.0.113.
+  clock display leaves it dark, and everything else works the same. Bluetooth and the 3.5 mm jack need
+  dot-v1.0.114 or newer.
 - **Keep the unit off Wi-Fi** under Fire OS until it is installed.
 
 ## Run it
@@ -162,7 +162,7 @@ display with an echod that has it ([below](#the-clock-display)).
 
 Known limits:
 
-- Bluetooth and the 3.5 mm jack need a release after dot-v1.0.113. Tried on one unit (2026-12-22): a phone
+- Bluetooth and the 3.5 mm jack need dot-v1.0.114 or newer. Tried on one unit (2026-12-22): a phone
   playing to the Dot, the jack in and out, and spoken replies through both. Playing to a Bluetooth speaker
   and the Bluetooth proxy are untested.
 - The clock stays dark on a board whose clock is on another LED chip than the LP5036.
@@ -174,8 +174,8 @@ Known limits:
 ### Restarts
 
 Restarting this model could leave it with damaged memory: it came up with odd errors, or started again by itself, until
-the power was pulled. Amazon's sound driver can leave the audio chip running over a restart. Releases after dot-v1.0.113
-load a small module that stops it first. In our test 12 of 21 restarts went bad without it, and 0 of 12 with it.
+the power was pulled. Amazon's sound driver can leave the audio chip running over a restart. dot-v1.0.114 and newer
+load a small module that stops it first. In our test 12 of 21 restarts went bad without it, and 0 of 60 with it.
 
 **Pull the power once after the update that brings the fix.** The old version still does that one restart. Wait until the
 Dot is back in Home Assistant, give it five minutes, then unplug it for 10 seconds.

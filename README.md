@@ -47,7 +47,7 @@ It's a hobby project, not a product. Expect rough edges, and keep your backups.
 | [Echo Dot 2nd gen](#echo-dot-2nd-gen) (2016) | RS03QR | `biscuit` | In daily use, bench unit plus two more | [Getting started](https://github.com/HuskerMinion/techo5/blob/main/docs/getting-started.md#echo-dot-2nd-gen) |
 | [Echo 2nd gen](#echo-2nd-gen) (2017) | XC56PY | `radar` | Working on one unit | [Echo 2nd gen](#echo-2nd-gen) |
 | [Echo Dot 3rd gen, 2018](#echo-dot-3rd-gen) | D9N29T | `donut` | Working on two units | [Echo Dot 3rd gen](#echo-dot-3rd-gen) |
-| [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on four units; Bluetooth audio in releases after dot-v1.0.113 | [install-crumpet.md](docs/install-crumpet.md) |
+| [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on four units; Bluetooth audio since dot-v1.0.114 | [install-crumpet.md](docs/install-crumpet.md) |
 | [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on one unit | [Echo Input](#echo-input) |
 | [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on two units | [install-brownie.md](docs/install-brownie.md) |
 | [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on four units | [install-ganache.md](docs/install-ganache.md) |
@@ -310,7 +310,7 @@ What works:
 - The speaker, four microphones and echo reference
 - The light ring and buttons
 - Wi-Fi and delta updates
-- Bluetooth with a phone playing to it, the Bluetooth proxy and Wi-Fi setup over Bluetooth, in releases after dot-v1.0.113 (tried on one unit)
+- Bluetooth with a phone playing to it, the Bluetooth proxy and Wi-Fi setup over Bluetooth, since dot-v1.0.114 (tried on one unit)
 
 What doesn't yet:
 
@@ -367,7 +367,7 @@ What works:
 - The speaker (TAS5805M) with Fire OS's own tuning
 - Four microphones with wake word direction and beam
 - The LED ring, buttons, light sensor and Wi-Fi
-- Bluetooth and the 3.5 mm jack on [Linux 6.18](docs/install-brownie.md#dot-4-on-linux-618), and on the 4.9 system in releases after dot-v1.0.113
+- Bluetooth and the 3.5 mm jack on [Linux 6.18](docs/install-brownie.md#dot-4-on-linux-618), and on the 4.9 system since dot-v1.0.114
 
 What doesn't yet:
 
@@ -402,7 +402,7 @@ What works:
 - Wake word and Assist
 - The speaker, microphones and Wi-Fi
 - The clock on boards with a TI LP5036. It shows the time, a running timer's time left, and dots for a running timer and a set alarm. Brightness, adaptive brightness and 12- or 24-hour format are set in Home Assistant ([TECHO5's setup guide](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#the-clock-on-an-echo-dot-4th-gen-with-clock)).
-- Music from a phone over Bluetooth, and the 3.5 mm jack, in releases after dot-v1.0.113
+- Music from a phone over Bluetooth, and the 3.5 mm jack, since dot-v1.0.114
 
 What doesn't yet:
 

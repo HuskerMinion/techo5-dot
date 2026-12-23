@@ -171,7 +171,7 @@ excursion limiter (#913).
 
 Known limits:
 
-- Bluetooth and the 3.5 mm jack work on this 4.9 system in releases after dot-v1.0.113. I've tried both on one Dot 4:
+- Bluetooth and the 3.5 mm jack work on this 4.9 system since dot-v1.0.114. I've tried both on one Dot 4:
   a phone playing to the Dot, and the sound moving to the jack and back. The Dot playing to a Bluetooth speaker and the
   Bluetooth proxy are untested on 4.9.
 - With Fire OS kept, userdata holds one slot, so Home Assistant updates replace the running slot in place

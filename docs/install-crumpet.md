@@ -45,11 +45,19 @@ It keeps the Home Assistant key in `backups/<serial>/`, and shows it.
 - `--rootfs` and `--inputs` install your own build instead of a release ([building.md](building.md)).
   `--any-packages` goes with them, when the packages are not the versions this copy of the tools lists.
 - `--select a` only makes the Dot start Fire OS again, and `--select b` TECHO5.
+- `--restore` puts slot B back as it was before TECHO5, from the copies in `backups/<serial>/`.
 
-There is no `--for-someone-else`: a Dot installed that way gets its network over Bluetooth, and TECHO5 has no
-Bluetooth on this one yet. To give one away, use `--wifi` with the new owner's network and `--let-home-assistant-add`.
+**Leave the USB wires on the board until TECHO5 has started once.** Slot B is marked as one that works, so the Dot
+does not go back to Fire OS by itself if TECHO5 does not start. `--select a` does that, over those wires.
 
-If Fire OS runs from slot B, the installer stops before it writes anything. Run it with `--select a`, see that Fire OS
+There is no `--for-someone-else`: a Dot installed that way gets its network over a Bluetooth connection, and on this
+one TECHO5 can only listen for Bluetooth LE yet. To give one away, use `--wifi` with the new owner's network and `--let-home-assistant-add`.
+
+The installer stops before it writes anything when the unlock is not on the Dot, when a boot slot has a bad block, and
+when some part of the flash does not read. It looks for the unlock itself in `tee1` and the preloader, because the
+rescue system starts on a Dot without it too.
+
+If Fire OS runs from slot B, it stops as well. Run it with `--select a`, see that Fire OS
 starts from slot A too, and then install.
 
 Running it on a Dot that has TECHO5 installs afresh: its settings and Wi-Fi go. If the key is still in
@@ -64,8 +72,10 @@ Everything runs from the rescue system, with nothing of the flash mounted at the
    from `system_a` and does not need it.
 2. **`boot_b`** gets the image `tools/linux/build-crumpet-image.py` makes from the unit's own `boot_a`, and is read
    back. `boot_a` can differ between two Dots of this model, so never reuse another Dot's image.
-3. **`misc`** selects slot B, last of all, and has it marked as one that works. Without that mark the preloader
-   counts the slot's starts down in `misc`, and gives the slot up. Only the two slots' bytes may change in its record.
+3. **`misc`** selects slot B, last of all, and has it marked as one that works. Without that mark the
+   preloader takes one of the slot's tries (seven at most) at every start, good or not. With none left it sets the
+   slot's priority to 0 and starts slot A from then on. This is from the preloader's code, not seen on a unit. Fire OS
+   marks its own slot once it is up; TECHO5 does not write `misc`. Only the two slots' bytes may change in its record.
 
 Before writing, `boot_a`, `boot_b`, `misc` and Fire OS's `system_b` are copied to `backups/<serial>/`, each checked
 against the Dot. `boot_a` and `system_a` are read again after each step and have to be as they were; Fire OS's
@@ -120,11 +130,16 @@ slot's files and take no room.
 - **Fire OS:** the same, and `--select b` to return. On the unit Fire OS started, and TECHO5 after it, with its settings
   as they were. **Amazon's updates go to the slot that is not running, which is TECHO5's.** Unlock with the update
   blocker of echo-mt8167-installer on, as it is by default, or keep Fire OS off the network.
-- **Fire OS in slot B:** nothing puts it back by itself. The copies in `backups/<serial>/` are what was there.
+- **Fire OS in slot B too, as before TECHO5:** `--restore`, with the Dot in fastboot as for the install. It selects slot
+  A, writes `system_b` and `boot_b` from the copies in `backups/<serial>/`, reads both back, and puts the two slots'
+  bytes back in `misc`. The copies are `system_b.img`, `boot_b.img` and `misc.img`; it stops if one is missing or holds
+  TECHO5. It was tried on copies of one unit's flash, not on a unit yet.
 
 ## Not done yet
 
 - `install-crumpet.py` on a Dot that has only Fire OS, and on Linux and Windows.
 - Bluetooth audio: the modules have to be built for the 32-bit kernel.
-- Not tested: Spotify Connect, AirPlay, the Bluetooth proxy, and a rollback on the unit itself (it was tried in a
+- Setup over Bluetooth, which needs the same modules. The Bluetooth proxy works without them: with it on, Home Assistant
+  heard 54 devices through the unit in 8 seconds. It only listens, and makes no connections.
+- Not tested: Spotify Connect, AirPlay, and a rollback on the unit itself (it was tried in a
   container).

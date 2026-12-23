@@ -4,6 +4,7 @@
     python3 tools/install-crumpet.py --mt8167 <folder>              install; asks for a name and the Wi-Fi
     python3 tools/install-crumpet.py --mt8167 <folder> --dry-run    everything but the writing
     python3 tools/install-crumpet.py --mt8167 <folder> --select a   back to Fire OS (b: to TECHO5 again)
+    python3 tools/install-crumpet.py --mt8167 <folder> --restore    slot B as it was before TECHO5
 
 <folder> is the echo-mt8167-installer (https://github.com/Devily0204/echo-mt8167-installer) the Dot was
 unlocked with. This uses its rescue system, which runs from the Dot's memory, and its tools for this Dot's
@@ -15,7 +16,8 @@ What it does, stopping at the first thing that is not right:
   1. checks this computer's side and asks its questions: name, Wi-Fi network, passphrase
   2. gets the release, checks its signature, and that it was made for this Dot too
   3. starts the rescue system in the Dot's memory, from fastboot (nothing is written)
-  4. checks the Dot: board, flash layout, what is in each slot and which one starts
+  4. checks the Dot: board, that it is unlocked, flash layout, bad blocks in the boot slots, what is in each
+     slot and which one starts
   5. copies to backups/<serial>/ what it will replace, each copy checked against the Dot
   6. builds this Dot's boot image from its own kernel (tools/linux/build-crumpet-image.py)
   7. after asking once, empties system_b, puts the root filesystem in it and reads every file back
@@ -69,6 +71,13 @@ LEBS, LEB = 538, 253952
 SQUASHFS, UBIFS = '68737173', '31181006'
 # What misc has above a slot's priority once the slot is known to start; below that, the tries it has left.
 WORKS = 8
+
+# What the unlock leaves in the flash, the same on every unit: the first four blocks of tee1, and the older preloader
+# it puts in brhgptpl_0, from the first of these offsets to the second. Its slot loader, in tee1's block 11, has parts
+# of the unit's own in it: block 4 has the sha256 the unlock starts it by.
+UNLOCK_TEE1 = '6804e1b56fb2df5d2b4edfee4e0cc77ad17468e660b4c6d711be8a03279d9ec1'
+UNLOCK_PRELOADER = 'c273aa81041d8eb9bbfcb253a9f26d0ed06ceaf0e6eddfa3ade981b069d78861'
+PRELOADER_AT = (0x8000, 0x2c890)
 
 # On the Dot, in the rescue system. Not /data: there that is Fire OS's userdata.
 TMP, MNT = '/tmp/techo5-install', '/mnt/techo5'
@@ -314,10 +323,9 @@ class Flash:
         self.u, self.tools = u, tools
         self.mtd, self.ubi = (TMP + '/' + n for n in ('crumpet-rollback-mtd', 'crumpet-rollback-ubi'))
 
-    def survey(self):
+    def survey(self, boot_slots=('boot_a', 'boot_b')):
         u = self.u
-        if u.sh('grep -cE " (ubifs|squashfs) " /proc/mounts || true').strip() != '0':
-            fail("something of the Dot's flash is mounted: unplug it and start again")
+        self.clear_mounts()
         u.sh('umask 077; mkdir -p %s %s' % (TMP, MNT))
         for name, path in self.tools.items():
             u.put(path, TMP + '/' + name)
@@ -328,11 +336,18 @@ class Flash:
             if m:
                 parts.setdefault(m[4], []).append((m[1], int(m[2], 16), int(m[3], 16)))
         self.parts = {}
-        for name, least in (('boot_a', BOOT_BYTES), ('boot_b', BOOT_BYTES), ('misc', 8 * ERASE), ('userdata', LEBS * ERASE)):
+        for name, least in (('brhgptpl_0', ERASE), ('tee1', 12 * ERASE), ('boot_a', BOOT_BYTES), ('boot_b', BOOT_BYTES),
+                            ('misc', 8 * ERASE), ('userdata', LEBS * ERASE)):
             found = parts.get(name, [])
             if len(found) != 1 or found[0][1] < least or found[0][2] != ERASE:
                 fail("this Dot's %s partition is not where or what this script knows (%s); nothing was written" % (name, found))
             self.parts[name] = found[0][0]
+        for name in boot_slots:
+            # Neither the loader nor the tool that writes a boot slot goes round a bad block.
+            said = u.sh('%s check /dev/mtd/%s 0 %d || echo stopped' % (self.mtd, self.parts[name], BOOT_BYTES))
+            if 'stopped' in said:
+                fail('%s cannot be used on this Dot, and nothing was written: %s'
+                     % (name, ' '.join(said.replace('stopped', '').split())))
         u.sh('%s attach userdata' % self.ubi)
         vols = {}
         for line in u.sh('for d in /sys/class/ubi/ubi*_*; do echo "${d##*/} $(cat $d/name) $(cat $d/type) '
@@ -349,15 +364,60 @@ class Flash:
                 fail('system_a, with Fire OS in it, is marked as damaged; nothing was written')
         self.vol_a, self.vol_b = vols['system_a'][0], vols['system_b'][0]
         # Asked here, before anything is emptied: without it the root filesystem takes a fifth more room.
-        if u.sh('grep -c "^name *: deflate$" /proc/crypto || true').strip() == '0':
+        if u.sh('grep -c "^name *: deflate$" /proc/crypto || true').strip() in ('', '0'):
             fail('the rescue system cannot write compressed files on this Dot; nothing was written')
-        self.inside_a, self.inside_b = self.starts_with(self.vol_a), self.starts_with(self.vol_b)
+        self.inside_a = self.starts_with(self.vol_a)
+        # The kernel does not read a volume whose last write was cut short: there is nothing whole in it.
+        self.inside_b = self.starts_with(self.vol_b) if vols['system_b'][5] == '0' else ''
         if self.inside_a != SQUASHFS:
             fail('there is no Fire OS in system_a, and TECHO5 takes its Wi-Fi driver from there; nothing was written')
         self.slots = self.read_slots()
 
+    def clear_mounts(self):
+        """Nothing of the flash may be mounted. What an earlier run of this left behind is unmounted."""
+        ours, others = [], []
+        for line in self.u.sh('cat /proc/mounts').splitlines():
+            f = line.split()
+            if f[1] in (MNT, TMP + '/image'):
+                ours.append(f[1])
+            elif f[2] in ('ubifs', 'squashfs'):
+                others.append(f[1])
+        if others:
+            fail("something of the Dot's flash is mounted (%s): unplug it and start again" % ' '.join(others))
+        for at in reversed(ours):
+            self.u.sh('sync; umount %s' % at, 180)
+            note('unmounted %s, left by a run that stopped' % at)
+
+    def check_unlock(self):
+        """Stops unless the unlock is in the flash: an ordinary loader refuses TECHO5's boot image, and the rescue
+        system starts without the unlock too."""
+        tee1, first = '/dev/mtd/' + self.parts['tee1'], '/dev/mtd/' + self.parts['brhgptpl_0']
+        at, end = PRELOADER_AT
+        missing = []
+        if self.read(tee1, ERASE, 4, 'sha256sum').split(' ')[0] != UNLOCK_TEE1:
+            missing.append('tee1')
+        else:
+            # At 0x11000 of block 4, read as a page of 4096 bytes.
+            digest = u_hex(self.read(tee1, 4096, 1, '{ head -c 32; cat > /dev/null; } | od -An -v -tx1', (4 * ERASE + 0x11000) // 4096))
+            if self.read(tee1, ERASE, 1, 'sha256sum', 11).split(' ')[0] != digest:
+                missing.append('the slot loader in tee1')
+        if self.read(first, ERASE, 1, 'tail -c +%d | { head -c %d; cat > /dev/null; } | sha256sum'
+                     % (at + 1, end - at)).split(' ')[0] != UNLOCK_PRELOADER:
+            missing.append('the preloader')
+        if missing:
+            fail("echo-mt8167-installer's unlock is not on this Dot (%s), and without it slot B would not start. Nothing was "
+                 "written. Run that project's unlock first; an update of Amazon's can take it off again" % ' and '.join(missing))
+        note('unlocked')
+
+    def read(self, dev, bs, count, then, skip=0, wait=300):
+        """What a command makes of blocks of the flash. dd's failure does not show in a pipe, and a command fed nothing
+        answers all the same, so this stops unless dd has read every block."""
+        return self.u.sh('dd if=%s bs=%d skip=%d count=%d 2> %s/dd | %s; grep -q "^%d+0 records in" %s/dd || '
+                         '{ echo "%s was not read whole:"; cat %s/dd; exit 1; }'
+                         % (dev, bs, skip, count, TMP, then, count, TMP, dev, TMP), wait)
+
     def starts_with(self, vol):
-        return u_hex(self.u.sh('dd if=/dev/%s bs=4096 count=1 2>/dev/null | head -c 4 | od -An -tx1' % vol))
+        return u_hex(self.read('/dev/' + vol, 4096, 1, '{ head -c 4; cat > /dev/null; } | od -An -tx1'))
 
     def read_slots(self):
         """(slot A's byte, slot B's), as misc has them: the priority below, tries left or "it works" above."""
@@ -369,19 +429,25 @@ class Flash:
 
     @staticmethod
     def chosen(slots):
+        """The slot the preloader starts, or None when misc leaves that open: with the same priority in both it writes
+        the record anew, and a slot with no tries left loses its turn to the other one."""
         a, b = slots
-        return 'a' if (a & 15, a >> 4) > (b & 15, b >> 4) else 'b'
+        if a & 15 == b & 15:
+            return None
+        slot, byte = ('a', a) if a & 15 > b & 15 else ('b', b)
+        return slot if byte >> 4 else None
+
+    def extent(self, name):
+        """(device, block size, how many blocks)."""
+        if name in ('system_a', 'system_b'):
+            return '/dev/' + (self.vol_a if name == 'system_a' else self.vol_b), LEB, LEBS
+        return '/dev/mtd/' + self.parts[name], ERASE, 8 if name == 'misc' else BOOT_BYTES // ERASE
 
     def read_command(self, name):
-        if name == 'system_a':
-            return 'dd if=/dev/%s bs=%d 2>/dev/null' % (self.vol_a, LEB)
-        if name == 'system_b':
-            return 'dd if=/dev/%s bs=%d 2>/dev/null' % (self.vol_b, LEB)
-        n = 8 if name == 'misc' else BOOT_BYTES // ERASE
-        return 'dd if=/dev/mtd/%s bs=%d count=%d 2>/dev/null' % (self.parts[name], ERASE, n)
+        return 'dd if=%s bs=%d count=%d 2>/dev/null' % self.extent(name)
 
     def hash(self, *names):
-        return {n: self.u.sh(self.read_command(n) + ' | sha256sum', 300).split(' ')[0] for n in names}
+        return {n: self.read(*self.extent(n), 'sha256sum').split(' ')[0] for n in names}
 
     def same(self, before, but=()):
         """Stops when a part that a step had no business with is not as it was."""
@@ -394,7 +460,7 @@ class Flash:
         note('%s: as before' % ', '.join(names))
 
     def flash_errors(self):
-        return self.u.sh('dmesg | grep -ciE "ubi.* error|ubifs error|uncorrectable" || true').strip()
+        return self.u.sh('dmesg > %s/dmesg && { grep -ciE "ubi.* error|ubifs error|uncorrectable" %s/dmesg || true; }' % (TMP, TMP)).strip()
 
     # --- the writes
 
@@ -402,6 +468,22 @@ class Flash:
         if self.u.sh('%s volume /dev/%s' % (self.ubi, self.vol_b)).strip() != 'system_b':
             fail('/dev/%s is not system_b' % self.vol_b)
         self.u.sh(': > %s/nothing; %s restore /dev/%s %s/nothing' % (TMP, self.ubi, self.vol_b, TMP), 180)
+
+    def restore_system_b(self, copy):
+        """Fire OS's system_b back from its copy, which is more than half of the Dot's memory: it gets a tmpfs of its own."""
+        size, image = os.path.getsize(copy), TMP + '/image'
+        free = re.search(r'^MemAvailable: +(\d+) kB', self.u.sh('cat /proc/meminfo'), re.M)
+        if not free or int(free[1]) * 1024 < size + (32 << 20):
+            fail('the Dot has not enough memory free for system_b: unplug it, plug it in again and run this again')
+        if self.u.sh('%s volume /dev/%s' % (self.ubi, self.vol_b)).strip() != 'system_b':
+            fail('/dev/%s is not system_b' % self.vol_b)
+        self.u.sh('mkdir -p %s; mount -t tmpfs -o size=%d,mode=0700 tmpfs %s' % (image, size + (4 << 20), image))
+        self.u.put(copy, image + '/system_b.img')
+        self.u.sh('%s restore /dev/%s %s/system_b.img' % (self.ubi, self.vol_b, image), 600)
+        self.u.sh('rm -f %s/system_b.img; umount %s; rmdir %s' % (image, image, image))
+        if self.hash('system_b')['system_b'] != hash_file(copy):
+            fail('system_b does not read back as its copy. The Dot still starts Fire OS from slot A; run this again')
+        note('system_b written, and read back the same')
 
     def mount(self):
         self.u.sh('mount -t ubifs -o noatime,compr=zlib %s:system_b %s' % (self.vol_b.split('_')[0], MNT), 180)
@@ -429,31 +511,68 @@ class Flash:
         want = hash_file(whole)
         self.u.put(whole, TMP + '/boot_b.img')
         os.remove(whole)
-        out = self.u.sh('%s write /dev/mtd/%s 0 %s/boot_b.img; rm -f %s/boot_b.img' % (self.mtd, self.parts['boot_b'], TMP, TMP), 300)
+        out = self.u.sh('%s write /dev/mtd/%s 0 %s/boot_b.img' % (self.mtd, self.parts['boot_b'], TMP), 300)
+        self.u.sh('rm -f %s/boot_b.img' % TMP)
         blocks = out.count('verify=1')
         if blocks != BOOT_BYTES // ERASE or self.hash('boot_b')['boot_b'] != want:
             fail('boot_b does not read back as it was written (%d blocks checked). The Dot still starts Fire OS; '
                  'run this again' % blocks)
         note('boot_b written, and read back the same')
 
+    def misc_page(self):
+        """The page with misc's record in it, as a list of hex bytes."""
+        page = self.u.sh('%s bcb-read-page /dev/mtd/%s %s/page > /dev/null && od -An -v -tx1 %s/page'
+                         % (self.mtd, self.parts['misc'], TMP, TMP)).split()
+        if len(page) != 4096:
+            fail("misc's record does not read whole (%d bytes)" % len(page))
+        return page
+
+    def only_slots_changed(self, before, what):
+        changed = [i for i, (x, y) in enumerate(zip(before, self.misc_page())) if x != y]
+        if not set(changed) <= {0x365, 0x366}:
+            fail('%s changed more of misc than it should (%d bytes). Do not unplug the Dot; please open an issue with '
+                 'this line' % (what, len(changed)))
+
     def select(self, slot):
         """Makes slot the one that starts, and checks that nothing else in misc's record changed."""
         misc = '/dev/mtd/' + self.parts['misc']
-        page = '%s bcb-read-page %s %s/%%s > /dev/null && od -An -v -tx1 %s/%%s' % (self.mtd, misc, TMP, TMP)
-        before = self.u.sh(page % ('before', 'before')).split()
+        before = self.misc_page()
         if slot == 'b' and self.slots[1] >> 4 != WORKS:
             # Fire OS marks its slot as one that works once it is up; TECHO5 does not touch misc. Without the mark the
-            # preloader counts the slot's starts down in misc, and gives the slot up. Slot A is still chosen here.
+            # preloader takes one of the slot's tries at every start, good or not, and with none left it gives the slot
+            # up for good and starts slot A. Slot A is still chosen here.
             self.u.sh('%s bcb-success %s b' % (self.mtd, misc))
         self.u.sh('%s bcb-select %s %s' % (self.mtd, misc, slot))
-        after = self.u.sh(page % ('after', 'after')).split()
-        changed = [i for i in range(max(len(before), len(after))) if before[i:i + 1] != after[i:i + 1]]
         self.slots = self.read_slots()
         if self.chosen(self.slots) != slot or slot == 'b' and self.slots[1] >> 4 != WORKS:
             fail('slot %s was not selected (slot A %02x, slot B %02x)' % ((slot.upper(),) + self.slots))
-        if len(before) != 4096 or not set(changed) <= {0x365, 0x366}:
-            fail('selecting slot %s changed more of misc than it should (%d bytes). Do not unplug the Dot; please open '
-                 'an issue with this line' % (slot.upper(), len(changed)))
+        self.only_slots_changed(before, 'selecting slot ' + slot.upper())
+
+    def restore_slots(self, copy):
+        """The two slots' bytes in misc as its copy has them. The rest of the record stays as it is now."""
+        with open(copy, 'rb') as f:
+            data = f.read()
+        # The record is in one of misc's blocks, and moves to another each time it is written.
+        old = next((data[i + 0x365:i + 0x367] for i in range(0, len(data), ERASE) if data[i + 0x360:i + 0x365] == b'\0ABB\1'), b'')
+        if len(old) != 2 or self.chosen(old) != 'a':
+            note('misc: slot A selected; its copy does not say that slot A starts, so nothing is taken from it')
+            return
+        before = self.misc_page()
+        page = bytearray(int(x, 16) for x in before)
+        page[0x365:0x367] = old
+        local = copy + '.page'
+        with open(local, 'wb') as f:
+            f.write(page)
+        try:
+            self.u.put(local, TMP + '/new-page')
+        finally:
+            os.remove(local)
+        self.u.sh('%s bcb-write-page /dev/mtd/%s %s/new-page' % (self.mtd, self.parts['misc'], TMP))
+        self.slots = self.read_slots()
+        if self.slots != tuple(old):
+            fail('misc does not have the slots of its copy (slot A %02x, slot B %02x)' % self.slots)
+        self.only_slots_changed(before, 'putting the slots back')
+        note('misc: slot A %02x, slot B %02x, as in its copy' % self.slots)
 
 
 def u_hex(od):
@@ -475,18 +594,19 @@ def idme_serial(data):
     return ''
 
 
-def unit_id(u):
+def unit_id(u, flash):
     """The Dot's serial number, or what stands for it. The rescue system gives every unit the same one, so it is read
     where the loader keeps it, in whichever block of idme_nand is in use."""
     n = u.sh("sed -n 's/^\\(mtd[0-9]*\\): .* \"idme_nand\"$/\\1/p' /proc/mtd").strip()
     if not re.match(r'^mtd\d+$', n):
         fail('this Dot has no idme_nand partition to tell it by; nothing was written')
     for block in range(8):
+        # A block that does not read is passed over: the serial number may be in another.
         head = u.sh('dd if=/dev/mtd/%s bs=%d skip=%d count=1 2>/dev/null | head -c 1024 | od -An -v -tx1' % (n, ERASE, block))
         serial = idme_serial(bytes.fromhex(u_hex(head)))
         if re.match(r'^[A-Za-z0-9]{8,32}$', serial):
             return serial, True
-    return 'crumpet-' + u.sh('dd if=/dev/mtd/%s bs=%d 2>/dev/null | sha256sum' % (n, ERASE), 120)[:12], False
+    return 'crumpet-' + flash.read('/dev/mtd/' + n, ERASE, 8, 'sha256sum')[:12], False
 
 
 def back_up(u, flash, folder):
@@ -686,12 +806,14 @@ def is_techo5_boot(image):
 
 def switch_slot(u, flash, slot, work):
     names = {'a': 'Fire OS', 'b': 'TECHO5'}
-    if flash.chosen(flash.slots) == slot:
-        print('\nSlot %s, with %s, is the one that starts already. Unplug the Dot and plug it in again.' % (slot.upper(), names[slot]))
-        return
     if slot == 'a' and flash.slots[0] >> 4 == 0:
         fail('slot A is marked as one that does not start; nothing was written')
+    # A slot B that still has its tries counted starts now, and not for long: it is selected again, with the mark.
+    if flash.chosen(flash.slots) == slot and (slot == 'a' or flash.slots[1] >> 4 == WORKS):
+        print('\nSlot %s, with %s, is the one that starts already. Unplug the Dot and plug it in again.' % (slot.upper(), names[slot]))
+        return
     if slot == 'b':
+        flash.check_unlock()
         os.makedirs(work, exist_ok=True)
         copy = os.path.join(work, 'crumpet-boot_b.img')
         u.get(flash.read_command('boot_b'), copy, BOOT_BYTES, flash.hash('boot_b')['boot_b'])
@@ -705,6 +827,57 @@ def switch_slot(u, flash, slot, work):
     if slot == 'a' and flash.inside_b == UBIFS:
         print("Amazon's updates go to the slot that is not running, which is TECHO5's. Unless the unlock blocked them, keep\n"
               'Fire OS off the network, or an update may write over TECHO5.')
+
+
+def copies_of_fire_os(folder):
+    """{part: its copy} from before TECHO5. Copies made later have the time in their name, and come after the first."""
+    def looks(name, data):
+        return data[:4] == b'hsqs' if name == 'system_b' else name == 'misc' or data[:8] == b'ANDROID!' and not is_techo5_boot(data)
+    out = {}
+    for name, size in (('system_b', LEBS * LEB), ('boot_b', BOOT_BYTES), ('misc', 8 * ERASE)):
+        dated = sorted(f for f in (os.listdir(folder) if os.path.isdir(folder) else ()) if re.match(name + r'-\d{8}-\d{6}\.img$', f))
+        for path in (os.path.join(folder, f) for f in [name + '.img'] + dated):
+            if os.path.exists(path) and os.path.getsize(path) == size:
+                with open(path, 'rb') as f:
+                    if looks(name, f.read()):
+                        out[name] = path
+                        break
+        else:
+            fail("%s has no whole copy of Fire OS's %s; nothing was written. The installer only makes one of a Dot that still "
+                 'has it. The full backup of the unlock has it too' % (folder, name))
+    return out
+
+
+def restore(u, flash, a):
+    """Slot B and misc as they were before the first install, from the copies it made. Slot A is only read."""
+    folder = os.path.join(a.backups, unit_id(u, flash)[0])
+    copies = copies_of_fire_os(folder)
+    for name in copies:
+        note('%s from %s' % (name, copies[name]))
+    if flash.slots[0] >> 4 == 0:
+        fail('slot A is marked as one that does not start; nothing was written')
+    confirm(a.force, ['system_b and boot_b are written over with the copies above. The TECHO5 on this Dot goes, with its settings.',
+                      'Fire OS, in slot A, is not touched, and is what starts. Do not unplug the Dot until this says so.'])
+    errors = flash.flash_errors()
+    if flash.chosen(flash.slots) != 'a':
+        step('slot A selected')
+        flash.select('a')
+    before = flash.hash('boot_a', 'system_a')
+    step('system_b')
+    flash.restore_system_b(copies['system_b'])
+    step('boot_b')
+    flash.write_boot_b(copies['boot_b'])
+    step('misc')
+    flash.restore_slots(copies['misc'])
+    flash.same(before)
+    if flash.flash_errors() != errors:
+        fail("the Dot's flash reported errors on the way (dmesg on the Dot has them). It still starts Fire OS from slot A")
+    u.sh('rm -rf %s; sync' % TMP)
+    print('\nDone: slot B is as it was before TECHO5. Unplug the Dot and plug it in again, with no button held: it starts Fire OS.')
+
+
+WIRES = ('Leave the USB wires on the board until TECHO5 has started once. Slot B is marked as one that works, so the Dot does not go\n'
+         'back to Fire OS by itself if TECHO5 does not start: --select a does that, over those wires.')
 
 
 def main():
@@ -724,6 +897,7 @@ def main():
                     help='with --inputs: take the packages in it as they are, whatever versions the list names')
     ap.add_argument('--dry-run', action='store_true', help='download, checks, copies and boot image; write nothing on the Dot')
     ap.add_argument('--select', choices=('a', 'b'), help='only choose what starts: a is Fire OS, b the TECHO5 installed before')
+    ap.add_argument('--restore', action='store_true', help='put system_b, boot_b and misc back from the copies in backups/<serial>')
     ap.add_argument('--force', action='store_true', help='do not ask before erasing')
     ap.add_argument('--no-wait', action='store_true', help='do not watch the first start on the USB console')
     ap.add_argument('--python', help="a Python with pyusb, when echo-mt8167-installer's own is not in its folder")
@@ -733,6 +907,8 @@ def main():
     a = ap.parse_args()
     if a.no_wifi and (a.wifi or a.wifi_passphrase_file):
         fail('--no-wifi and --wifi do not go together')
+    if sum((bool(a.select), a.restore, a.dry_run)) > 1:
+        fail('--select, --restore and --dry-run do not go together')
     check_let_add(a, **{'--key-file': a.key_file})
     need(a.adb, 'install the Android platform tools (adb)')
 
@@ -741,11 +917,15 @@ def main():
     u = Rescue(a.adb)
     python = None if u.up() else usb_python(a.mt8167, a.python)
     flash = Flash(u, tools)
-    if a.select:
+    if a.select or a.restore:
         step("the rescue system, in the Dot's memory")
         enter_rescue(a, u, image, enter, python)
-        flash.survey()
-        switch_slot(u, flash, a.select, a.work)
+        # The way back to Fire OS asks nothing of slot B.
+        flash.survey(('boot_a',) if a.select == 'a' else ('boot_a', 'boot_b'))
+        if a.restore:
+            restore(u, flash, a)
+        else:
+            switch_slot(u, flash, a.select, a.work)
         return
     ssh_key = read_pubkey(a.ssh_key) if a.ssh_key else None
     name = ask_name(a.name, 'Echo Dot') if not a.dry_run or a.name else None
@@ -763,15 +943,20 @@ def main():
 
     step('the Dot')
     flash.survey()
-    serial, known = unit_id(u)
+    flash.check_unlock()
+    serial, known = unit_id(u, flash)
     starts = flash.chosen(flash.slots)
-    note('%s; slot %s starts; Fire OS in system_a, %s in system_b' % (serial, starts.upper(), {
-        SQUASHFS: 'Fire OS', UBIFS: 'TECHO5'}.get(flash.inside_b, 'nothing')))
+    note('%s; %s; Fire OS in system_a, %s in system_b' % (
+        serial, 'slot %s starts' % starts.upper() if starts else 'neither slot is clearly the one that starts',
+        {SQUASHFS: 'Fire OS', UBIFS: 'TECHO5'}.get(flash.inside_b, 'nothing whole')))
+    if flash.slots[0] >> 4 == 0:
+        fail('slot A is marked as one that does not start, so there would be no way back to Fire OS; nothing was written')
+    if starts is None:
+        fail('misc does not say which slot starts (slot A %02x, slot B %02x); nothing was written. Run this with --select a, '
+             'see that Fire OS starts, and then install' % flash.slots)
     if starts == 'b' and flash.inside_b == SQUASHFS:
         fail('this Dot starts Fire OS from slot B, which is where TECHO5 goes; nothing was written. Fire OS has to '
              'start from slot A first (--select a, if the one in slot A is good)')
-    if flash.slots[0] >> 4 == 0:
-        fail('slot A is marked as one that does not start, so there would be no way back to Fire OS; nothing was written')
 
     folder = os.path.join(a.backups, serial)
     step('copies to %s' % folder)
@@ -787,8 +972,9 @@ def main():
 
     lines = ['system_b is emptied and boot_b replaced. %s' % (
         "The TECHO5 on this Dot goes, with its settings and Wi-Fi." if flash.inside_b == UBIFS else
-        'They are Fire OS\'s spare copy; the copies made above are the way to have them back.')]
+        'They are Fire OS\'s spare copy; --restore puts them back from the copies made above.')]
     lines.append('Fire OS itself, in slot A, is not touched. Do not unplug the Dot until this says so.')
+    lines.append(WIRES.replace('\n', '\n   '))
     confirm(a.force, lines)
 
     settings = [(STATE + '/name', name)]
@@ -822,7 +1008,7 @@ def main():
     u.sh('rm -rf %s; sync' % TMP)
     shutil.rmtree(os.path.join(a.work, 'crumpet-pieces'), ignore_errors=True)
 
-    print('\nInstalled. Unplug the Dot and plug it in again, with no button held.')
+    print('\nInstalled. Unplug the Dot and plug it in again, with no button held.\n' + WIRES)
     healthy = None
     if known and not a.no_wait:
         check_serial_access(must=False)
@@ -844,7 +1030,8 @@ def main():
     else:
         print("Home Assistant finds '%s' under Settings, Devices & services. When it asks for the key:\n\n    %s\n\n"
               '(also in %s)' % (name, key, key_file))
-    print("Back to Fire OS at any time: this script with --select a, and --select b to return.")
+    print("Back to Fire OS at any time: this script with --select a, and --select b to return.\n"
+          'It needs the USB wires on the board.')
 
 
 if __name__ == '__main__':

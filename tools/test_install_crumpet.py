@@ -36,7 +36,8 @@ spec.loader.exec_module(ic)
 
 LINUX = sys.platform.startswith('linux')
 SERIAL = 'G0TESTDOT0000001'
-PARTS = {'misc': 'mtd9', 'boot_a': 'mtd13', 'boot_b': 'mtd15', 'userdata': 'mtd17', 'idme_nand': 'mtd6'}
+PARTS = {'misc': 'mtd9', 'boot_a': 'mtd13', 'boot_b': 'mtd15', 'userdata': 'mtd17', 'idme_nand': 'mtd6',
+         'brhgptpl_0': 'mtd0', 'tee1': 'mtd12'}
 
 # What runs as adb: `devices`, and shell, push and exec-out with the Dot's paths led into its folder.
 ADB = r'''
@@ -98,7 +99,17 @@ part = dev[len(root):]
 data = bytearray(open(dev, 'rb').read())
 if verb.startswith('bcb-') and part != '/dev/mtd/mtd9':
     sys.exit('not misc: ' + part)
-if verb == 'bcb-status':
+if verb == 'check':
+    assert rest == ['0', str(len(data))], rest
+    if fault('bad-block-' + part[-5:]):
+        sys.stderr.write('mtdtool: bad block at 0x40000 (erase block 0x40000)\n')
+        sys.exit(1)
+elif verb == 'bcb-write-page':
+    new = open(rest[0], 'rb').read()
+    assert len(new) == 4096 and new[0x360:0x365] == b'\0ABB\1'
+    data[:4096] = new
+    open(dev, 'wb').write(data)
+elif verb == 'bcb-status':
     print('record_block=0 slot_a=%02x slot_b=%02x' % (data[0x365], data[0x366]))
 elif verb == 'bcb-read-page':
     open(rest[0], 'wb').write(data[:4096])
@@ -119,6 +130,9 @@ elif verb == 'bcb-select':
 elif verb == 'write':
     if part != '/dev/mtd/mtd15' or rest[0] != '0':
         sys.exit('refused: ' + part)
+    if fault('write-fails'):
+        sys.stderr.write('mtdtool: MEMERASE: Input/output error\n')
+        sys.exit(1)
     new = open(rest[1], 'rb').read()
     data[:len(new)] = new
     if fault('boot-byte'):
@@ -146,9 +160,9 @@ elif a[0] == 'volume':
     print(open(root + '/sys/class/ubi/' + os.path.basename(a[1]) + '/name').read().strip())
 elif a[0] == 'restore':
     assert a[1] == root + '/dev/ubi1_1', a
-    assert os.path.getsize(a[2]) == 0 and 'ubifs' not in open(root + '/proc/mounts').read()
-    n = os.path.getsize(a[1])
-    open(a[1], 'wb').write(b'\xff' * n)
+    assert 'ubifs' not in open(root + '/proc/mounts').read()
+    n, new = os.path.getsize(a[1]), open(a[2], 'rb').read()
+    open(a[1], 'wb').write(new + b'\xff' * (n - len(new)))
     shutil.rmtree(root + '/volume_b', ignore_errors=True)
     open(root + '/sys/class/ubi/ubi1_1/upd_marker', 'w').write('0')
     print('system_b: verified 0 image bytes')
@@ -161,6 +175,11 @@ MOUNT = r'''
 import os, sys
 root = os.environ['FAKE_DOT']
 a = sys.argv[1:]
+if a[:2] == ['-t', 'tmpfs']:
+    size = int(a[3].split(',')[0][5:])
+    assert a[5] == root + '/tmp/techo5-install/image' and size > os.path.getsize(root + '/dev/ubi1_1'), a
+    open(root + '/proc/mounts', 'a').write('tmpfs /tmp/techo5-install/image tmpfs rw 0 0\n')
+    sys.exit(0)
 assert a[:3] == ['-t', 'ubifs', '-o'] and a[4] == 'ubi1:system_b' and a[5] == root + '/mnt/techo5', a
 ro = a[3] == 'ro'
 assert ro or a[3] == 'noatime,compr=zlib', a
@@ -180,6 +199,12 @@ UMOUNT = r'''
 import os, sys
 root = os.environ['FAKE_DOT']
 at = root + '/mnt/techo5'
+if sys.argv[1:] == [root + '/tmp/techo5-install/image']:
+    assert 'tmpfs' in open(root + '/proc/mounts').read()
+    for f in os.listdir(sys.argv[1]):
+        os.remove(sys.argv[1] + '/' + f)
+    open(root + '/proc/mounts', 'w').write('rootfs / rootfs rw 0 0\n')
+    sys.exit(0)
 assert sys.argv[1:] == [at] and 'ubifs' in open(root + '/proc/mounts').read()
 os.rename(at, root + '/volume_b')
 os.mkdir(at)
@@ -240,14 +265,29 @@ def idme(serial):
     return blank * 3 + (b'beefdeed2.1\0' + struct.pack('<I', 4) + records).ljust(262144, b'\0') + blank * 4
 
 
+# An unlocked bootchain, in shape: what the installer looks at, and other bytes round it.
+_head, _stage, _code = b'atf' * 349525 + b'!', b's' * 262144, b'preloader' * 16628 + b'....'[:149648 - 9 * 16628]
+TEE1 = b''.join((_head, (b'4' * 0x11000 + hashlib.sha256(_stage).digest()).ljust(262144, b'4'), b'5' * 6 * 262144, _stage,
+                 b'\xff' * 8 * 262144))
+PRELOADER = b''.join((b'BRLYT'.ljust(0x8000, b'\0'), _code, b'x' * (262144 - 0x2c890)))
+
+
 class Dot:
     """The made-up Dot: its flash and what it answers, as files in one folder."""
 
     def __init__(self, folder, lebs=4, boot_bytes=8 * 262144, boot_a=None, boot_b=None, system_a=None, system_b=None,
-                 misc=None):
+                 misc=None, tee1=None, preloader=None):
         self.root = r = os.path.realpath(folder)
         for d in ('bin', 'faults', 'mnt/techo5', 'tmp', 'proc', 'dev/mtd'):
             os.makedirs(os.path.join(r, d))
+        # dd, with a device that does not read: the one the fault names.
+        write(os.path.join(r, 'bin/dd'), '''#!/bin/sh
+bad=$(cat "$FAKE_DOT/faults/unreadable" 2>/dev/null)
+case "$bad:$*" in :*) ;; *"$bad "*) echo "dd: $bad: I/O error" >&2; exit 1 ;; esac
+PATH=${PATH#*:} exec dd "$@"
+''')
+        os.chmod(os.path.join(r, 'bin/dd'), 0o755)
+        write(r + '/proc/meminfo', 'MemTotal:         233000 kB\nMemAvailable:     190000 kB\n')
         for name, body in (('mount', MOUNT), ('umount', UMOUNT)):
             script(os.path.join(r, 'bin', name), body)
         for name, body in (('getprop', 'grep "^$1=" "$FAKE_DOT/props" | cut -d= -f2'), ('id', 'echo 0'),
@@ -261,7 +301,7 @@ class Dot:
         write(r + '/proc/mounts', 'rootfs / rootfs rw 0 0\n')
         write(r + '/proc/crypto', 'name         : deflate\ndriver       : deflate-generic\n\nname         : lzo\n')
         write(r + '/proc/mtd', 'dev:    size   erasesize  name\n' + ''.join('%s: %08x 00040000 "%s"\n' % (dev, {
-            'misc': 2097152, 'userdata': 0x1bf80000, 'idme_nand': 2097152}.get(name, 15990784), name)
+            'misc': 2097152, 'userdata': 0x1bf80000, 'idme_nand': 2097152, 'brhgptpl_0': 262144, 'tee1': 5242880}.get(name, 15990784), name)
             for name, dev in PARTS.items()))
         for name, dev in PARTS.items():
             write('%s/sys/class/mtd/%s/name' % (r, dev), name)
@@ -270,6 +310,7 @@ class Dot:
         record[0x360:0x367] = b'\0ABB\1\x8f\x8e'
         for name, data in (('misc', misc or bytes(record)), ('idme_nand', idme(SERIAL)),
                            ('boot_a', boot_a or boot_image(b'fire os a').ljust(boot_bytes, b'\xff')),
+                           ('tee1', tee1 or TEE1), ('brhgptpl_0', preloader or PRELOADER),
                            ('boot_b', boot_b or boot_image(b'fire os b').ljust(boot_bytes, b'\xff'))):
             write(self.part(name), data)
         for n, data in enumerate((system_a or b'hsqs' + b'A' * 5000, system_b or b'hsqs' + b'B' * 5000)):
@@ -366,6 +407,8 @@ class Bench(unittest.TestCase):
             self.built.append(read(boot_a))
             write(out, OUR_BOOT)
         patches = [mock.patch.dict(os.environ, {'TECHO5_NO_PROMPT': '1'}), mock.patch.object(ic, 'LEBS', 4),
+                   mock.patch.object(ic, 'UNLOCK_TEE1', hashlib.sha256(TEE1[:4 * 262144]).hexdigest()),
+                   mock.patch.object(ic, 'UNLOCK_PRELOADER', hashlib.sha256(PRELOADER[0x8000:0x2c890]).hexdigest()),
                    mock.patch.object(ic, 'BOOT_BYTES', 8 * ic.ERASE), mock.patch.object(ic, 'PIECE', 8000),
                    mock.patch.object(ic, 'usb_python', lambda folder, given: sys.executable),
                    mock.patch.object(ic, 'build_boot_image', build), mock.patch.object(ic.time, 'sleep', lambda s: None),
@@ -389,7 +432,7 @@ class Bench(unittest.TestCase):
         """(what it printed, why it stopped or None)."""
         cmd = ['install-crumpet.py', '--mt8167', self.mt8167, '--adb', self.adb, '--backups', self.tmp + '/backups',
                '--work', self.tmp + '/work'] + list(args)
-        if '--select' not in args:
+        if '--select' not in args and '--restore' not in args:
             cmd += ['--rootfs', self.rootfs, '--inputs', self.tmp, '--no-wait'] + (['--name', name] if name else [])
             cmd += ['--wifi', 'Casa ñ', '--wifi-passphrase-file', self.tmp + '/pass'] if wifi else []
         out = io.StringIO()
@@ -544,7 +587,30 @@ class Install(Bench):
     def test_an_emptying_cut_short_is_not_in_the_way(self):
         d = self.dot()
         write(d.root + '/sys/class/ubi/ubi1_1/upd_marker', '1\n')
-        self.assertIsNone(self.run_installer('--force')[1])
+        read_ = ic.Flash.starts_with
+
+        def starts_with(flash, vol):
+            self.assertEqual(vol, 'ubi1_0')  # the kernel refuses to read the other
+            return read_(flash, vol)
+        with mock.patch.object(ic.Flash, 'starts_with', starts_with):
+            self.assertIsNone(self.run_installer('--force')[1])
+
+    def test_stopped_with_system_b_mounted_and_again(self):
+        d = self.dot()
+        with mock.patch.object(ic, 'check_files', side_effect=techo5lib.Fail('stopped here')):
+            self.assertEqual(self.run_installer('--force')[1], 'stopped here')
+        self.assertIn('ubifs', read(d.root + '/proc/mounts').decode())
+        out, stopped = self.run_installer('--force')
+        self.assertIsNone(stopped, out)
+        self.assertIn('unmounted /mnt/techo5', out)
+        self.assertEqual(d.slots(), (0x8e, 0x8f))
+
+    def test_it_says_to_leave_the_wires_on(self):
+        self.dot()
+        with mock.patch.object(techo5lib, 'interactive', lambda: True), mock.patch('builtins.input', lambda q: 'ERASE'):
+            out, stopped = self.run_installer()
+        self.assertIsNone(stopped, out)
+        self.assertEqual(out.count('Leave the USB wires on'), 2)
 
     def test_home_assistant_adds_it(self):
         d = self.dot()
@@ -578,9 +644,9 @@ class Install(Bench):
 
     def test_a_dot_that_does_not_know_its_serial(self):
         d = self.dot()
-        write(d.part('idme_nand'), b'idme' * 65536)
+        write(d.part('idme_nand'), b'idme' * 524288)
         self.assertIsNone(self.run_installer('--force')[1])
-        self.assertEqual(os.listdir(self.tmp + '/backups'), ['crumpet-' + hashlib.sha256(b'idme' * 65536).hexdigest()[:12]])
+        self.assertEqual(os.listdir(self.tmp + '/backups'), ['crumpet-' + hashlib.sha256(b'idme' * 524288).hexdigest()[:12]])
 
 
 @unittest.skipUnless(LINUX, 'needs a Linux shell')
@@ -647,9 +713,49 @@ class Stops(Bench):
         write(d.root + '/proc/mounts', 'ubi1:userdata /data ubifs rw 0 0\n')
         self.stops(d, 'is mounted')
 
+    def test_no_unlock(self):
+        stock = b'z' * len(TEE1)
+        stage = bytearray(TEE1)
+        stage[11 * 262144 + 9] ^= 1
+        for name, kw, words in (('none', dict(tee1=stock, preloader=b'z' * 262144), '(tee1 and the preloader)'),
+                                ('tee1', dict(tee1=stock), '(tee1)'), ('stage', dict(tee1=bytes(stage)), '(the slot loader in tee1)'),
+                                ('preloader', dict(preloader=b'z' * 262144), '(the preloader)')):
+            for args in (('--force',), ('--force', '--dry-run'), ('--select', 'b')):
+                self.stops(self.dot(name + args[-1], **kw), words, args=args)
+
+    def test_a_bad_block_in_a_boot_slot(self):
+        for part, name in (('mtd13', 'boot_a'), ('mtd15', 'boot_b')):
+            d = self.dot(name)
+            d.fault('bad-block-' + part)
+            self.assertIn('bad block at 0x40000', self.stops(d, name + ' cannot be used'))
+
+    def test_a_part_that_does_not_read(self):
+        for n, dev in enumerate(('/dev/ubi1_0', '/dev/ubi1_1', '/dev/mtd/mtd0', '/dev/mtd/mtd9', '/dev/mtd/mtd12', '/dev/mtd/mtd13',
+                                 '/dev/mtd/mtd15')):
+            d = self.dot('dot%d' % n)
+            d.fault('unreadable', dev)
+            self.stops(d, dev + ' was not read whole')
+
+    def test_a_part_that_stops_reading(self):
+        d = self.dot()
+        select = ic.Flash.write_boot_b
+
+        def then_unreadable(flash, image):
+            select(flash, image)
+            d.fault('unreadable', '/dev/ubi1_0')
+        with mock.patch.object(ic.Flash, 'write_boot_b', then_unreadable):
+            self.stops(d, 'was not read whole', untouched=False)
+        self.assertEqual(d.slots(), (0x8f, 0x8e))
+
+    def test_a_write_that_fails_says_why(self):
+        d = self.dot()
+        d.fault('write-fails')
+        self.stops(d, 'MEMERASE', untouched=False)
+        self.assertEqual(d.slots(), (0x8f, 0x8e))
+
     def test_slots_it_must_not_take(self):
-        for name, a, b, words in (('b', 0x8e, 0x8f, 'starts Fire OS from slot B'), ('same', 0x8f, 0x8f, 'from slot B'),
-                                  ('dead', 0x0f, 0x8e, 'no way back')):
+        for name, a, b, words in (('b', 0x8e, 0x8f, 'starts Fire OS from slot B'), ('same', 0x8f, 0x8f, 'which slot starts'),
+                                  ('dead', 0x0f, 0x8e, 'no way back'), ('spent', 0x8e, 0x0f, 'which slot starts')):
             d = self.dot(name)
             misc = bytearray(read(d.part('misc')))
             misc[0x365:0x367] = bytes((a, b))
@@ -760,6 +866,93 @@ class Select(Bench):
         write(d.part('boot_b'), boot_image(b'fire os b').ljust(ic.BOOT_BYTES, b'\xff'))
         self.assertIn('no whole TECHO5', self.run_installer('--select', 'b')[1])
         self.assertEqual(d.slots(), (0x8f, 0x8e))
+
+    def test_slots_that_only_look_selected(self):
+        for name, slot, a, b in (('spent', 'b', 0x8e, 0x0f), ('same', 'b', 0x8f, 0x8f), ('same', 'a', 0x8f, 0x8f), ('counted', 'b', 0x8e, 0x3f)):
+            d = self.dot(name + slot)
+            self.assertIsNone(self.run_installer('--force')[1])
+            misc = bytearray(read(d.part('misc')))
+            misc[0x365:0x367] = bytes((a, b))
+            write(d.part('misc'), bytes(misc))
+            write(d.root + '/state', 'fastboot')
+            out, stopped = self.run_installer('--select', slot)
+            self.assertIsNone(stopped, out)
+            self.assertNotIn('already', out)
+            self.assertEqual(d.slots(), (0x8f, 0x8e) if slot == 'a' else (0x8e, 0x8f))
+
+    def test_a_bad_block_in_boot_b_does_not_keep_fire_os_away(self):
+        d = self.dot()
+        self.run_installer('--force')
+        d.fault('bad-block-mtd15')
+        write(d.root + '/state', 'fastboot')
+        self.assertIsNone(self.run_installer('--select', 'a')[1])
+        self.assertEqual(d.slots(), (0x8f, 0x8e))
+
+
+@unittest.skipUnless(LINUX, 'needs a Linux shell')
+class Restore(Bench):
+    def installed(self, name='dot', b=0x7e, **kw):
+        d = self.dot(name, **kw)
+        misc = bytearray(read(d.part('misc')))
+        misc[0x366] = b
+        write(d.part('misc'), bytes(misc))
+        before = d.fingerprint()
+        out, stopped = self.run_installer('--force')
+        self.assertIsNone(stopped, out)
+        self.assertNotEqual(d.fingerprint(), before)
+        write(d.root + '/state', 'fastboot')
+        return d, before
+
+    def test_everything_as_it_was(self):
+        d, before = self.installed()
+        write(d.root + '/commands', '')
+        out, stopped = self.run_installer('--restore', '--force')
+        self.assertIsNone(stopped, out)
+        self.assertEqual(d.fingerprint(), before)
+        self.assertEqual(d.slots(), (0x8f, 0x7e))
+        commands = read(d.root + '/commands').decode()
+        self.assertLess(commands.index('bcb-select'), commands.index('restore /dev/ubi1_1'))
+        self.assertEqual([f for f in os.listdir(self.backup('')) if f.endswith(('.page', '.whole'))], [])
+        # And TECHO5 goes on again after it.
+        write(d.root + '/state', 'fastboot')
+        self.assertIsNone(self.run_installer('--force')[1])
+        self.assertEqual(d.slots(), (0x8e, 0x8f))
+
+    def test_after_installing_twice(self):
+        d, before = self.installed()
+        self.assertIsNone(self.run_installer('--force')[1])
+        self.assertIsNone(self.run_installer('--restore', '--force')[1])
+        self.assertEqual(d.fingerprint(), before)
+
+    def test_it_asks_first(self):
+        d, _ = self.installed()
+        now = d.fingerprint()
+        self.assertIn('--force', self.run_installer('--restore')[1])
+        self.assertEqual(d.fingerprint(), now)
+
+    def test_copies_that_are_not_there_or_not_fire_os(self):
+        d, _ = self.installed()
+        now = d.fingerprint()
+        for name, data in (('boot_b', OUR_BOOT.ljust(8 * 262144, b'\xff')), ('system_b', bytes.fromhex('31181006').ljust(4 * ic.LEB, b'\0')),
+                           ('misc', b'short')):
+            good = read(self.backup(name + '.img'))
+            write(self.backup(name + '.img'), data)
+            self.assertIn("no whole copy of Fire OS's " + name, self.run_installer('--restore', '--force')[1])
+            os.remove(self.backup(name + '.img'))
+            self.assertIn("no whole copy of Fire OS's " + name, self.run_installer('--restore', '--force')[1])
+            write(self.backup(name + '.img'), good)
+        self.assertEqual(d.fingerprint(), now)
+
+    def test_too_little_memory(self):
+        d, _ = self.installed()
+        write(d.root + '/proc/meminfo', 'MemAvailable:   20000 kB\n')
+        self.assertIn('memory', self.run_installer('--restore', '--force')[1])
+        self.assertEqual(d.slots(), (0x8f, 0x8e))
+
+    def test_not_with_the_others(self):
+        self.dot()
+        self.assertIn('do not go together', self.run_installer('--restore', '--dry-run')[1])
+
 
 
 class UnlockFolder(unittest.TestCase):
@@ -905,7 +1098,8 @@ class Identity(unittest.TestCase):
 
 class Slots(unittest.TestCase):
     def test_which_one_starts(self):
-        for a, b, want in ((0x8f, 0x8e, 'a'), (0x8e, 0x8f, 'b'), (0x7e, 0x7f, 'b'), (0x8f, 0x7f, 'a'), (0x8f, 0x8f, 'b')):
+        for a, b, want in ((0x8f, 0x8e, 'a'), (0x8e, 0x8f, 'b'), (0x7e, 0x7f, 'b'), (0x8e, 0x3f, 'b'),
+                           (0x8f, 0x7f, None), (0x8f, 0x8f, None), (0x8e, 0x0f, None), (0x0f, 0x8e, None), (0x00, 0x00, None)):
             self.assertEqual(ic.Flash.chosen((a, b)), want, (a, b))
 
     def test_our_boot_image_is_told_from_another(self):

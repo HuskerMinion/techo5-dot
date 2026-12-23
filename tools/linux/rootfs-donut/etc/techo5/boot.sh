@@ -116,6 +116,14 @@ echo 7 4 1 7 > /proc/sys/kernel/printk
 say() { echo "techo5-donut boot: $*"; }
 say "slot $($BB cat /run/techo5/slot 2>/dev/null) release $($BB cat /etc/techo5-release 2>/dev/null)${CRUMPET:+ on crumpet}"
 
+# The 2019 Dot 3's mute latch reports its state on GPIO 108 (the kernel's gpio-privacy driver). Started from
+# flash, that pin has the chip's pull-up on, which the latch cannot pull down: the button cuts the microphones
+# and lights its own LED, but the kernel, and so the daemon, never hears of it. Off, the pin follows the latch.
+if [ -n "$CRUMPET" ]; then
+	PINS=/sys/devices/platform/soc/1000b000.pinctrl/mt_gpio
+	{ echo "pullen 108 0" > $PINS; } 2>/dev/null || say "mute: GPIO 108's pull-up is still on"
+fi
+
 # mount_system: Fire OS's system, read-only at /android; umount_system lets go of it. On the 2019 Dot 3 it
 # is a SquashFS on a UBI volume, which a ubiblock device (echod's own, cmd/internal/ubiblock) lets us mount
 # and leave as it was.

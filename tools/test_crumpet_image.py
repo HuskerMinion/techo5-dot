@@ -140,6 +140,13 @@ class Scripts(unittest.TestCase):
             self.assertLess(s.index(flag), mount, flag)
         self.assertGreater(s.index('> /run/techo5/inplace'), mount)
 
+    def test_the_mute_latch_is_heard(self):
+        s = self.boot_sh
+        pull = s.index('echo "pullen 108 0"')
+        self.assertLess(s.rindex('if [ -n "$CRUMPET" ]', 0, pull), pull)
+        self.assertNotIn('\nfi\n', s[s.rindex('if [ -n "$CRUMPET" ]', 0, pull):pull])
+        self.assertLess(s.index('mount -t sysfs'), pull)
+
     def test_rescue_finds_the_wpa_supplicant_boot_sh_keeps(self):
         self.assertEqual(build.RESCUE_NET, '/data/techo5-store/techo5/rescue-net')
         keep = self.boot_sh[self.boot_sh.index('keep_rescue_net() {'):]

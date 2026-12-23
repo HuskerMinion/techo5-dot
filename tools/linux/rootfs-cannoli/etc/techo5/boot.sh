@@ -146,8 +146,9 @@ mounted /data || $BB mount -t ubifs -o noatime ubi0:userdata /data 2>/dev/null
 mounted /data && $BB mkdir -p /data/techo5-linux
 say "userdata $([ -d /data/techo5-linux ] && echo mounted || echo unavailable)"
 # The boot light: the kernel's own ring animation, until echod turns it off. echod writes ring-dark if every
-# ring effect is None. The light moves in the order in which the LEDs are turned on.
-if [ ! -e /data/techo5-linux/ring-dark ]; then
+# ring effect is None. The light moves in the order in which the LEDs are turned on. A Dot waiting to be set up
+# (firstrun) shows it either way, as echod's own startup light does.
+if [ ! -e /data/techo5-linux/ring-dark ] || [ -e /data/misc/echolocal/firstrun ]; then
 	for led in 0 1 2 3 4 5 6 7 8 9 10 11; do
 		trigger=$(echo /sys/class/leds/*ledmod_$led/trigger)
 		$BB grep -q boot-anim "$trigger" 2>/dev/null && echo boot-anim > "$trigger"

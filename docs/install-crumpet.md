@@ -70,6 +70,6 @@ slot's files and take no room.
 ## Not done yet
 
 - `install-crumpet.py`.
-- Bluetooth audio: the modules have to be built for the 32-bit kernel.
-- Not tested: Spotify Connect, AirPlay, the Bluetooth proxy, and a rollback on the unit itself (it was tried in a
+- Bluetooth was tried on one unit, on Fire OS 6.5.6.5's kernel: music from a phone, and setup over Bluetooth.
+- Not tested: Spotify Connect, AirPlay, playing to a Bluetooth speaker, and a rollback on the unit itself (it was tried in a
   container).

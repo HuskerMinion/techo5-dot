@@ -147,6 +147,15 @@ mkdir -p build/bt-modules && cp /tmp/techo5-donut-kernel/modules/*.ko build/bt-m
 bash tools/linux/build-wpa-supplicant.sh  # -> build/wpa_supplicant/wpa_supplicant
 ```
 
+The 2019 Echo Dot 3rd gen runs the same root filesystem on a 32-bit kernel, which needs the same modules built for it
+([hardware-crumpet.md](hardware-crumpet.md#bluetooth)). They go in the image beside the others; without them that Dot
+has no Bluetooth audio:
+
+```
+bash tools/linux/build-crumpet-bt-modules.sh --source-tarball build/techo5-crumpet-bt-modules-source.tar.xz
+mkdir -p build/crumpet-bt-modules && cp /tmp/techo5-crumpet-kernel/modules/*.ko build/crumpet-bt-modules/
+```
+
 ### The Echo Dot 4th gen's Bluetooth modules (Linux)
 
 The Echo Dot 4th gen keeps Amazon's 4.9 kernel too, and its Bluetooth stack is built the same way. You need a Dot 4's own

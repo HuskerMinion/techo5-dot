@@ -38,7 +38,7 @@ TECHO5 Dot replaces Fire OS and Alexa on ten Amazon Echo speakers (Dots, Echos, 
 
 TECHO5 Dot's daemon began as [EchoLocal](https://github.com/ygelfand/echolocal)'s Echo Dot 2 daemon by Yuri Gelfand (MIT), which first made the Echo Dot 2 an ESPHome-native Home Assistant satellite. It has grown a great deal since, as TECHO5's `echod`. Most of EchoLocal's original code is still in it, including the wake word engine, the audio client and the service framework. See [NOTICE](NOTICE) for the full attribution.
 
-It's a hobby project, not a product. Expect rough edges, and keep your backups.
+I plan to support it for a long time. Expect a few rough edges, and keep your backups.
 
 ## Supported devices
 

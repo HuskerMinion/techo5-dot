@@ -481,7 +481,7 @@ What's different:
 - Fire OS stays in slot A, rooted by [firebreak](https://github.com/Gamer92000/firebreak)'s cannoli route (`uv run firebreak unlock --device cannoli`, no bundle needed) with OTA autostart off.
 - TECHO5 goes in slot B and boots when Volume-Up is held at power-on for about 10 seconds.
 - `tools/cannoli-boot-default.py` flips that default to `techo5` or back to `fireos`.
-- Optional `techo5-only` drops Fire OS and moves the two A/B slots onto `system_a` and `system_b` ([guide](docs/install-cannoli.md#techo5-only-no-fire-os-and-the-slots-on-its-volumes-optional)).
+- Optional `techo5-only` drops Fire OS and moves the two A/B slots onto `system_a` and `system_b` ([guide](docs/cannoli-details.md#techo5-only)).
 
 Keep the unit off Wi-Fi until installed. Firebreak's [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md) lists which builds unlock. Slot B is pinned to Fire OS NS6575/8349 and NS65751/8888 ([#135](https://github.com/HuskerMinion/techo5-dot/issues/135), TECHO5 discussion [#610](https://github.com/HuskerMinion/techo5/discussions/610)):
 
@@ -494,12 +494,12 @@ Keep the unit off Wi-Fi until installed. Firebreak's [cannoli guide](https://git
 Updates with Fire OS kept (December 2026):
 
 - dot-v1.0.103 and earlier run out of room for a second slot.
-- Releases after dot-v1.0.103 update in place after one step from a computer ([Updates with Fire OS kept](docs/install-cannoli.md#updates-with-fire-os-kept-in-place), [#113](https://github.com/HuskerMinion/techo5-dot/issues/113)).
-- Releases after dot-v1.0.110 shrank the root filesystem from 101.8 MB to about 93 MB unpacked, lowering the room needed from 120.3 MB to about 110.5 MB so units with Fire OS's preinstalled packs fit too ([#1073](https://github.com/HuskerMinion/techo5/issues/1073), [The root filesystem's size](docs/install-cannoli.md#the-root-filesystems-size)).
+- Releases after dot-v1.0.103 update in place after one step from a computer ([Coming from dot-v1.0.103 or older](docs/cannoli-details.md#coming-from-dot-v10103-or-older), [#113](https://github.com/HuskerMinion/techo5-dot/issues/113)).
+- Releases after dot-v1.0.110 shrank the root filesystem from 101.8 MB to about 93 MB unpacked, lowering the room needed from 120.3 MB to about 110.5 MB so units with Fire OS's preinstalled packs fit too ([#1073](https://github.com/HuskerMinion/techo5/issues/1073), [Not enough room for an update](docs/cannoli-details.md#not-enough-room-for-an-update)).
 
 To install:
 
-1. Unlike `install-dot.py` devices, build the inputs, the patched `wpa_supplicant` and `cannoli_hwfixup.ko` on Linux or WSL before the first run ([Before the first run](docs/install-cannoli.md#before-the-first-run)).
+1. Unlike `install-dot.py` devices, build the inputs, the patched `wpa_supplicant` and `cannoli_hwfixup.ko` on Linux or WSL before the first run ([step 4 of the guide](docs/install-cannoli.md#step-4-build-the-two-pieces)).
 2. Connect USB straight to a computer port, not a hub, on the 3×3 test pads under the rubber foot. Without soldering, use our 3D-printable [pogo-pin guide with a pin-depth spacer](https://makerworld.com/en/models/3842885-echo-dot-5th-gen-pogo-pin-pin-depth-spacer).
 3. Run the installer:
 
@@ -508,7 +508,7 @@ python3 tools/install-cannoli.py --serial <serial> --dry-run
 python3 tools/install-cannoli.py --serial <serial> --name Kitchen
 ```
 
-Details are in [docs/install-cannoli.md](docs/install-cannoli.md) and [docs/hardware-cannoli.md](docs/hardware-cannoli.md).
+The [step-by-step guide](docs/install-cannoli.md) has it all in order. The rest is in [docs/cannoli-details.md](docs/cannoli-details.md) and [docs/hardware-cannoli.md](docs/hardware-cannoli.md).
 
 ### Echo Pop
 

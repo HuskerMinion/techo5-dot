@@ -105,7 +105,7 @@ A release for this Dot is the Dot 3's (`arm-donut`), and says it was made for th
 the file `etc/techo5/boards/crumpet`. The daemon refuses one without it and changes nothing.
 
 Updates come from the release's per-file pack, as on the
-[Echo Dot 5th gen](install-cannoli.md#updates-from-the-changed-files-only-delta). The other slot is built from the
+[Echo Dot 5th gen](cannoli-details.md#how-updates-work). The other slot is built from the
 files that changed, with hard links to the rest, and boots on trial. If it does not become healthy in two starts,
 `slotctl` goes back to the slot before it. If the pack cannot be used, the daemon tries the tarball. With
 both slots in use that rarely fits, and is refused with nothing changed; where it fits, the ramdisk replaces the

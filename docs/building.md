@@ -19,8 +19,7 @@ sudo apt install git python3 build-essential bc bison flex libssl-dev curl xz-ut
 
 `pkgconf` gives `/usr/bin/pkg-config`, which `build-wpa-supplicant.sh` runs by full path. Ubuntu
 26.04 works too (Python 3.14, Rust coreutils; the scripts here sort and compare in the C locale, and
-need no Python 2). The TWRP builder for the Echo Dot 5th gen has needs of its own on 26.04
-([install-cannoli.md](install-cannoli.md#what-you-need)).
+need no Python 2).
 
 and Go 1.26 or later from [go.dev/dl](https://go.dev/dl/) (distribution packages are often older).
 

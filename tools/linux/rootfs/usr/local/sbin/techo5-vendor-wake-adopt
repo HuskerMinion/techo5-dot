@@ -19,7 +19,7 @@ bb() {
 	fi
 }
 
-SYSTEM=/dev/mmcblk0p14
+SYSTEMS="14 13" # /dev/mmcblk0p<n>: system_b, then system_a, as boot.sh's system_with (techo5-dot#178)
 S=/store/techo5
 LOCK=/run/techo5/vw-adopt.lock
 MNT=/run/techo5/vw-system
@@ -174,25 +174,37 @@ while bb grep -q " $MNT " /proc/mounts; do
 done
 
 
-[ -b "$SYSTEM" ] || bb mknod -m 600 "$SYSTEM" b 179 14 2>/dev/null || true
 [ -L "$MNT" ] && bb rm -f "$MNT"
 bb mkdir -p -m 700 "$MNT"
 bb chmod 700 "$MNT"
 MNT_MADE=1
 
-if [ ! -b "$SYSTEM" ] || ! bb mount -t ext4 -o ro,noatime,nosuid,nodev,noexec,noload "$SYSTEM" "$MNT" 2>/dev/null; then
+SEEN=
+SYSROOT=
+for top in /system ""; do
+	for n in $SYSTEMS; do
+		dev=/dev/mmcblk0p$n
+		[ -b "$dev" ] || bb mknod -m 600 "$dev" b 179 "$n" 2>/dev/null || true
+		[ -b "$dev" ] || continue
+		bb mount -t ext4 -o ro,noatime,nosuid,nodev,noexec,noload "$dev" "$MNT" 2>/dev/null || continue
+		MOUNTED=1
+		SEEN=1
+		[ -e "$MNT$top/lib/libpryon.so" ] && { SYSROOT=$MNT$top; break 2; }
+		bb umount "$MNT" 2>/dev/null || { echo "techo5-vendor-wake-adopt: $dev will not unmount" >&2; exit 4; }
+		MOUNTED=
+	done
+done
+if [ -z "$SEEN" ]; then
 	echo "no Fire OS system on this unit" >&2
 	exit 5
 fi
-MOUNTED=1
-
-if [ ! -e "$MNT/system/lib/libpryon.so" ]; then
+if [ -z "$SYSROOT" ]; then
 	echo "no Amazon wake engine in this unit's Fire OS" >&2
 	exit 6
 fi
 
 rc=0
-set -- --system "$MNT/system" --store "$S"
+set -- --system "$SYSROOT" --store "$S"
 [ -n "$LOCALES" ] && set -- "$@" --locales "$LOCALES"
 # The words the store holds are kept by vendorwake-exec; these are the ones newly ticked.
 [ -n "$WORDS" ] && set -- "$@" --words "$WORDS"

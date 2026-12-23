@@ -22,12 +22,14 @@ BB=/bin/busybox.static
 # Partitions, by their numbers on this board (docs/hardware.md). No devtmpfs, so these are made by
 # hand before anything can mount them.
 MISC_DEV=8    # bootloader message, and the breadcrumb area past it
-SYSTEM_DEV=14 # system_b: Android's system, for the Wi-Fi loader and firmware
+SYSTEM_DEV=14 # system_b: Fire OS's system, for the Wi-Fi firmware
+SYSTEM_A_DEV=13 # system_a: the same, when system_b has no firmware
 STORE_DEV=15  # cache: Android's scratch space, and a corner of it holds the rootfs slots
 DATA_DEV=16   # userdata: Android's /data
 
 MISC=/dev/mmcblk0p$MISC_DEV
 SYSTEM=/dev/mmcblk0p$SYSTEM_DEV
+SYSTEM_A=/dev/mmcblk0p$SYSTEM_A_DEV
 STORE=/dev/mmcblk0p$STORE_DEV
 DATA=/dev/mmcblk0p$DATA_DEV
 
@@ -55,6 +57,7 @@ $BB mount -t tmpfs tmpfs /tmp
 $BB mknod -m 600 $MISC b 179 $MISC_DEV 2>/dev/null
 $BB mknod -m 600 $DATA b 179 $DATA_DEV 2>/dev/null
 $BB mknod -m 600 $SYSTEM b 179 $SYSTEM_DEV 2>/dev/null
+$BB mknod -m 600 $SYSTEM_A b 179 $SYSTEM_A_DEV 2>/dev/null
 $BB mknod -m 600 $STORE b 179 $STORE_DEV 2>/dev/null
 $BB mdev -s
 echo 7 4 1 7 > /proc/sys/kernel/printk
@@ -328,7 +331,7 @@ fi
 #
 # The same bring-up as the slots (etc/techo5/boot.sh): wmtup registers the chip's devices and answers
 # its patch searches, and the firmware is the unit's own copy in the store — or, on a unit whose store
-# has none yet, Android's system partition. The kernel reads it from two paths compiled into it,
+# has none yet, one of Fire OS's system partitions. The kernel reads it from two paths compiled into it,
 # /system/vendor/firmware and /vendor/firmware, so both lead there.
 wifi() {
 	# A rescue that skipped the slots never mounted the store; the unit's firmware copy is there.
@@ -339,10 +342,21 @@ wifi() {
 	local fw=/store/techo5/firmware
 	if [ ! -e $fw/WIFI_RAM_CODE_8163 ]; then
 		$BB mkdir -p /android
-		if $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
-			fw=/android/system/vendor/firmware
-		else
-			crumb "no firmware in the store and no system partition; no Wi-Fi"
+		# Looked for as the slots do (boot.sh's system_with): a whole Fire OS on either partition first, then
+		# one without the system/ folder (techo5-dot#178). The one found stays mounted.
+		local top dev p
+		fw=
+		for top in /system ""; do
+			for dev in $SYSTEM $SYSTEM_A; do
+				$BB mount -t ext4 -o ro,noatime,noload $dev /android 2>/dev/null || continue
+				for p in vendor/firmware etc/firmware; do
+					[ -s /android$top/$p/WIFI_RAM_CODE_8163 ] && { fw=/android$top/$p; break 3; }
+				done
+				$BB umount /android
+			done
+		done
+		if [ -z "$fw" ]; then
+			crumb "no Wi-Fi firmware in the store or on the system partitions; no Wi-Fi"
 			return 1
 		fi
 	fi

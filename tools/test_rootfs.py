@@ -251,7 +251,7 @@ class Image(unittest.TestCase):
     def test_vendor_wake_adopt_scripts(self):
         import subprocess
         boards = {
-            'rootfs': ('SYSTEM=/dev/mmcblk0p14', 'mount -t ext4 -o ro,noatime'),
+            'rootfs': ('SYSTEMS="14 13"', 'mount -t ext4 -o ro,noatime'),
             'rootfs-donut': ('androidboot.slot_suffix=', 'mount -t ext4 -o ro,noatime'),
             'rootfs-brownie': ('ubiblock --create', 'ubiblock --remove', 'mount -t squashfs -o ro', 'slot-volumes'),
             'rootfs-laser': ('PARTNAME=', 'mount -t ext4 -o ro,noload'),

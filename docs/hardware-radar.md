@@ -72,6 +72,10 @@ The speaker uses the vendor's tuning files (`audio-algorithms/`, below), read fr
   adds: `EQ_<n>.cfg` (one per volume step), `ParametricEQ.cfg`, `MBCL.cfg` and
   their VOIP variants, `UserEQ.cfg`.
 
+`boot.sh` looks for a whole Fire OS on `system_b` first, then on `system_a`, then for the same files on a
+partition without the `system/` folder. One unit had that on `system_b`, with its Wi-Fi firmware in
+`etc/firmware` ([#178](https://github.com/HuskerMinion/techo5-dot/issues/178)).
+
 ## Partitions
 
 The same 16 partitions as biscuit, with the same sizes, `userdata` included (see

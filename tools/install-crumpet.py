@@ -53,8 +53,8 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import wifi_conf as techo5_wifi_conf  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, IS_MACOS, LET_ADD_HELP, LET_ADD_MARKER, Console, adb_devices, ask,  # noqa: E402
-                       ask_name, ask_wifi, check_let_add, check_let_add_release, check_serial_access, confirm,
-                       default_dir, fail, hash_file, interactive, let_add_done, list_consoles, need, new_api_key, note,
+                       ask_name, ask_wifi, check_let_add, check_serial_access, confirm, default_dir,
+                       fail, hash_file, interactive, let_add_done, list_consoles, need, new_api_key, note,
                        repo_root, run_main, step, tar_read, tool, valid_api_key, wait_for, write_private)
 from dotimage import DotRelease  # noqa: E402
 
@@ -283,9 +283,10 @@ def enter_rescue(a, u, image, enter, python):
         def fastboot():
             return bool(u.up()) or subprocess.run(cmd + ['--check'], env=usb_env(), stdin=subprocess.DEVNULL,
                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-        print('   Unplug the Dot. Hold its Action button (the one with the dot), plug the power back in, and let go\n'
-              '   when the ring stays green.')
-        wait_for('the Dot in fastboot', 1800, fastboot, 2)
+        if not fastboot():
+            print('   Unplug the Dot. Hold its Action button (the one with the dot), plug the power back in, and let go\n'
+                  '   when the ring stays green.')
+            wait_for('the Dot in fastboot', 1800, fastboot, 2)
         note('found it: let go of the button and leave the Dot plugged in. Its ring goes dark while the rescue runs')
         for n in range(1, 4):
             if u.up():
@@ -330,18 +331,7 @@ class Flash:
         for name, path in self.tools.items():
             u.put(path, TMP + '/' + name)
             u.sh('chmod 700 %s/%s' % (TMP, name))
-        parts = {}
-        for line in u.sh('cat /proc/mtd').splitlines():
-            m = re.match(r'(mtd\d+): ([0-9a-f]+) ([0-9a-f]+) "([^"]+)"$', line)
-            if m:
-                parts.setdefault(m[4], []).append((m[1], int(m[2], 16), int(m[3], 16)))
-        self.parts = {}
-        for name, least in (('brhgptpl_0', ERASE), ('tee1', 12 * ERASE), ('boot_a', BOOT_BYTES), ('boot_b', BOOT_BYTES),
-                            ('misc', 8 * ERASE), ('userdata', LEBS * ERASE)):
-            found = parts.get(name, [])
-            if len(found) != 1 or found[0][1] < least or found[0][2] != ERASE:
-                fail("this Dot's %s partition is not where or what this script knows (%s); nothing was written" % (name, found))
-            self.parts[name] = found[0][0]
+        self.find_partitions()
         for name in boot_slots:
             # Neither the loader nor the tool that writes a boot slot goes round a bad block.
             said = u.sh('%s check /dev/mtd/%s 0 %d || echo stopped' % (self.mtd, self.parts[name], BOOT_BYTES))
@@ -373,6 +363,21 @@ class Flash:
             fail('there is no Fire OS in system_a, and TECHO5 takes its Wi-Fi driver from there; nothing was written')
         self.slots = self.read_slots()
 
+    def find_partitions(self):
+        self.u.sh('umask 077; mkdir -p ' + TMP)
+        parts = {}
+        for line in self.u.sh('cat /proc/mtd').splitlines():
+            m = re.match(r'(mtd\d+): ([0-9a-f]+) ([0-9a-f]+) "([^"]+)"$', line)
+            if m:
+                parts.setdefault(m[4], []).append((m[1], int(m[2], 16), int(m[3], 16)))
+        self.parts = {}
+        for name, least in (('brhgptpl_0', ERASE), ('tee1', 12 * ERASE), ('boot_a', BOOT_BYTES), ('boot_b', BOOT_BYTES),
+                            ('misc', 8 * ERASE), ('userdata', LEBS * ERASE)):
+            found = parts.get(name, [])
+            if len(found) != 1 or found[0][1] < least or found[0][2] != ERASE:
+                fail("this Dot's %s partition is not where or what this script knows (%s); nothing was written" % (name, found))
+            self.parts[name] = found[0][0]
+
     def clear_mounts(self):
         """Nothing of the flash may be mounted. What an earlier run of this left behind is unmounted."""
         ours, others = [], []
@@ -388,9 +393,8 @@ class Flash:
             self.u.sh('sync; umount %s' % at, 180)
             note('unmounted %s, left by a run that stopped' % at)
 
-    def check_unlock(self):
-        """Stops unless the unlock is in the flash: an ordinary loader refuses TECHO5's boot image, and the rescue
-        system starts without the unlock too."""
+    def missing_unlock(self):
+        """What of the unlock is not in the flash. Only reads, and needs no more than find_partitions."""
         tee1, first = '/dev/mtd/' + self.parts['tee1'], '/dev/mtd/' + self.parts['brhgptpl_0']
         at, end = PRELOADER_AT
         missing = []
@@ -404,6 +408,12 @@ class Flash:
         if self.read(first, ERASE, 1, 'tail -c +%d | { head -c %d; cat > /dev/null; } | sha256sum'
                      % (at + 1, end - at)).split(' ')[0] != UNLOCK_PRELOADER:
             missing.append('the preloader')
+        return missing
+
+    def check_unlock(self):
+        """Stops unless the unlock is in the flash: an ordinary loader refuses TECHO5's boot image, and the rescue
+        system starts without the unlock too."""
+        missing = self.missing_unlock()
         if missing:
             fail("echo-mt8167-installer's unlock is not on this Dot (%s), and without it slot B would not start. Nothing was "
                  "written. Run that project's unlock first; an update of Amazon's can take it off again" % ' and '.join(missing))
@@ -986,7 +996,6 @@ def main():
 
     step('the release')
     rootfs, inputs, version = get_release(a)
-    check_let_add_release(a, version)
     pieces, want = split_rootfs(rootfs, os.path.join(a.work, 'crumpet-pieces'))
     note('%d files, folders and links, in %d pieces' % (len(want), len(pieces)))
 

@@ -157,18 +157,18 @@ def download(url, out):
     os.replace(partial, out)
 
 
-def download_checked(url, out, sha256):
-    """Keeps a download only once its sha256 is the one expected; one already there and right stays.
+def download_checked(url, out, sha256, algo='sha256'):
+    """Keeps a download only once its sha256 (or algo's sum) is the one expected; one already there and right stays.
     A download that comes out wrong is tried once more: a connection that dropped partway is the
     likeliest cause. The error says how much arrived, which tells a cut-off download from one that
     something on the way (antivirus that scans downloads, a proxy) changed."""
-    if os.path.exists(out) and hash_file(out) == sha256:
+    if os.path.exists(out) and hash_file(out, algo) == sha256:
         return
     partial = out + '.partial'
     for attempt in (1, 2):
         with _open(url) as r, open(partial, 'wb') as f:
             shutil.copyfileobj(r, f, 1 << 20)
-        got = hash_file(partial)
+        got = hash_file(partial, algo)
         if got == sha256:
             os.replace(partial, out)
             return

@@ -646,6 +646,12 @@ class Install(Bench):
         self.assertFalse(os.path.exists(d.file('misc/echolocal/psk')))
         self.assertIn('choose Add', out)
 
+    def test_home_assistant_adds_it_with_a_published_release(self):
+        d = self.dot()
+        with mock.patch.object(ic, 'get_release', lambda a: (self.rootfs, self.tmp, 'v1.0.114')):
+            self.assertIsNone(self.run_installer('--force', '--let-home-assistant-add')[1])
+        self.assertTrue(os.path.exists(d.file('misc/echolocal/adopt-on-first-start')))
+
     def test_an_ssh_key_and_no_network(self):
         d = self.dot()
         write(self.tmp + '/id.pub', 'ssh-ed25519 AAAAC3Nz test\n')

@@ -1,5 +1,7 @@
 # TECHO5 on the Echo Dot 3rd gen, 2019 refresh (`crumpet`)
 
+**First time?** [setup-crumpet.md](setup-crumpet.md) goes step by step from a Dot as Amazon sold it, unlock included.
+
 `tools/install-crumpet.py` takes a C78MP8 that was unlocked with
 [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer) from Fire OS to TECHO5 in one run.
 **It has been run on one Dot, from macOS,** over the TECHO5 that was already on it. That one and three more went from

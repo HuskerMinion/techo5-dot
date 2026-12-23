@@ -171,6 +171,18 @@ Known limits:
   below). A Dot running TECHO5 only (below) updates A/B with rollback as usual.
 - Installed on four units so far.
 
+### Restarts
+
+Restarting this model could leave it with damaged memory: it came up with odd errors, or started again by itself, until
+the power was pulled. Amazon's sound driver can leave the audio chip running over a restart. Releases after dot-v1.0.113
+load a small module that stops it first. In our test 12 of 21 restarts went bad without it, and 0 of 12 with it.
+
+**Pull the power once after the update that brings the fix.** The old version still does that one restart. Wait until the
+Dot is back in Home Assistant, give it five minutes, then unplug it for 10 seconds.
+
+It doesn't cover every restart. A reset by the hardware watchdog and a restart from the rescue system happen without the
+module. If the Dot acts up after one, unplug it for 10 seconds.
+
 ## The clock display
 
 The clock is lit by echod's clock display, documented in TECHO5's setup guide under

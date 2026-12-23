@@ -416,6 +416,14 @@ def main(argv=None):
             with open(order_file) as f:
                 order = [l.strip() for l in f if l.strip()]
             modules = [j(a.bt_modules, m + '.ko') for m in order] + [order_file]
+        if a.board == 'brownie':
+            # Built beside the Bluetooth modules, not in their load-order: boot.sh loads it by name, on the
+            # model with clock only. Never the Echo 4th gen's (laser), which has another kernel.
+            dsphold = j(a.bt_modules, 't5_dsphold.ko')
+            if os.path.exists(dsphold):
+                modules.append(dsphold)
+            else:
+                print('no %s: the image has no restart hold for the Echo Dot 4th gen with clock (tools/linux/build-brownie-bt-modules.sh builds it)' % dsphold)
     else:
         modules = [j(a.bt_modules, m + '.ko') for m in ('cmac', 'bluetooth', 'hci_vhci', 'rfcomm')]
     bluealsa = [] if cannoli and not os.path.exists(a.bluealsa) else [a.bluealsa]

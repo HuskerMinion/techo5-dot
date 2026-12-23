@@ -1,8 +1,13 @@
 #!/bin/bash
-# build-brownie-bt-modules.sh — the Bluetooth stack as modules for the Echo Dot 4th gen's stock 4.9.77+
-# kernel, which is built without it (CONFIG_BT is off). Linux, no root; run it in a container.
+# build-brownie-bt-modules.sh — the modules for the Echo Dot 4th gen's stock 4.9.77+ kernel: the Bluetooth
+# stack, which it is built without (CONFIG_BT is off), and t5_dsphold. Linux, no root; run it in a container.
 #
-#   tools/linux/build-brownie-bt-modules.sh [--source-tarball OUT.tar.xz] <stock boot.img> <stock module>...
+#   tools/linux/build-brownie-bt-modules.sh [--source-tarball OUT.tar.xz] --clock-boot <ganache boot.img> \
+#       <stock boot.img> <stock module>...
+#
+# --clock-boot is the stock boot.img of the Echo Dot 4th gen with clock (install-ganache.py takes it out of the
+# OTA: ganache-work/img/boot.img). It runs the same root filesystem on its own build of the kernel, so every
+# import is compared with that kernel too.
 #
 # --source-tarball writes the complete corresponding source of the modules (the tree as built, its config, the
 # list of what came from mainline, these scripts) for the release: the modules are GPL-2.0.
@@ -11,6 +16,11 @@
 # that into hci0 through hci_vhci, as on the Echo Dots 3rd and 5th gen. Built here: bluetooth.ko,
 # hci_vhci.ko and rfcomm.ko. The crypto they need (AES, ECB, CMAC, SHA-256) and CRC16 are built into the
 # stock kernel.
+#
+# t5_dsphold.ko (dsphold/) holds the audio DSP in reset over a restart. boot.sh loads it by name, early, and only
+# on the model with clock; it is not in load-order, which is the Bluetooth stack's. To build it alone from the
+# source tarball, once that tree is built: make -C src O=../out M=$PWD/src/techo5-dsphold \
+#   LDFLAGS_MODULE=--build-id=none modules
 #
 # The kernel has MODVERSIONS: it refuses a module whose imports carry CRCs other than its own. The CRCs
 # hash the types behind each symbol, so the whole tree is built and every CRC our modules import is
@@ -54,6 +64,8 @@ if [ "${1:-}" = --source-tarball ]; then
 	SRCTAR=$(realpath -m "${2:?--source-tarball needs a file}")
 	shift 2
 fi
+[ "${1:-}" = --clock-boot ] || { echo "give the clock model's kernel too: --clock-boot <ganache boot.img>" >&2; exit 1; }
+CLOCKIMG=$(realpath "${2:?--clock-boot needs a file}"); shift 2
 BOOTIMG=$(realpath "${1:?usage: $0 <stock boot.img> <stock module>...}"); shift
 [ $# -gt 0 ] || { echo "give at least one stock module" >&2; exit 1; }
 STOCK=(); for m in "$@"; do STOCK+=("$(realpath "$m")"); done
@@ -135,9 +147,16 @@ echo "config against the shipped kernel's:"; cat "$WORK/config.diff"
 "${KMAKE[@]}" -s -j"$(nproc)" vmlinux modules > "$WORK/build.log" 2>&1 || { tail -60 "$WORK/build.log" >&2; exit 1; }
 [ "$(cat "$O/include/config/kernel.release")" = 4.9.77+ ] || { echo "kernel release $(cat "$O/include/config/kernel.release"), not 4.9.77+" >&2; exit 1; }
 
+# t5_dsphold, outside the tree, against the tree just built. No build id: it hashes the debug paths, and without it
+# the module is the same whatever WORK is.
+rm -rf "$WORK/dsphold"; mkdir -p "$WORK/dsphold"
+cp "$HERE/dsphold/t5_dsphold.c" "$HERE/dsphold/Makefile" "$WORK/dsphold/"
+"${KMAKE[@]}" -s M="$WORK/dsphold" LDFLAGS_MODULE=--build-id=none modules > "$WORK/dsphold.log" 2>&1 || { tail -60 "$WORK/dsphold.log" >&2; exit 1; }
+
 rm -rf "$NEW"; mkdir -p "$NEW"
-for k in net/bluetooth/bluetooth.ko drivers/bluetooth/hci_vhci.ko net/bluetooth/rfcomm/rfcomm.ko; do
-	cp "$O/$k" "$NEW/"; "${CROSS_COMPILE}strip" --strip-debug "$NEW/${k##*/}"
+for k in "$O"/net/bluetooth/bluetooth.ko "$O"/drivers/bluetooth/hci_vhci.ko "$O"/net/bluetooth/rfcomm/rfcomm.ko \
+	"$WORK/dsphold/t5_dsphold.ko"; do
+	cp "$k" "$NEW/"; "${CROSS_COMPILE}strip" --strip-debug "$NEW/${k##*/}"
 done
 modinfo() { "${CROSS_COMPILE}objcopy" -O binary --only-section=.modinfo "$1" /dev/stdout | tr '\0' '\n' | sed -n "s/^$2=//p"; }
 want=$(modinfo "${STOCK[0]}" vermagic)
@@ -149,13 +168,16 @@ for k in "$NEW"/*.ko; do
 	done
 done
 
-# Every import from outside our modules: its CRC against the shipped kernel's.
+# Every import from outside our modules: its CRC against the shipped kernels', and their vermagic in each.
 rc=0
-python3 -I - "$KCRC" "$NEW" "$BOOTIMG" "${STOCK[@]}" <<'EOF' || rc=$?
+for img in "$BOOTIMG" "$CLOCKIMG"; do
+echo "against $img:"
+python3 -I - "$KCRC" "$NEW" "$img" "$want" "${STOCK[@]}" <<'EOF' || rc=$?
 import importlib.util, os, subprocess, sys
-kcrc, new, boot, stock = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+kcrc, new, boot, magic, stock = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
 spec = importlib.util.spec_from_file_location("kcrc", kcrc); k = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(k)
+if magic.encode() + b'\0' not in k.image(boot): sys.exit("%s: its kernel's vermagic is not '%s'" % (boot, magic))
 kos = sorted(f for f in os.listdir(new) if f.endswith('.ko'))
 def exports(f):
     d = open(os.path.join(new, f), 'rb').read()
@@ -180,6 +202,7 @@ for n in bad: print('MISMATCH %s ours %08x shipped %s' % (n, ours[n], '%08x' % s
 print('%d imports, %d the shipped kernel\'s, %d not' % (len(ours), len(ours) - len(bad), len(bad)))
 sys.exit(1 if bad else 0)
 EOF
+done
 if [ $rc != 0 ]; then
 	[ -n "${KEEP_MISMATCH:-}" ] && { rm -rf "$WORK/rejected"; mv "$NEW" "$WORK/rejected"; }
 	echo "nothing installed: these modules do not match the shipped kernel" >&2
@@ -193,9 +216,10 @@ if [ -n "$SRCTAR" ]; then
 	cp "$WORK/FILLED" "$SRC/${extra[1]}"
 	cp "$HERE/build-brownie-bt-modules.sh" "$SRC/${extra[2]}"
 	cp "$KCRC" "$SRC/${extra[3]}"
+	rm -rf "$SRC/techo5-dsphold"; cp -r "$HERE/dsphold" "$SRC/techo5-dsphold"
 	mkdir -p "$(dirname "$SRCTAR")"
 	XZ_OPT=${XZ_OPT:--T0} tar -C "$WORK" --exclude=.git --owner=0 --group=0 --numeric-owner -cJf "$SRCTAR" "$(basename "$SRC")"
-	(cd "$SRC" && rm "${extra[@]}")
+	(cd "$SRC" && rm -r "${extra[@]}" techo5-dsphold)
 	ls -l "$SRCTAR"
 fi
 (cd "$OUTDIR" && sha256sum *.ko && cat load-order)

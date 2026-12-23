@@ -134,6 +134,20 @@ say() {
 }
 say "slot $SLOT release $($BB cat /etc/techo5-release 2>/dev/null)"
 
+# --- The restart hold (tools/linux/dsphold), the model with clock (ganache) only: Amazon's driver can leave the
+# audio DSP running over a restart, and the next start then sometimes finds damaged memory. The module acts
+# at the restart itself, so it goes in first of all, for any restart from here on. The plain Dot 4 has the same
+# driver but was never measured: not loaded there. Without it the Dot starts as before, so a failure is a line
+# in the log and no more.
+clock_model() {
+	[ "$($BB cat /proc/idme/device_type_id 2>/dev/null | $BB tr -d '\000 \r\n')" = A2H4LV5GIZ1JFT ] && return 0
+	$BB cat /proc/device-tree/compatible 2>/dev/null | $BB tr '\000' '\n' | $BB grep -q '^amzn,ganache-'
+}
+if clock_model; then
+	err=$($BB insmod /usr/lib/techo5/modules/t5_dsphold.ko 2>&1) ||
+		say "restart hold did not load, starting without it: $(echo "$err" | $BB tr '\n' ' ')"
+fi
+
 # mark_recovery: tells the next start this one left a slot on trial (restart-reason, read and removed
 # above), as root on shared userdata: a symlink already there is removed first, and if it can't be,
 # nothing is written, so a link left in its place is not followed out of /data/techo5-linux.

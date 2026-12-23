@@ -147,16 +147,18 @@ mkdir -p build/bt-modules && cp /tmp/techo5-donut-kernel/modules/*.ko build/bt-m
 bash tools/linux/build-wpa-supplicant.sh  # -> build/wpa_supplicant/wpa_supplicant
 ```
 
-### The Echo Dot 4th gen's Bluetooth modules (Linux)
+### The Echo Dot 4th gen's kernel modules (Linux)
 
 The Echo Dot 4th gen keeps Amazon's 4.9 kernel too, and its Bluetooth stack is built the same way. You need a Dot 4's own
-`boot.img` and stock modules, because every symbol the new modules use is compared with that kernel. The script's header
-says where the sources and the compiler come from:
+`boot.img` and stock modules, because every symbol the new modules use is compared with that kernel. The model with
+clock has its own build of the kernel, so the script needs that `boot.img` too: `install-ganache.py --dry-run` leaves it
+in `ganache-work/img/`. The same run builds `t5_dsphold.ko`, the restart fix for the model with clock
+([tools/linux/dsphold](../tools/linux/dsphold)). The script's header says where the sources and the compiler come from:
 
 ```
 AMZ_TARBALL=... MAINLINE=... STABLE=... TOOLCHAIN=... \
   bash tools/linux/build-brownie-bt-modules.sh --source-tarball build/techo5-brownie-bt-modules-source.tar.xz \
-  <stock boot.img> <stock module>...   # -> build/brownie-bt-modules
+  --clock-boot <ganache boot.img> <stock boot.img> <stock module>...   # -> build/brownie-bt-modules
 ```
 
 ## 6. The root filesystem

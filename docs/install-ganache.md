@@ -163,8 +163,8 @@ display with an echod that has it ([below](#the-clock-display)).
 Known limits:
 
 - Bluetooth and the 3.5 mm jack need dot-v1.0.114 or newer. Tried on one unit (2026-12-22): a phone
-  playing to the Dot, the jack in and out, and spoken replies through both. Playing to a Bluetooth speaker
-  and the Bluetooth proxy are untested.
+  playing to the Dot, the jack in and out, and spoken replies through both. The Dot also played to a
+  Bluetooth speaker (2026-12-23). The Bluetooth proxy is untested.
 - The clock stays dark on a board whose clock is on another LED chip than the LP5036.
 - With Fire OS kept, userdata holds one slot, so Home Assistant updates replace the running slot in place
   instead of A/B (no automatic rollback to the old version; see "Updates with Fire OS kept (in place)"

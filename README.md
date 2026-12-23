@@ -402,12 +402,12 @@ What works:
 - Wake word and Assist
 - The speaker, microphones and Wi-Fi
 - The clock on boards with a TI LP5036. It shows the time, a running timer's time left, and dots for a running timer and a set alarm. Brightness, adaptive brightness and 12- or 24-hour format are set in Home Assistant ([TECHO5's setup guide](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#the-clock-on-an-echo-dot-4th-gen-with-clock)).
-- Music from a phone over Bluetooth, and the 3.5 mm jack, since dot-v1.0.114
+- Music from a phone over Bluetooth, playing to a Bluetooth speaker, and the 3.5 mm jack, since dot-v1.0.114
 
 What doesn't yet:
 
 - The clock on a board whose clock uses another LED chip.
-- Playing to a Bluetooth speaker and the Bluetooth proxy are untested.
+- The Bluetooth proxy is untested.
 
 What's different:
 
@@ -520,9 +520,11 @@ What works:
 
 - Our own Linux 6.18 (arm64) kernel from flash, with every driver included and nothing adopted from Fire OS: Wi-Fi, Bluetooth, microphones, speaker amplifier, LED bar and buttons
 - A/B root filesystem slots that roll back on their own if a release doesn't come up healthy
+- Music over AirPlay, since dot-v1.0.114 (tried on one unit)
 
 What doesn't yet:
 
+- Spotify Connect is in dot-v1.0.114, but not tried on a Pop yet.
 - Only factory 2023 units are supported.
 - Units updated by Fire OS (6562 through 8888) aren't supported yet. In [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141) such a unit entered Amazon's locked fastboot and the installer stopped before writing anything.
 

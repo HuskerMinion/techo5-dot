@@ -1402,6 +1402,7 @@ class EndToEndMockedFlows(unittest.TestCase):
                     mock.patch.object(ic, 'probe_unit', return_value=ic.detection('none')), \
                     mock.patch.object(ic, 'start_ro_bench_ssh', return_value=(TEST_IP, os.path.join(self.d, 'kh'))), \
                     mock.patch.object(ic, 'back_up_unit_ro', return_value=(bdir, sums, rec_hex)), \
+                    mock.patch.object(ic, 'ssh_run', side_effect=self._flash_maker_answer), \
                     mock.patch.object(ic, 'verify_written_ro', side_effect=fake_verify), \
                     mock.patch.object(ic, 'wait_flash_rescue_ssh', return_value=(TEST_IP, os.path.join(self.d, 'kh2'))), \
                     mock.patch.object(ic, 'provision_rescue_and_slots', side_effect=fake_provision), \
@@ -1422,6 +1423,46 @@ class EndToEndMockedFlows(unittest.TestCase):
         self.assertEqual(pushed, [])
         self.assertTrue(os.path.isfile(os.path.join(self.work, 'out', 'access-8349.img')))
         self.assertTrue(os.path.isfile(os.path.join(self.work, 'out', 'techo5b-8349.img')))
+
+    flash_maker = 'Toshiba'
+
+    def _flash_maker_answer(self, host, identity, known_hosts, script, **kw):
+        self.assertEqual(script, ic.FLASH_MAKER_SH)
+        return self.flash_maker + '\n'
+
+    def test_a_macronix_chip_stops_a_new_install_before_any_write(self):
+        self.flash_maker = 'Macronix'
+        with self._patched_env() as (flashed, verified, pushed, _):
+            with self.assertRaisesRegex(techo5lib.Fail, 'Nothing was written'):
+                ic.main(self._base_args() + [
+                    '--ro-fit', self.ro_fit, '--boot-fit', self.boot_fit, '--rootfs', self.rootfs,
+                    '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+                    '--ssh-key', self.ssh_pub, '--name', 'Office Pop', '--force',
+                ])
+        self.assertEqual((flashed, verified, pushed), ([], [], []))
+        self.assertIn(ic._OUTCOME[0], ic.RESULTS)
+        self.assertEqual(ic._OUTCOME[0], 'macronix-flash')
+
+    def test_a_macronix_chip_does_not_stop_the_way_back(self):
+        self.flash_maker = 'Macronix'
+        with self._patched_env() as (flashed, _, _, _):
+            ic.main(self._base_args() + [
+                '--ro-fit', self.ro_fit, '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+                '--ssh-key', self.ssh_pub, '--select-a', '--force',
+            ])
+        self.assertEqual([v for v, _, _ in flashed], ['misc'])
+
+    def test_the_flash_maker_is_read_from_the_kernel_log(self):
+        for line, want in (
+                ('[    0.227554] spi-nand spi0.0: Toshiba SPI NAND was found.', 'Toshiba'),
+                ('[    0.227554] spi-nand spi0.0: Macronix SPI NAND was found.', 'Macronix'),
+                ('[    0.227554] something else', '')):
+            log = os.path.join(self.d, 'fake-dmesg')
+            pathlib.Path(log).write_text("#!/bin/sh\necho '[ 0.1] first'\necho '%s'\n" % line)
+            os.chmod(log, 0o755)
+            r = subprocess.run(['sh', '-c', ic.FLASH_MAKER_SH], env=dict(os.environ, T5_DMESG=log),
+                               capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, want))
 
     def test_backup_only_writes_nothing(self):
         with self._patched_env() as (flashed, verified, _, _):

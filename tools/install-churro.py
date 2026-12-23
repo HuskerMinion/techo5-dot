@@ -1367,6 +1367,7 @@ RESULTS = {
     'not-churro': 'stop: the device is not an Echo Pop; nothing written',
     'newer-chain': ("stop: TECHO5's RAM loader runs on this U-Boot but booting TECHO5 from it is not supported yet "
                     '(newer boot chain); nothing written'),
+    'macronix-flash': 'stop: this Pop has a Macronix flash chip, which is not supported yet; nothing written',
     'untested-a': "stop: path (a) (the Pop's own fastboot) is not yet tested on a real unit; nothing written",
     'untested-b': 'stop: path (b) (rooted Fire OS) is not yet tested on a real unit; nothing written',
     'dry-run-a': "dry run finished; path (a) (the Pop's own fastboot) would be taken, behind --untested-route",
@@ -2383,6 +2384,26 @@ def misc_drift_outside_record(backed_up_path, current_path, bdir, serial, allow=
              'copy is kept beside it as %s); stopping before any write rather than writing old bytes back'
              % (mask_serial(bdir, serial), os.path.basename(current_path)))
     return False
+
+
+FLASH_MAKER_SH = r'''
+klog=$("${T5_DMESG:-dmesg}") || { echo "dmesg failed" >&2; exit 1; }
+printf '%s\n' "$klog" | sed -n 's/.*spi-nand [^ ]*: \([A-Za-z]*\) SPI NAND was found.*/\1/p' | head -n 1
+'''
+
+
+def check_flash_maker(side):
+    """Stop an install on a Pop with Macronix flash, before any write: a kernel without patch 0028 loses
+    writes to the second plane of Macronix's two-plane chips, and no kernel of ours has run on one."""
+    maker = side.run(FLASH_MAKER_SH, 'reading the flash chip maker', 20).strip()
+    if maker.lower() == 'macronix':
+        set_outcome('macronix-flash')
+        fail('this Pop has a Macronix flash chip. TECHO5 has not been tested on one, and writes to it may be '
+             'lost. Nothing was written. Please say so on the techo5-dot issue')
+    if maker:
+        note('flash chip: %s' % maker)
+    else:
+        note('WARNING: the kernel did not say who made the flash chip. TECHO5 is tested on Toshiba only')
 
 
 def back_up_unit_ro(host, identity, known_hosts, serial, backups_root, require_existing_stock=False,
@@ -4050,6 +4071,8 @@ def run(argv=None):
     if path != 'c':
         # Every mode, before anything that writes or wipes: only the factory boot chain.
         refuse_unsupported_chain(bdir)
+    if not (a.restore or a.select_a or a.update_kernel):
+        check_flash_maker(_SshSide(ro_ip, a.identity, ro_known, serial))
 
     if a.restore and a.wipe_userdata:
         if live_misc_rec != MISC_RECORD_B.hex():

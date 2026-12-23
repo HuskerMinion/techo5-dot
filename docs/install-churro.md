@@ -50,6 +50,9 @@ there.
 - **If the USB upload ends in a fastboot that is not TECHO5's loader** (no marker), the installer reads it:
   Amazon's locked fastboot is (d); an unlocked one is path (a), behind `--untested-route`, which in practice
   rarely happens.
+- **The flash chip:** TECHO5 is tested on a Pop with a Toshiba chip. Some Pops may have a Macronix one, which
+  is not supported yet: writes to it may be lost. The installer reads the maker after the backup and stops a
+  new install on a Macronix chip, with nothing written. Path (b) can't read it, so it doesn't check.
 - **Unlocking or rooting is not part of this installer.** See the XDA Echo threads and
   [firebreak](https://github.com/Gamer92000/firebreak); run this installer once the Pop is unlocked or rooted.
 - **Path (b) runs from Fire OS in slot A only.** A backup needs `sha256sum`, `od`, `dd`, `head`, `tail`, `tr`,

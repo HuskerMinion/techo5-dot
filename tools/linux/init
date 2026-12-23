@@ -343,16 +343,21 @@ wifi() {
 	if [ ! -e $fw/WIFI_RAM_CODE_8163 ]; then
 		$BB mkdir -p /android
 		# Looked for as the slots do (boot.sh's system_with): a whole Fire OS on either partition first, then
-		# one without the system/ folder (techo5-dot#178). The one found stays mounted.
-		local top dev p
+		# one without the system/ folder (techo5-dot#178). A link there can be absolute and lead to this
+		# ramdisk's own files, so only one really on the partition counts. The one found stays mounted.
+		local top dev p real mnt
 		fw=
 		for top in /system ""; do
 			for dev in $SYSTEM $SYSTEM_A; do
 				$BB mount -t ext4 -o ro,noatime,noload $dev /android 2>/dev/null || continue
 				for p in vendor/firmware etc/firmware; do
-					[ -s /android$top/$p/WIFI_RAM_CODE_8163 ] && { fw=/android$top/$p; break 3; }
+					real=$($BB readlink -f /android$top/$p/WIFI_RAM_CODE_8163 2>/dev/null)
+					mnt=$($BB readlink -f /android)
+					case "$real" in "$mnt"/*) ;; *) continue ;; esac
+					# The driver's start panics without WMT_SOC.cfg.
+					[ -s "$real" ] && [ -s "${real%/*}/WMT_SOC.cfg" ] && { fw=${real%/*}; break 3; }
 				done
-				$BB umount /android
+				$BB umount /android 2>/dev/null || { crumb "$dev will not unmount; no Wi-Fi"; return 1; }
 			done
 		done
 		if [ -z "$fw" ]; then

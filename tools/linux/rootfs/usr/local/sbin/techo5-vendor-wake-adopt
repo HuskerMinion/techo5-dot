@@ -189,7 +189,11 @@ for top in /system ""; do
 		bb mount -t ext4 -o ro,noatime,nosuid,nodev,noexec,noload "$dev" "$MNT" 2>/dev/null || continue
 		MOUNTED=1
 		SEEN=1
-		[ -e "$MNT$top/lib/libpryon.so" ] && { SYSROOT=$MNT$top; break 2; }
+		# Really on the partition: an absolute link there would lead to this slot's own files.
+		real=$(bb readlink -f "$MNT$top/lib/libpryon.so" 2>/dev/null)
+		case "$real" in
+		"$(bb readlink -f "$MNT")"/*) [ -s "$real" ] && { SYSROOT=$MNT$top; break 2; } ;;
+		esac
 		bb umount "$MNT" 2>/dev/null || { echo "techo5-vendor-wake-adopt: $dev will not unmount" >&2; exit 4; }
 		MOUNTED=
 	done

@@ -16,8 +16,8 @@ WAKE = os.path.join(HERE, 'linux', 'rootfs', 'usr', 'local', 'sbin', 'techo5-ven
 RAM = 'WIFI_RAM_CODE_8163'
 FIRMWARE = (RAM, 'WMT_SOC.cfg', 'ROMv2_lm_patch_1_0_hdr.bin', 'ROMv2_lm_patch_1_1_hdr.bin')
 
-# A partition is $T/parts/p<n>; mounting it puts a link at the mount point's place. cp fails for a name in
-# $T/cp-fails, as on a full store.
+# A partition is $T/parts/p<n>; mounting it puts a link at the mount point's place. A copy to a name in
+# $T/cp-fails comes out empty, as on a full store.
 FAKE_BB = r'''#!/bin/sh
 cmd=$1; shift
 case "$cmd" in
@@ -29,11 +29,12 @@ mount)
 	rmdir "$prev" && ln -s "$T/parts/${dev##*mmcblk0}" "$prev" ;;
 umount)
 	[ -L "$1" ] || { echo "umount of nothing" >> "$T/faults"; exit 1; }
+	[ -e "$T/umount-fails" ] && exit 1
 	rm "$1" && mkdir "$1" ;;
 cp)
-	cp "$@" || exit 1
+	cp "$@" 2>/dev/null || exit 1
 	for d in "$@"; do :; done
-	[ -e "$T/cp-fails" ] && for f in $(cat "$T/cp-fails"); do [ -e "$d/$f" ] && : > "$d/$f"; done
+	[ -e "$T/cp-fails" ] && for f in $(cat "$T/cp-fails"); do [ "${d##*/}" = "$f" ] && : > "$d"; done
 	exit 0 ;;
 timeout) shift 3; exec "$@" ;;
 id) echo 0 ;;
@@ -98,7 +99,7 @@ class Boot(Unit):
         """system_with, adopt_audio and adopt_system_etc as they are, then the Wi-Fi firmware block."""
         s = read(BOOT)
         fns = [re.search(r'(?ms)^%s\(\) \{\n.*?\n\}\n' % n, s).group(0)
-               for n in ('system_with', 'adopt_audio', 'adopt_system_etc')]
+               for n in ('system_with', 'on_system', 'copy_system', 'adopt_audio', 'adopt_system_etc')]
         block = re.search(r'(?ms)^FW=\$S/firmware\n.*?^adopt_system_etc VolumeCurves.xml\n', s).group(0)
         systems = re.search(r'(?m)^SYSTEMS="[^"]*"', s).group(0)
         code = '\n'.join(fns) + block + 'adopt_audio\n'
@@ -107,7 +108,8 @@ class Boot(Unit):
         code = re.sub(r' /etc/firmware(?=[/ ])', ' ' + self.p('etc/firmware'), code)
         out = self.run_sh('BB=%s\nS=%s\n%s\nsay() { echo "say: $*"; }\n%s' % (
             self.p('bb'), self.p('store/techo5'), systems, code))
-        self.assertFalse(os.path.islink(self.p('android')), 'left mounted')
+        if not os.path.exists(self.p('umount-fails')):
+            self.assertFalse(os.path.islink(self.p('android')), 'left mounted')
         return out
 
     def test_both_partitions_are_named(self):
@@ -140,25 +142,25 @@ class Boot(Unit):
         self.assertIn('no audio coefficients to adopt', out)
 
     def test_flat_with_vendor_firmware(self):
-        self.partition(14, 'vendor/firmware/' + RAM)
+        self.partition(14, 'vendor/firmware/' + RAM, 'vendor/firmware/WMT_SOC.cfg')
         self.boot()
         self.assertEqual(self.store('firmware/' + RAM), 'p14 vendor/firmware/' + RAM)
 
     def test_no_firmware_is_said_and_never_called_adopted(self):
         self.partition(14, 'system/vendor/firmware/WMT_SOC.cfg')
         out = self.boot()
-        self.assertIn('no WIFI_RAM_CODE_8163 on the system partitions', out)
+        self.assertIn('no WIFI_RAM_CODE_8163 with WMT_SOC.cfg on the system partitions', out)
         self.assertNotIn('firmware adopted', out)
 
     def test_partitions_that_do_not_mount(self):
         out = self.boot()
-        self.assertIn('would not mount', out)
+        self.assertIn('could not be read', out)
         self.assertIn('no system partition to adopt audio_device.xml from', out)
         self.assertFalse(self.in_store('audio_device.xml.missing2'))
 
     def test_a_cut_copy_is_not_kept(self):
         self.fire_os(14)
-        self.write('cp-fails', RAM)
+        self.write('cp-fails', 'wifi.new')
         out = self.boot()
         self.assertIn('could not be copied', out)
         self.assertNotIn('firmware adopted', out)
@@ -177,7 +179,8 @@ class Boot(Unit):
         self.assertFalse(self.in_store('audio_device.xml.missing'))
 
     def test_what_is_nowhere_is_looked_for_once(self):
-        self.partition(14, 'system/vendor/firmware/' + RAM, 'system/vendor/etc/audio-algorithms/MBCL.cfg')
+        self.partition(14, 'system/vendor/firmware/' + RAM, 'system/vendor/firmware/WMT_SOC.cfg',
+                       'system/vendor/etc/audio-algorithms/MBCL.cfg')
         self.write('store/techo5/audio_device.xml.missing', '')
         self.boot()
         self.assertTrue(self.in_store('audio_device.xml.missing2'))
@@ -185,6 +188,76 @@ class Boot(Unit):
         os.remove(self.p('calls'))
         self.assertEqual(self.boot(), '')
         self.assertFalse(os.path.exists(self.p('calls')), 'mounted again')
+
+    def test_a_link_out_of_the_partition_is_no_match(self):
+        """vendor -> /system/vendor at a partition's root leads to the running slot, which has files there."""
+        for f in FIRMWARE:
+            self.write('live/vendor/firmware/' + f, 'this slot')
+            self.write('live/etc/' + f, 'this slot')
+        self.write('live/vendor/etc/audio-algorithms/MBCL.cfg', 'this slot')
+        self.write('live/etc/audio_device.xml', 'this slot')
+        self.partition(14, 'build.prop')
+        os.symlink(self.p('live/vendor'), self.p('parts/p14/vendor'))
+        os.symlink(self.p('live/etc'), self.p('parts/p14/etc'))
+        out = self.boot()
+        self.assertIn('nothing to adopt', out)
+        self.assertFalse(self.in_store('firmware/' + RAM))
+        self.assertFalse(self.in_store('audio_device.xml'))
+        self.assertFalse(self.in_store('audio-algorithms/MBCL.cfg'))
+
+    def test_a_linked_file_in_the_folder_is_left_out(self):
+        self.fire_os(14)
+        self.write('live/secret', 'this slot')
+        os.symlink(self.p('live/secret'), self.p('parts/p14/system/vendor/firmware/other.cfg'))
+        self.boot()
+        self.assertTrue(self.in_store('firmware/' + RAM))
+        self.assertFalse(self.in_store('firmware/other.cfg'))
+
+    def test_a_link_inside_the_partition_is_followed(self):
+        self.partition(14, *['system/fw/' + f for f in FIRMWARE])
+        os.makedirs(self.p('parts/p14/system/vendor'))
+        os.symlink('../fw', self.p('parts/p14/system/vendor/firmware'))
+        self.boot()
+        self.assertEqual(self.store('firmware/WMT_SOC.cfg'), 'p14 system/fw/WMT_SOC.cfg')
+
+    def test_a_set_without_wmt_soc_cfg_is_passed_over(self):
+        self.partition(14, 'system/vendor/firmware/' + RAM)
+        self.fire_os(13)
+        self.assertIn('firmware adopted from /dev/mmcblk0p13', self.boot())
+
+    def test_a_partition_that_will_not_unmount_ends_the_look(self):
+        self.flat(14)
+        self.fire_os(13)
+        self.write('umount-fails', '')
+        out = self.boot_part('audio_device.xml')
+        self.assertIn('will not unmount', out)
+        self.assertEqual(read(self.p('calls')).count('mount '), 1, 'mounted over it')
+        self.assertFalse(self.in_store('audio_device.xml.missing2'))
+
+    def boot_part(self, name):
+        s = read(BOOT)
+        fns = [re.search(r'(?ms)^%s\(\) \{\n.*?\n\}\n' % n, s).group(0)
+               for n in ('system_with', 'on_system', 'adopt_system_etc')]
+        code = re.sub(r'(?<![\w$/.}])/android', self.p('android'), '\n'.join(fns))
+        return self.run_sh('BB=%s\nS=%s\nSYSTEMS="/dev/mmcblk0p14 /dev/mmcblk0p13"\nsay() { echo "say: $*"; }\n%s\n'
+                           'adopt_system_etc %s\n' % (self.p('bb'), self.p('store/techo5'), code, name))
+
+    def test_the_wake_engine_from_system_a(self):
+        self.flat(14)
+        self.fire_os(13)
+        self.write('store/techo5/vendor-wake.on', '')
+        self.write('echod', '#!/bin/sh\necho "echod $*"\n')
+        os.chmod(self.p('echod'), 0o755)
+        s = read(BOOT)
+        fns = [re.search(r'(?ms)^%s\(\) \{\n.*?\n\}\n' % n, s).group(0)
+               for n in ('system_with', 'on_system', 'adopt_vendor_wake')]
+        code = re.sub(r'(?<![\w$/.}])/android', self.p('android'), '\n'.join(fns))
+        code = code.replace('/usr/local/bin/echod', self.p('echod'))
+        out = self.run_sh('BB=%s\nS=%s\nSYSTEMS="/dev/mmcblk0p14 /dev/mmcblk0p13"\nsay() { echo "say: $*"; }\n'
+                          'lock_store() { :; }\n%s\nadopt_vendor_wake\n' % (
+                              self.p('bb'), self.p('store/techo5'), code))
+        self.assertIn('--system %s/system ' % self.p('android'), out)
+        self.assertFalse(os.path.islink(self.p('android')), 'left mounted')
 
     def test_always_read_only_without_journal_replay(self):
         self.flat(14)
@@ -195,6 +268,15 @@ class Boot(Unit):
 
 
 class Rescue(Unit):
+    def test_a_link_out_of_the_partition_and_a_stuck_mount(self):
+        self.write('live/firmware/' + RAM)
+        self.write('live/firmware/WMT_SOC.cfg')
+        self.partition(14, 'build.prop')
+        os.symlink(self.p('live'), self.p('parts/p14/vendor'))
+        self.assertIn('failed', self.look())
+        self.write('umount-fails', '')
+        self.assertIn('will not unmount', self.look())
+
     def look(self):
         s = read(INIT)
         block = re.search(r'(?ms)^\tlocal fw=/store/techo5/firmware\n.*?^\tfi\n', s).group(0)
@@ -209,10 +291,10 @@ class Rescue(Unit):
 
     def test_fire_os_on_either_partition_then_flat(self):
         self.flat(14)
-        self.assertEqual(self.look(), 'fw=/android/etc/firmware\n')
+        self.assertEqual(self.look(), 'fw=/parts/p14/etc/firmware\n')
         self.run_sh('"$T/bb" umount "$T/android"')
         self.fire_os(13)
-        self.assertEqual(self.look(), 'fw=/android/system/vendor/firmware\n')
+        self.assertEqual(self.look(), 'fw=/parts/p13/system/vendor/firmware\n')
         self.assertTrue(os.readlink(self.p('android')).endswith('p13'))
 
     def test_none(self):
@@ -250,6 +332,15 @@ class VendorWake(Unit):
         r = self.adopt()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('--system %s/system ' % self.p('run/techo5/vw-system'), r.stdout)
+
+    def test_an_engine_that_is_a_link_out_is_passed_over(self):
+        self.write('live/libpryon.so')
+        self.partition(14, 'system/build.prop')
+        os.makedirs(self.p('parts/p14/system/lib'))
+        os.symlink(self.p('live/libpryon.so'), self.p('parts/p14/system/lib/libpryon.so'))
+        self.assertEqual(self.adopt().returncode, 6)
+        self.fire_os(13)
+        self.assertEqual(self.adopt().returncode, 0)
 
     def test_the_two_refusals_keep_their_codes(self):
         self.assertEqual(self.adopt().returncode, 5)

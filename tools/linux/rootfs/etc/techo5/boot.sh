@@ -289,27 +289,50 @@ if [ -d $g ]; then
 fi
 
 # system_with <path>...: mounts, read-only at /android, the system partition that has one of these files,
-# named as under Fire OS's /system. SYSDEV is the partition, SYSROOT its /system, SYSFILE the path found.
+# named as under Fire OS's /system. SYSDEV is the partition, SYSROOT its /system, SYSREAL the file found.
 # Fire OS runs from either partition, and the other can hold something else: one Echo 2nd gen had no
 # system/ folder on system_b, its Wi-Fi firmware in etc/firmware there, and a whole Fire OS on system_a
 # (techo5-dot#178). So a whole Fire OS is looked for on both before a partition without the system/ folder
-# is taken. When it returns 1 nothing is mounted, and SYSSEEN is set if a partition could be read at all.
+# is taken. SYSALSO names a file that has to be beside the one found, for that call only. When it returns 1
+# SYSSEEN is set if every partition that mounts was looked at, and nothing is mounted unless an unmount failed.
 system_with() {
-	local top dev p
-	SYSDEV= SYSROOT= SYSFILE= SYSSEEN=
+	local top dev p also=$SYSALSO
+	SYSDEV= SYSROOT= SYSREAL= SYSSEEN= SYSALSO=
+	# Never mounted over: a mount an earlier look could not take off comes off first, or nothing is looked at.
+	while $BB grep -q ' /android ' /proc/mounts; do
+		$BB umount /android 2>/dev/null || { say "/android will not unmount"; return 1; }
+	done
 	for top in /system ""; do
 		for dev in $SYSTEMS; do
 			$BB mount -t ext4 -o ro,noatime,noload $dev /android 2>/dev/null || continue
 			SYSSEEN=1
 			for p in "$@"; do
-				[ -s "/android$top/$p" ] || continue
-				SYSDEV=$dev SYSROOT=/android$top SYSFILE=$p
+				on_system "/android$top/$p" && [ -s "$REAL" ] || continue
+				p=$REAL
+				[ -z "$also" ] || { on_system "${p%/*}/$also" && [ -s "$REAL" ]; } || continue
+				SYSDEV=$dev SYSROOT=/android$top SYSREAL=$p
 				return 0
 			done
-			$BB umount /android
+			# Not every partition was looked at then: no caller may take that for "not there".
+			$BB umount /android 2>/dev/null || { SYSSEEN=; say "$dev will not unmount"; return 1; }
 		done
 	done
 	return 1
+}
+
+# on_system <path under /android>: a file that is really on the mounted partition, its own path in REAL. A
+# link there can be absolute (vendor -> /system/vendor) and would lead to this slot's files instead.
+on_system() {
+	REAL=$($BB readlink -f "$1" 2>/dev/null)
+	case "$REAL" in "$($BB readlink -f /android)"/*) [ -f "$REAL" ] ;; *) return 1 ;; esac
+}
+
+# copy_system <folder> <to> [but]: copies the files of the folder that are really on the partition, except but.
+copy_system() {
+	local f
+	for f in "$1"/*; do
+		[ "${f##*/}" != "$3" ] && on_system "$f" && $BB cp "$REAL" "$2/${f##*/}" 2>/dev/null
+	done
 }
 
 # --- The unit's audio coefficients: the speaker's tuning (lib/asp) and the microphones' beamformer
@@ -324,7 +347,7 @@ adopt_audio() {
 		$BB cp /etc/audio-algorithms/* $AA/ 2>/dev/null
 		say "audio coefficients taken from this slot into $AA"
 	elif system_with vendor/etc/audio-algorithms/MBCL.cfg etc/audio-algorithms/MBCL.cfg; then
-		$BB cp $SYSROOT/${SYSFILE%/*}/* $AA/ 2>/dev/null
+		copy_system ${SYSREAL%/*} $AA
 		$BB umount /android
 		say "audio coefficients adopted from $SYSDEV: $($BB ls $AA 2>/dev/null | $BB wc -l) files"
 	else
@@ -347,7 +370,7 @@ adopt_system_etc() {
 	# .missing was written by releases that looked on system_b alone: those units look once more.
 	{ [ -e $S/$1 ] || [ -e $S/$1.missing2 ]; } && return 0
 	if system_with etc/$1; then
-		if $BB cp $SYSROOT/$SYSFILE $S/$1.new 2>/dev/null; then
+		if $BB cp $SYSREAL $S/$1.new 2>/dev/null; then
 			$BB mv $S/$1.new $S/$1
 			$BB rm -f $S/$1.missing
 			say "$1 adopted from $SYSDEV"
@@ -406,20 +429,24 @@ if [ ! -e $FW/WIFI_RAM_CODE_8163 ]; then
 	if [ -e /etc/firmware/WIFI_RAM_CODE_8163 ] && [ ! -L /etc/firmware ]; then
 		$BB cp /etc/firmware/* $FW/ 2>/dev/null
 		say "firmware taken from this slot into $FW"
-	elif system_with vendor/firmware/WIFI_RAM_CODE_8163 etc/firmware/WIFI_RAM_CODE_8163; then
-		$BB cp $SYSROOT/${SYSFILE%/*}/* $FW/ 2>/dev/null
-		if $BB cmp -s $SYSROOT/$SYSFILE $FW/WIFI_RAM_CODE_8163; then
+	elif SYSALSO=WMT_SOC.cfg; system_with vendor/firmware/WIFI_RAM_CODE_8163 etc/firmware/WIFI_RAM_CODE_8163; then
+		# WIFI_RAM_CODE_8163 is what says the set is there, so it goes in last and whole, and only beside a
+		# whole WMT_SOC.cfg: the driver's start panics without that one.
+		copy_system ${SYSREAL%/*} $FW WIFI_RAM_CODE_8163
+		if $BB cmp -s ${SYSREAL%/*}/WMT_SOC.cfg $FW/WMT_SOC.cfg &&
+			$BB cp $SYSREAL $FW/wifi.new 2>/dev/null && $BB cmp -s $SYSREAL $FW/wifi.new &&
+			$BB sync && $BB mv $FW/wifi.new $FW/WIFI_RAM_CODE_8163; then
 			say "firmware adopted from $SYSDEV into $FW: $($BB ls $FW | $BB tr '\n' ' ')"
 		else
-			# Not left behind half copied: the next start tries again.
-			$BB rm -f $FW/WIFI_RAM_CODE_8163
-			say "WIFI_RAM_CODE_8163 is on $SYSDEV but could not be copied into $FW"
+			# Nothing half copied is taken for the firmware: the next start tries again.
+			$BB rm -f $FW/wifi.new
+			say "the Wi-Fi firmware is on $SYSDEV but could not be copied into $FW"
 		fi
 		$BB umount /android
 	elif [ -n "$SYSSEEN" ]; then
-		say "no WIFI_RAM_CODE_8163 on the system partitions ($SYSTEMS): nothing to adopt"
+		say "no WIFI_RAM_CODE_8163 with WMT_SOC.cfg on the system partitions ($SYSTEMS): nothing to adopt"
 	else
-		say "no firmware anywhere to adopt: the system partitions ($SYSTEMS) would not mount"
+		say "no firmware anywhere to adopt: the system partitions ($SYSTEMS) could not be read"
 	fi
 	$BB sync
 fi

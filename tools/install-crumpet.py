@@ -53,8 +53,8 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import wifi_conf as techo5_wifi_conf  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, IS_MACOS, LET_ADD_HELP, LET_ADD_MARKER, Console, adb_devices, ask,  # noqa: E402
-                       ask_name, ask_wifi, check_let_add, check_let_add_release, check_serial_access, confirm,
-                       default_dir, fail, hash_file, interactive, let_add_done, list_consoles, need, new_api_key, note,
+                       ask_name, ask_wifi, check_let_add, check_serial_access, confirm, default_dir,
+                       fail, hash_file, interactive, let_add_done, list_consoles, need, new_api_key, note,
                        repo_root, run_main, step, tar_read, tool, valid_api_key, wait_for, write_private)
 from dotimage import DotRelease  # noqa: E402
 
@@ -986,7 +986,6 @@ def main():
 
     step('the release')
     rootfs, inputs, version = get_release(a)
-    check_let_add_release(a, version)
     pieces, want = split_rootfs(rootfs, os.path.join(a.work, 'crumpet-pieces'))
     note('%d files, folders and links, in %d pieces' % (len(want), len(pieces)))
 

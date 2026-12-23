@@ -59,6 +59,12 @@ t5_dhcp_args() {
 	echo "-x hostname:$_t5_n -F $_t5_n -O ntpsrv"
 }
 
+# t5_dhcp_bcast: "-B", which asks the DHCP server to send its answers to everyone, unless this network's
+# router was found to answer only without it (techo5-dhcp-retry, #1193). Unquoted at the call site.
+t5_dhcp_bcast() {
+	[ -e "${T5_DHCP_UNICAST:-/data/techo5-linux/dhcp-unicast}" ] || echo -B
+}
+
 # android_network <file>: one network Fire OS saved, as two lines on stdout - the name, then the key,
 # both still in the syntax wpa_supplicant reads them in, and the key line empty for an open network.
 # Nothing is printed when the file holds no network this unit can join.
@@ -158,6 +164,10 @@ case "$1" in
 deconfig)
 	ifconfig "$interface" 0.0.0.0
 	;;
+leasefail)
+	# A whole round and no answer: ask once the other way (techo5-dhcp-retry, #1193).
+	[ -r /usr/local/sbin/techo5-dhcp-retry ] && sh /usr/local/sbin/techo5-dhcp-retry $PPID
+	;;
 bound | renew)
 	ifconfig "$interface" "$ip" netmask "$subnet"
 	if [ -n "$router" ]; then
@@ -210,7 +220,7 @@ EOF
 	# after. The wait is longer by those 24 s, so no lease is waited for less than before. -b keeps it
 	# going in the background after its tries, as before; its output goes to its log, not this script's,
 	# so a caller reading the address ($(techo5-net)) is not held open by it.
-	(udhcpc -i wlan0 -B -s /run/techo5/udhcpc.sh -b -t 8 -p /run/udhcpc.pid $(t5_dhcp_args)) < /dev/null >> $LOG/udhcpc.log 2>&1 &
+	(udhcpc -i wlan0 $(t5_dhcp_bcast) -s /run/techo5/udhcpc.sh -b -t 8 -p /run/udhcpc.pid $(t5_dhcp_args)) < /dev/null >> $LOG/udhcpc.log 2>&1 &
 	trace "lease client started; waiting for an address"
 
 	lease_wait 54

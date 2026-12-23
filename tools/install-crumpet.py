@@ -29,8 +29,8 @@ Never written: slot A with Fire OS in it (boot_a, system_a), Fire OS's own data,
 identity. boot_a, system_a and whatever else a step should have left alone are read before and after it.
 
 A Dot that has TECHO5 already is installed afresh: its settings, Wi-Fi and Home Assistant key are erased
-(the key is kept when backups/<serial>/home-assistant.key is there). There is no --for-someone-else: a Dot
-installed that way gets its network over Bluetooth, which TECHO5 does not have on this one yet. To give one
+(the key is kept when backups/<serial>/home-assistant.key is there). There is no --for-someone-else yet: a
+Dot installed that way gets its network over Bluetooth, not tried on a fresh install of this one. To give one
 away, give --wifi its new owner's network, and --let-home-assistant-add.
 
 Needs Python 3, adb, and pyusb for the way into the rescue, which echo-mt8167-installer has installed for

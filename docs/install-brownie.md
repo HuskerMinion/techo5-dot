@@ -171,7 +171,7 @@ excursion limiter (#913).
 
 Known limits:
 
-- Bluetooth and the 3.5 mm jack work on this 4.9 system in releases after dot-v1.0.113. I've tried both on one Dot 4:
+- Bluetooth and the 3.5 mm jack work on this 4.9 system since dot-v1.0.114. I've tried both on one Dot 4:
   a phone playing to the Dot, and the sound moving to the jack and back. The Dot playing to a Bluetooth speaker and the
   Bluetooth proxy are untested on 4.9.
 - With Fire OS kept, userdata holds one slot, so Home Assistant updates replace the running slot in place
@@ -358,7 +358,7 @@ Other wake words and languages can also be added from the OTA this way.
 This moves a Dot 4 that already runs TECHO5 to Linux 6.18. Bluetooth speakers and the 3.5 mm jack work there. The move works over Wi-Fi from your computer. You don't open the Dot
 again and you don't need the USB wires.
 
-**It needs a release that carries the 6.18 files, and none does yet.** I've run it on one Dot 4 so far: the move to 6.18, the way
+**It needs dot-v1.0.114 or newer.** I've run it on one Dot 4 so far: the move to 6.18, the way
 back to 4.9, and 6.18 again. That Dot had no Fire OS left on it.
 
 Your settings, Home Assistant key and Fire OS in slot A stay as they are. You can go back to 4.9 later, also over Wi-Fi.

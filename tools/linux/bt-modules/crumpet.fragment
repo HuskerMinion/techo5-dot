@@ -1,0 +1,34 @@
+# The options in which the 2019 Echo Dot 3's shipped kernel (4.4.22+, 32-bit ARM) differs from
+# cupcake_defconfig read by the 32-bit Kconfig, with Bluetooth on top (build-crumpet-bt-modules.sh). The kernel
+# has no IKCONFIG: these come from its symbols and from the offsets its code uses.
+CONFIG_MEMCG=y
+# CONFIG_MEMCG_SWAP is not set
+# CONFIG_MEMCG_KMEM is not set
+CONFIG_AUDITSYSCALL=y
+CONFIG_POSIX_MQUEUE=y
+CONFIG_TASKSTATS=y
+# CONFIG_TASK_DELAY_ACCT is not set
+CONFIG_TASK_XACCT=y
+CONFIG_HIGHMEM=y
+CONFIG_BOUNCE=y
+CONFIG_MAGIC_SYSRQ=y
+CONFIG_DEBUG_PREEMPT=y
+CONFIG_CC_STACKPROTECTOR_NONE=y
+# CONFIG_CC_STACKPROTECTOR_STRONG is not set
+# CONFIG_NET_NS is not set
+# CONFIG_USER_NS is not set
+CONFIG_SQUASHFS=y
+CONFIG_OVERLAY_FS=y
+CONFIG_ARM_UNWIND=y
+# CONFIG_FUNCTION_TRACER is not set
+CONFIG_AEABI=y
+# CONFIG_OABI_COMPAT is not set
+CONFIG_TASK_IO_ACCOUNTING=y
+
+# The Bluetooth stack, as modules.
+CONFIG_BT=m
+CONFIG_BT_BREDR=y
+CONFIG_BT_LE=y
+CONFIG_BT_HCIVHCI=m
+CONFIG_BT_RFCOMM=m
+CONFIG_CRYPTO_CMAC=m

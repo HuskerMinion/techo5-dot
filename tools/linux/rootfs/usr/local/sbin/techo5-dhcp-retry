@@ -1,0 +1,119 @@
+#!/bin/sh
+# techo5-dhcp-retry <pid>: the DHCP client <pid> got no answer in a whole round, so ask once the other way.
+#
+# TECHO5 asks for answers sent to everyone (udhcpc -B), because an Omada gateway never sent the ones meant
+# for the device alone. An Orange Livebox 6 does the opposite: it never answers a request that has -B
+# (techo5#1193). No single way works on both. The client's script runs this at "leasefail", after each round
+# without a lease. This asks a few times the other way, changing nothing on the interface. Only if a router
+# answers is the client started again that way, and the choice kept for the next start (t5_dhcp_bcast in
+# techo5-lib.sh and techo5-net, startDHCP in lib/wifi). A network with no DHCP at all changes nothing.
+#
+# The same file is in techo5 and techo5-dot.
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/usr/local/sbin:/usr/local/bin:$PATH
+KEEP=${T5_DHCP_UNICAST:-/data/techo5-linux/dhcp-unicast}
+RUN=/run/techo5
+log() { echo "<14>techo5-dhcp: $*" 2>/dev/null > "${T5_KMSG:-/dev/kmsg}"; }
+
+case "$1" in "" | *[!0-9]*) exit 1 ;; esac
+# How that client was started, read while it still waits for its script. No argument of ours has a newline.
+cmd=$(tr '\0' '\n' < "/proc/$1/cmdline" 2>/dev/null)
+set --
+first=1
+while IFS= read -r a; do
+	[ -n "$first" ] && { first=; prog=$a; continue; }
+	set -- "$@" "$a"
+done <<ARGS
+$cmd
+ARGS
+[ "${prog##*/}" = udhcpc ] || exit 1
+
+# Its interface and pid file; "again" is the same client the other way, "ask" the one question.
+IF=; PIDFILE=; bcast=; skip=; n=$#
+for a in "$@"; do
+	case $skip in
+	-i) IF=$a ;;
+	-p) PIDFILE=$a ;;
+	esac
+	case $skip in
+	"") case $a in -B) bcast=1 ;; esac
+		case $a in -i | -p | -s | -t | -T | -A | -x | -F | -O | -r | -V) skip=$a ;; esac ;;
+	*) skip= ;;
+	esac
+done
+[ -n "$IF" ] && [ -n "$PIDFILE" ] || exit 1
+# Not joined: nobody could have answered.
+joined() { [ "$(cat "/sys/class/net/$IF/carrier" 2>/dev/null)" = 1 ]; }
+joined || exit 0
+
+address() { ifconfig "$IF" 2>/dev/null | grep -q 'inet addr'; }
+# The client is still the one that failed: a fixed address, a new network or a restart may have ended it.
+same() {
+	pid=$(cat "$PIDFILE" 2>/dev/null)
+	case "$pid" in "" | *[!0-9]*) return 1 ;; esac
+	[ "$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null)" = "$cmd" ]
+}
+
+# Still waiting for a lease: joined, no address, and none set by hand (techo5-net).
+waiting() { joined && ! address && [ "$(cat $RUN/network-applied 2>/dev/null)" != static ]; }
+
+other() {
+	mkdir -p -m 0700 $RUN
+	# One of these at a time. 8 and 9 are closed for the clients: one that holds a lock holds it for life.
+	exec 8> $RUN/dhcp-retry.lock
+	if command -v flock > /dev/null; then flock -n 8 || return 0; fi
+	# After its first round the client moves to the background, under a new number.
+	sleep 1
+	same && waiting || return 0
+	# The question: the client's own options without -B, -b, -R, -p, -s and -t, with -B when it had none.
+	# -s /bin/true takes the answer and leaves the interface alone; no -R, so the address stays ours.
+	(
+		skip=; i=0
+		while [ $i -lt $n ]; do
+			a=$1; shift; i=$((i+1))
+			if [ -n "$skip" ]; then skip=; continue; fi
+			case $a in
+			-B | -b | -R | -n | -q | -f) continue ;;
+			-p | -s | -t | -T | -A) skip=1; continue ;;
+			esac
+			set -- "$@" "$a"
+			case $a in
+			-i | -x | -F | -O | -r | -V) a=$1; shift; i=$((i+1)); set -- "$@" "$a" ;;
+			esac
+		done
+		[ -n "$bcast" ] || set -- -B "$@"
+		exec udhcpc "$@" -n -q -t 3 -T 2 -s /bin/true 8>&-
+	) || return 0
+	# From here to the new client nothing else changes how the interface gets its address: techo5-net's own
+	# lock (a Dot has no such lock). Not during the question, which can take six seconds.
+	exec 9> $RUN/network.lock
+	command -v flock > /dev/null && flock 9
+	same && waiting || return 0
+	# The way is kept before the old client ends, so that one started meanwhile (the daemon's) asks so too.
+	if [ -n "$bcast" ]; then
+		log "no answer to a broadcast request, but one without it: asking that way from now on"
+		[ -d "${KEEP%/*}" ] && : > "$KEEP"
+	else
+		log "no answer to a plain request, but one to a broadcast request: asking that way from now on"
+		rm -f "$KEEP"
+	fi
+	kill "$pid" 2>/dev/null
+	step=0.1; most=50; sleep 0.1 2>/dev/null || { step=1; most=5; }
+	k=0; while [ -d "/proc/$pid" ] && [ $k -lt $most ]; do sleep $step; k=$((k+1)); done
+	[ ! -d "/proc/$pid" ] && waiting && ! pidof udhcpc >/dev/null || return 0
+	if [ -n "$bcast" ]; then
+		i=0; skip=
+		while [ $i -lt $n ]; do
+			a=$1; shift; i=$((i+1))
+			[ -z "$skip" ] && [ "$a" = -B ] && continue
+			if [ -n "$skip" ]; then skip=; else case $a in -i | -p | -s | -t | -T | -A | -x | -F | -O | -r | -V) skip=1 ;; esac; fi
+			set -- "$@" "$a"
+		done
+	else
+		set -- -B "$@"
+	fi
+	(udhcpc "$@" 8>&- 9>&-) 8>&- 9>&- &
+	# Until it shows, so the next to take the lock does not start a second one.
+	k=0; while [ $k -lt $most ] && ! pidof udhcpc >/dev/null; do sleep $step; k=$((k+1)); done
+}
+other "$@" < /dev/null > /dev/null 2>&1 &
+exit 0

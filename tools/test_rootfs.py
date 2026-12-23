@@ -513,6 +513,43 @@ class Image(unittest.TestCase):
         self.assertIn('= --source-tarball ]', build)
         self.assertIn('bluetooth\\nhci_vhci\\nrfcomm\\n', build)
 
+    def test_release_ships_the_2019_dot_3s_bluetooth_with_its_source(self):
+        # The 2019 Echo Dot 3rd gen runs the 2018 one's image on a 32-bit kernel, with modules of its own: they go
+        # where boot.sh looks for them there, and the release has them only with their complete source.
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        names = rsrc[rsrc.index('$names = '):rsrc.index('if ($ThirdPartySources) {', rsrc.index('$names = '))]
+        self.assertIn("'techo5-crumpet-bt-modules-source.tar.xz'", names)
+        self.assertIn('--bt-modules $BtModules --crumpet-bt-modules $CrumpetBtModules --out $rootfsDonut', rsrc)
+        self.assertIn('if ($inDonut -notcontains "usr/lib/techo5/modules/crumpet/$m.ko") { throw', rsrc)
+        with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
+            self.assertIn("'%s=/usr/lib/techo5/modules/crumpet/%s' % (m, os.path.basename(m))", f.read())
+        with open(os.path.join(HERE, 'linux', 'rootfs-donut', 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+            boot = f.read()
+        self.assertIn('BTMODS=/usr/lib/techo5/modules${CRUMPET:+/crumpet}', boot)
+        mods = re.search(r'for m in (.*); do\n\t+\$BB insmod \$BTMODS/', boot).group(1).split()
+        with open(os.path.join(HERE, 'linux', 'build-crumpet-bt-modules.sh'), encoding='utf-8') as f:
+            build = f.read()
+        kos = re.search(r'^KOS=\((.*)\)$', build, re.M).group(1).split()
+        self.assertEqual(sorted(os.path.basename(k)[:-3] for k in kos), sorted(mods))
+        # A 64-bit module, or one for another version, would not load: the build stops on it.
+        self.assertIn('"4.4.22+ SMP preempt mod_unload ARMv7 p2v8 "', build)
+        for f in ('crumpet.patch', 'crumpet.fragment', 'compat-4.4.22.h'):
+            self.assertTrue(os.path.exists(os.path.join(HERE, 'linux', 'bt-modules', f)))
+            self.assertIn('cp "$HERE/bt-modules/%s" "src/' % f, build)
+
+    def test_both_dot_3s_build_the_same_bluetooth_code(self):
+        # One maintained tree for the 64-bit and the 32-bit modules: a newer tag goes in both scripts.
+        pins = []
+        for name in ('build-bt-modules.sh', 'build-crumpet-bt-modules.sh'):
+            with open(os.path.join(HERE, 'linux', name), encoding='utf-8') as f:
+                src = f.read()
+            pins.append(re.findall(r'^CIP(?:_TAG|_COMMIT)?=.*$', src, re.M))
+            self.assertIn('cp "$HERE/bt-modules/compat-4.4.22.h" src/net/bluetooth/techo5-compat.h', src)
+            self.assertIn('techo5-bluetooth-from-cip.txt', src)
+        self.assertEqual(3, len(pins[0]))
+        self.assertEqual(pins[0], pins[1])
+
     def test_churro_boot_panics_on_oops(self):
         import subprocess
         path = os.path.join(HERE, 'linux', 'rootfs-churro', 'etc', 'techo5', 'boot.sh')

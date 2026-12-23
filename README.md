@@ -38,7 +38,7 @@ TECHO5 Dot replaces Fire OS and Alexa on ten Amazon Echo speakers (Dots, Echos, 
 
 TECHO5 Dot's daemon began as [EchoLocal](https://github.com/ygelfand/echolocal)'s Echo Dot 2 daemon by Yuri Gelfand (MIT), which first made the Echo Dot 2 an ESPHome-native Home Assistant satellite. It has grown a great deal since, as TECHO5's `echod`. Most of EchoLocal's original code is still in it, including the wake word engine, the audio client and the service framework. See [NOTICE](NOTICE) for the full attribution.
 
-It's a hobby project, not a product. Expect rough edges, and keep your backups.
+I plan to support it for a long time. Expect a few rough edges, and keep your backups.
 
 ## Supported devices
 
@@ -47,7 +47,7 @@ It's a hobby project, not a product. Expect rough edges, and keep your backups.
 | [Echo Dot 2nd gen](#echo-dot-2nd-gen) (2016) | RS03QR | `biscuit` | In daily use, bench unit plus two more | [Getting started](https://github.com/HuskerMinion/techo5/blob/main/docs/getting-started.md#echo-dot-2nd-gen) |
 | [Echo 2nd gen](#echo-2nd-gen) (2017) | XC56PY | `radar` | Working on one unit | [Echo 2nd gen](#echo-2nd-gen) |
 | [Echo Dot 3rd gen, 2018](#echo-dot-3rd-gen) | D9N29T | `donut` | Working on two units | [Echo Dot 3rd gen](#echo-dot-3rd-gen) |
-| [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on four units; no Bluetooth audio yet | [install-crumpet.md](docs/install-crumpet.md) |
+| [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on four units; Bluetooth audio since dot-v1.0.114 | [install-crumpet.md](docs/install-crumpet.md) |
 | [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on one unit | [Echo Input](#echo-input) |
 | [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on two units | [install-brownie.md](docs/install-brownie.md) |
 | [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on four units | [install-ganache.md](docs/install-ganache.md) |
@@ -310,11 +310,11 @@ What works:
 - The speaker, four microphones and echo reference
 - The light ring and buttons
 - Wi-Fi and delta updates
+- Bluetooth with a phone playing to it, the Bluetooth proxy and Wi-Fi setup over Bluetooth, since dot-v1.0.114 (tried on one unit)
 
 What doesn't yet:
 
-- Bluetooth audio; the Bluetooth modules still need building for the 32-bit kernel
-- Not yet tested: Spotify Connect, AirPlay, the Bluetooth proxy and on-unit rollback
+- Not yet tested: Spotify Connect, AirPlay, playing to a Bluetooth speaker and on-unit rollback
 
 What's different:
 
@@ -367,7 +367,7 @@ What works:
 - The speaker (TAS5805M) with Fire OS's own tuning
 - Four microphones with wake word direction and beam
 - The LED ring, buttons, light sensor and Wi-Fi
-- Bluetooth and the 3.5 mm jack on [Linux 6.18](docs/install-brownie.md#dot-4-on-linux-618), and on the 4.9 system in releases after dot-v1.0.113
+- Bluetooth and the 3.5 mm jack on [Linux 6.18](docs/install-brownie.md#dot-4-on-linux-618), and on the 4.9 system since dot-v1.0.114
 
 What doesn't yet:
 
@@ -402,12 +402,12 @@ What works:
 - Wake word and Assist
 - The speaker, microphones and Wi-Fi
 - The clock on boards with a TI LP5036. It shows the time, a running timer's time left, and dots for a running timer and a set alarm. Brightness, adaptive brightness and 12- or 24-hour format are set in Home Assistant ([TECHO5's setup guide](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#the-clock-on-an-echo-dot-4th-gen-with-clock)).
-- Music from a phone over Bluetooth, and the 3.5 mm jack, in releases after dot-v1.0.113
+- Music from a phone over Bluetooth, playing to a Bluetooth speaker, and the 3.5 mm jack, since dot-v1.0.114
 
 What doesn't yet:
 
 - The clock on a board whose clock uses another LED chip.
-- Playing to a Bluetooth speaker and the Bluetooth proxy are untested.
+- The Bluetooth proxy is untested.
 
 What's different:
 
@@ -520,9 +520,11 @@ What works:
 
 - Our own Linux 6.18 (arm64) kernel from flash, with every driver included and nothing adopted from Fire OS: Wi-Fi, Bluetooth, microphones, speaker amplifier, LED bar and buttons
 - A/B root filesystem slots that roll back on their own if a release doesn't come up healthy
+- Music over AirPlay, since dot-v1.0.114 (tried on one unit)
 
 What doesn't yet:
 
+- Spotify Connect is in dot-v1.0.114, but not tried on a Pop yet.
 - Only factory 2023 units are supported.
 - Units updated by Fire OS (6562 through 8888) aren't supported yet. In [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141) such a unit entered Amazon's locked fastboot and the installer stopped before writing anything.
 

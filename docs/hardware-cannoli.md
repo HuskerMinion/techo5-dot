@@ -36,7 +36,7 @@ Installing: [install-cannoli.md](install-cannoli.md). Building the slot-B pieces
 | Light sensor | `tsl2540` (IIO, raw counts; lux from the unit's idme calibration) |
 | Buttons / mute | CPLD `amzn_cpld` at i2c 4-0008: volume up 115, volume down 114, action 138; mute 113 and the privacy switch 14 |
 | Wi-Fi / Bluetooth | MediaTek MT7663 on SDIO, through the unit's own Amazon modules. Bluetooth is `btmtksdio`'s raw `/dev/stpbt`, put behind `hci0` by `btbridge` |
-| USB | none on the case. D+, D− and GND are on the 3×3 test pads under the rubber foot (firebreak's [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md) shows them; without soldering, our 3D-printable [pogo-pin guide with a pin-depth spacer](https://makerworld.com/en/models/3842885-echo-dot-5th-gen-pogo-pin-pin-depth-spacer) holds pins on them); power comes from the 15 V adapter |
+| USB | none on the case. D+, D− and GND are on the 3×3 test pads under the rubber foot (firebreak's [cannoli guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md) shows them; without soldering, our 3D-printable [pogo-pin guide with a pin-depth spacer](https://makerworld.com/en/models/3842885-echo-dot-5th-gen-pogo-pin-pin-depth-spacer) holds pins on them); power comes from the 15 V adapter. If the D+ or D− pad has torn off, one owner soldered to the tinned points marked FL2, just above the pads, and USB worked ([#176](https://github.com/HuskerMinion/techo5-dot/issues/176)). We haven't tried it. |
 
 On a slot-B boot U-Boot leaves the amplifier, the microphone converter and the LED driver disabled in the
 device tree. `cannoli_hwfixup.ko` creates their devices from their nodes; of the two converters it makes

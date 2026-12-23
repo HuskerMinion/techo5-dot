@@ -38,6 +38,7 @@ usage: slotctl [-s store] <command>
                           (--keep-active: install without switching)
   commit                  mark the booted slot good (no-op if it is)
   switch <a|b>            boot this slot next; a bad slot goes back on trial
+                          (image mode: only a good or trial slot; an update replaces a bad one)
   rollback                mark the booted slot bad and boot the other, good, one next
   rescue [off]            stay in the initramfs at the next boot (one boot only)
   inplace <rootfs.tar.gz> replace the booted slot with this rootfs at the next boot (one-slot stores:

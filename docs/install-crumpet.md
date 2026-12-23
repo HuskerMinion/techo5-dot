@@ -51,8 +51,8 @@ It keeps the Home Assistant key in `backups/<serial>/`, and shows it.
 does not go back to Fire OS by itself if TECHO5 does not start. `--select a` does that, over those wires.
 Keep Fire OS off the network then ([the ways back](#the-ways-back)).
 
-There is no `--for-someone-else`: a Dot installed that way gets its network over a Bluetooth connection, and on this
-one TECHO5 can only listen for Bluetooth LE yet. To give one away, use `--wifi` with the new owner's network and `--let-home-assistant-add`.
+There is no `--for-someone-else` yet: a Dot installed that way gets its network over Bluetooth, and that has not been
+tried on a freshly installed one of these. To give one away, use `--wifi` with the new owner's network and `--let-home-assistant-add`.
 
 The installer stops before it writes anything when the unlock is not on the Dot, when a boot slot has a bad block, and
 when some part of the flash does not read. It looks for the unlock itself in `tee1` and the preloader, because the

@@ -121,15 +121,19 @@ Linux kernel, https://git.kernel.org (GPL-2.0)
       source archive).
 
   Releases from dot-v1.0.31 also ship Bluetooth kernel modules for the Echo Dot 3rd gen
-  (bluetooth.ko, hci_vhci.ko and cmac.ko, Linux 4.4.22 for 64-bit ARM, in
+  (bluetooth.ko, hci_vhci.ko, rfcomm.ko and cmac.ko, Linux 4.4.22 for 64-bit ARM, in
   techo5-donut-rootfs-<version>.tar.gz under /usr/lib/techo5/modules). They are GPL-2.0, and each
   release carries their complete source: techo5-donut-bt-modules-source.tar.xz.
     - Base: Amazon's GPL source release for the Echo Input, Echo_Input_src-6.5.4.7-20210719, as
       imported in https://github.com/bengris32/android_kernel_amazon_cupcake (commit d16134f). Amazon
       has not published the Echo Dot 3rd gen's; the Echo Input's is the same 4.4.22 MT8516 tree.
-    - Bluetooth: net/bluetooth, drivers/bluetooth, include/net/bluetooth, crypto/cmac.c and two build
-      files are taken unchanged from upstream linux-4.4.22, only where Amazon's tree has no file of its
-      own (tools/linux/bt-modules/added-from-4.4.22.txt). Nothing else is changed.
+    - Bluetooth: net/bluetooth, include/net/bluetooth and drivers/bluetooth/hci_vhci.c are the maintained
+      code of the Civil Infrastructure Platform's 4.4 (CIP),
+      https://git.kernel.org/pub/scm/linux/kernel/git/cip/linux-cip.git, tag v4.4.302-cip116. They also
+      replace Amazon's copies of those headers. Three small helpers from the same tree go with them
+      (tools/linux/bt-modules/compat-4.4.22.h), and three lines in its makefiles that include it.
+    - crypto/cmac.c and the build files Amazon's tree lacks are taken unchanged from upstream
+      linux-4.4.22 (tools/linux/bt-modules/added-from-4.4.22.txt). Nothing else is changed.
     - Configuration: the tree's cupcake_defconfig with Bluetooth, the virtual HCI driver and CMAC
       turned on as modules.
     - The script that does all of it is tools/linux/build-bt-modules.sh. It builds in a fixed
@@ -137,10 +141,11 @@ Linux kernel, https://git.kernel.org (GPL-2.0)
   The same archive carries these modules built for the 2019 Echo Dot 3rd gen's 32-bit kernel, under
   /usr/lib/techo5/modules/crumpet. They are GPL-2.0 too, and each release that has them carries their
   complete source: techo5-crumpet-bt-modules-source.tar.xz.
-    - Base: the same source as above. Every file it lacks for a 32-bit build comes unchanged from upstream
-      linux-4.4.22; the source archive lists them (techo5-added-from-4.4.22.txt).
-    - Changes: tools/linux/bt-modules/crumpet.patch (one field of task_struct that the shipped kernel has, and
-      the MT8167 as a 32-bit machine).
+    - Base: the same source as above. Every other file it lacks for a 32-bit build comes unchanged from
+      upstream linux-4.4.22; the source archive lists them (techo5-added-from-4.4.22.txt).
+    - Bluetooth: the same maintained code from CIP's 4.4 as above, with the same three helpers.
+    - Changes: tools/linux/bt-modules/crumpet.patch (one field of task_struct that the shipped kernel has,
+      the MT8167 as a 32-bit machine, and modules that count preemption themselves).
     - Configuration: cupcake_defconfig, then tools/linux/bt-modules/crumpet.fragment.
     - The script that does all of it is tools/linux/build-crumpet-bt-modules.sh.
   The Echo Dot 3rd gen's kernel itself is the unit's own, from its own boot partition, and is never

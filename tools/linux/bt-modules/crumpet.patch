@@ -4,6 +4,9 @@ task_struct.ptracer_cred is from mainline 64b875f7ac8a ("ptrace: Capture the ptr
 PT_PTRACE_CAP"), whose 4.4 backport the shipped kernel has: every field after it sits 4 bytes on. Only the
 field is added, nothing here uses it.
 
+preempt.h: a module counts preemption inline, as in a kernel without DEBUG_PREEMPT, so it does not need that
+option's preempt_count_add() and preempt_count_sub() from the kernel.
+
 diff --git a/arch/arm/mach-mediatek/Kconfig b/arch/arm/mach-mediatek/Kconfig
 --- a/arch/arm/mach-mediatek/Kconfig
 +++ b/arch/arm/mach-mediatek/Kconfig
@@ -16,6 +19,18 @@ diff --git a/arch/arm/mach-mediatek/Kconfig b/arch/arm/mach-mediatek/Kconfig
 +	default ARCH_MEDIATEK
 +
  endif
+diff --git a/include/linux/preempt.h b/include/linux/preempt.h
+--- a/include/linux/preempt.h
++++ b/include/linux/preempt.h
+@@ -123,7 +123,7 @@
+  */
+ #define in_atomic_preempt_off() (preempt_count() != PREEMPT_DISABLE_OFFSET)
+ 
+-#if defined(CONFIG_DEBUG_PREEMPT) || defined(CONFIG_PREEMPT_TRACER)
++#if !defined(MODULE) && (defined(CONFIG_DEBUG_PREEMPT) || defined(CONFIG_PREEMPT_TRACER))
+ extern void preempt_count_add(int val);
+ extern void preempt_count_sub(int val);
+ #define preempt_count_dec_and_test() \
 diff --git a/include/linux/sched.h b/include/linux/sched.h
 --- a/include/linux/sched.h
 +++ b/include/linux/sched.h

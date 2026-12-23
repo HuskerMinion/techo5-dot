@@ -67,8 +67,13 @@ other options would load and then read the wrong fields. So the build follows th
 uses them, read out of a unit's `boot_a`:
 
 - The source is the Echo Input's, as for the 2018 Dot, with what a 32-bit build needs from mainline 4.4.22.
+- The Bluetooth code is newer than the kernel. It is the same maintained code from the Civil Infrastructure Platform's
+  4.4 (`v4.4.302-cip116`) as on the [2018 Dot](hardware-donut.md#bluetooth). To update it, change `CIP_TAG` and
+  `CIP_COMMIT` in both build scripts.
 - `bt-modules/crumpet.patch` adds `ptracer_cred` to `task_struct`. The shipped kernel has it and the published source does
-  not. It moves the credentials after it, which Bluetooth sockets read.
+  not. It moves the credentials after it, which Bluetooth sockets read. It also
+  lets the modules count preemption themselves, so they do not need two functions that only some builds of the kernel
+  have.
 - `bt-modules/crumpet.fragment` has the options in which the kernel differs from `cupcake_defconfig`.
 
 A Fire OS version with another kernel build may need this looked at again. The one it was made from is 6.5.6.5's.

@@ -555,6 +555,7 @@ if ($release -notmatch "techo5-dot $([regex]::Escape($Version)) ") { throw "the 
 # AirPlay 2: build-dot-rootfs.py adds its receiver and nqptp only when bin/ has both, so a worktree without them
 # copied in would ship the classic receiver alone.
 $inRootfs = @(& tar -tzf $rootfs) -replace '^\./', ''
+if ($inRootfs -notcontains 'usr/local/bin/techo5-librespot') { throw "$rootfs has no usr/local/bin/techo5-librespot: copy bin/techo5-librespot-arm from techo5 into bin/techo5-librespot" }
 foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp') {
     if ($inRootfs -notcontains "usr/local/bin/$b") { throw "$rootfs has no usr/local/bin/${b}: copy bin/$b-arm from techo5 (tools/linux/build-shairport-sync.sh) into bin/$b" }
 }
@@ -569,6 +570,7 @@ $release = (& tar -xzOf $rootfsDonut ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-donut $([regex]::Escape($Version)) ") { throw "the Echo Dot 3 root filesystem says '$release', not $Version" }
 # And AirPlay 2 there too.
 $inDonut = @(& tar -tzf $rootfsDonut) -replace '^\./', ''
+if ($inDonut -notcontains 'usr/local/bin/techo5-librespot') { throw "$rootfsDonut has no usr/local/bin/techo5-librespot: copy bin/techo5-librespot-arm from techo5 into bin/techo5-librespot" }
 foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp') {
     if ($inDonut -notcontains "usr/local/bin/$b") { throw "$rootfsDonut has no usr/local/bin/${b}: copy bin/$b-arm from techo5 (tools/linux/build-shairport-sync.sh) into bin/$b" }
 }
@@ -590,7 +592,7 @@ if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 5 root filesystem failed
 $release = (& tar -xzOf $rootfsCannoli ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-cannoli $([regex]::Escape($Version)) ") { throw "the Echo Dot 5 root filesystem says '$release', not $Version" }
 $inCannoli = @(& tar -tzf $rootfsCannoli) -replace '^\./', ''
-foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'ubiblock') {
+foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot', 'ubiblock') {
     if ($inCannoli -notcontains "usr/local/bin/$b") { throw "$rootfsCannoli has no usr/local/bin/${b}" }
 }
 foreach ($h in 'pryon_stream', 'vendorwake-exec') {
@@ -612,7 +614,7 @@ if (Compare-Object $wantKo $koInBrownie) { throw "$rootfsBrownie carries these k
 if ($inBrownie -notcontains 'usr/lib/techo5/modules/load-order') { throw "$rootfsBrownie has no usr/lib/techo5/modules/load-order: Bluetooth would not start" }
 Copy-Item -Force $BrownieBtModulesSource (Join-Path $out 'techo5-brownie-bt-modules-source.tar.xz')
 # Brownie carries mtd-utils-ubi (packages-brownie.txt) for ubiblock and ubiupdatevol, not cmd/ubiblock.
-foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp') {
+foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot') {
     if ($inBrownie -notcontains "usr/local/bin/$b") { throw "$rootfsBrownie has no usr/local/bin/${b}" }
 }
 foreach ($h in 'pryon_stream', 'vendorwake-exec') {
@@ -663,7 +665,7 @@ $inLaser = @(& tar -tzf $rootfsLaser) -replace '^\./', ''
 # The Echo 4th gen: the Echo Dot 4th gen's platform and kernel, so likewise no Bluetooth stack yet.
 $btInLaser = @($inLaser | Where-Object { $_ -match '(^|/)(bluetooth|hci_vhci|rfcomm|cmac|btmtk[^/]*|ecdh_generic|ecc|t5_dsphold)\.ko$' -or $_ -match '^usr/lib/techo5/modules/load-order$' })
 if ($btInLaser.Count) { throw "$rootfsLaser carries the Echo Dot 4th gen's modules ($($btInLaser -join ', ')), but the Echo 4th gen ships none" }
-foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp') {
+foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot') {
     if ($inLaser -notcontains "usr/local/bin/$b") { throw "$rootfsLaser has no usr/local/bin/${b}" }
 }
 foreach ($h in 'pryon_stream', 'vendorwake-exec') {

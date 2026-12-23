@@ -49,6 +49,8 @@ key.
 The unlock isn't my work. It's [amonet-biscuit](https://github.com/R0rt1z2/amonet/tree/mt8163-biscuit) by
 R0rt1z2, and the XDA thread walks you through it.
 
+Unzip the amonet ZIP and open a terminal in that folder. Then:
+
 1. Plug the cable into your computer, not a wall adapter. The same port powers the Dot and carries USB.
 2. Hold the **Action** button while you plug the cable into the Dot. The light turns **green**.
 3. Run `fastbrick.bat` on Windows, or `./fastbrick.sh` on Linux and Mac.
@@ -83,7 +85,8 @@ adb reboot recovery
 adb shell twrp install /sdcard/update.zip
 ```
 
-Installing twice puts it on both slots.
+After `adb reboot recovery`, wait for the white light before the last command. Installing twice puts it on
+both slots.
 
 **If the log says "no selinux policy bundled", stop.** The file doesn't match. Get the right one.
 
@@ -113,7 +116,8 @@ adb shell restorecon -v /data/misc/adb/adb_keys
 adb reboot
 ```
 
-On Windows the key is `%USERPROFILE%\.android\adbkey.pub`. If the file doesn't exist yet, run
+On Windows the key is `%USERPROFILE%\.android\adbkey.pub` in Command Prompt, or
+`$env:USERPROFILE\.android\adbkey.pub` in PowerShell. If the file doesn't exist yet, run
 `adb devices` once.
 
 ## Step 5: Join Wi-Fi once, if you like
@@ -177,7 +181,9 @@ Now say the wake word and ask it something. Music, wake words and the rest are i
 [Setting it up](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md).
 
 Giving the Dot away? Use `python3 tools/install-dot.py --for-someone-else`. See
-[Giving it to someone else](dot-details.md#giving-it-to-someone-else).
+[Giving it to someone else](dot-details.md#giving-it-to-someone-else). Decide
+this before you install. A device that already runs TECHO5 has to
+[go back to TWRP](dot-details.md#going-back-to-twrp-or-fire-os) first.
 
 ## Updates
 

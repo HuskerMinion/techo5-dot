@@ -112,7 +112,9 @@ Once it all works, you can take the wires off. I'd leave them for a while. They'
 ever won't start.
 
 Giving it away? Add `--for-someone-else` to the install command, and leave out `--wifi`. See
-[Giving it to someone else](dot-details.md#giving-it-to-someone-else).
+[Giving it to someone else](dot-details.md#giving-it-to-someone-else). Decide
+this before you install. A device that already runs TECHO5 has to
+[go back to TWRP](dot-details.md#going-back-to-twrp-or-fire-os) first.
 
 ## Updates
 

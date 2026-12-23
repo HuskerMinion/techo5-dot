@@ -105,7 +105,9 @@ Now say the wake word and ask it something. The rest is in
 To pair a Bluetooth phone or speaker, hold the **Action** button for 5 seconds.
 
 Giving it away? Add `--for-someone-else` to the install command, and leave out `--wifi`. See
-[Giving it to someone else](dot-details.md#giving-it-to-someone-else).
+[Giving it to someone else](dot-details.md#giving-it-to-someone-else). Decide
+this before you install. A device that already runs TECHO5 has to
+[go back to TWRP](dot-details.md#going-back-to-twrp-or-fire-os) first.
 
 ## Updates
 
@@ -120,7 +122,7 @@ also [Updating the boot image](dot-details.md#updating-the-boot-image).
 | `no Echo Dot is connected over adb` | Try another cable or a powered hub. In TWRP, `adb devices` should say `recovery`. |
 | `has its partitions where the Linux image does not look for them` | Nothing was written. Open an issue with that line. |
 | `says cupcake in its build props but device type id ...` | Nothing was written. Open an issue with the id. |
-| It drops off the network after a couple of minutes | It's on an old Fire OS. Do step 2, then install again. |
+| It drops off the network after a couple of minutes | It's on an old Fire OS. [Go back to TWRP](dot-details.md#going-back-to-twrp-or-fire-os), do step 2, then install again. |
 | A backup copy `does not match the device` | Use another cable, plugged straight into the computer. |
 | `partition reads back ..., wanted ...` | Don't unplug. Your TWRP backup is at the path it prints. Ask in the issues. |
 | The installer says it `is in rescue` | On its USB console, run `techo5-retry`. See [Power cuts during boot](dot-details.md#power-cuts-during-boot). |

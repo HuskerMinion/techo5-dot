@@ -162,8 +162,7 @@ that doesn't match, it puts the old one back. Pulling the USB cable or losing Wi
 Losing power in those few seconds can leave the bootloader half written.
 
 **What the test shows.** `cannoli-keys-1e-1e-U` means no button was seen, and `cannoli-keys-1a-1a-N` means
-Volume Up was. Anything else, such as `1c`, means another button was pressed. On one Dot the string holding
-it down was on the mute button.
+Volume Up was. Anything else, such as `1c`, means another button was pressed.
 
 If TECHO5 is the default and slot B doesn't start, the Dot restarts over and over. Hold Volume Up at power-on
 to get to Fire OS. If slot A's bootloader itself won't start, firebreak over the USB wires is the only way
@@ -245,7 +244,7 @@ You need:
 1. Do a dry run. It changes nothing:
 
    ```
-   python3 tools/update-boot.py --serial <serial> --address <address> --stage techo5-cannoli-rootfs-<version>.tar.gz --dry-run
+   python3 tools/update-boot.py --serial <serial> --address <address> --stage ../techo5-cannoli-rootfs-<version>.tar.gz --dry-run
    ```
 
    It lists what's different in the new boot image, and may print a short code called a digest.
@@ -253,7 +252,7 @@ You need:
 2. If the list looks right, run it for real, with the digest if there was one:
 
    ```
-   python3 tools/update-boot.py --serial <serial> --address <address> --stage techo5-cannoli-rootfs-<version>.tar.gz --accept-ramdisk-changes <digest>
+   python3 tools/update-boot.py --serial <serial> --address <address> --stage ../techo5-cannoli-rootfs-<version>.tar.gz --accept-ramdisk-changes <digest>
    ```
 
    **Don't unplug the Dot while it writes.** If the power goes out here, slot B may not start. Then start Fire
@@ -271,7 +270,7 @@ If there isn't room for both, do it in two rounds. Run steps 1 and 2 without `--
 and do step 4. Then stage the release on its own and restart again:
 
 ```
-python3 tools/update-boot.py --serial <serial> --address <address> --stage-only --stage techo5-cannoli-rootfs-<version>.tar.gz
+python3 tools/update-boot.py --serial <serial> --address <address> --stage-only --stage ../techo5-cannoli-rootfs-<version>.tar.gz
 ```
 
 Running the installer again does the same job.
@@ -280,7 +279,8 @@ Running the installer again does the same job.
 
 If the power goes out during the download, nothing happens. The old version starts as usual.
 
-If it goes out while the new version is unpacking, just plug the Dot back in. It starts over, up to three
+If it goes out while the new version is unpacking, plug the Dot back in. If you skipped step 6 of the guide, hold
+Volume Up as you do. It starts over, up to three
 times. After that it stays in the rescue system. Connect with `ssh root@<address>` and look:
 
 ```
@@ -338,7 +338,8 @@ The Dot joins Wi-Fi and Home Assistant, but it's silent and the ring is dark. Sl
 
 You don't have to reinstall. Turn on the Dot's SSH switch, then:
 
-1. Build the driver, as in [step 4 of the guide](install-cannoli.md#step-4-build-the-two-pieces).
+1. Build the driver from the backup you already have. Run every command in
+   [step 4 of the guide](install-cannoli.md#step-4-build-the-two-pieces) except the `install-cannoli.py` one.
 2. Do a dry run:
 
    ```
@@ -346,6 +347,7 @@ You don't have to reinstall. Turn on the Dot's SSH switch, then:
    ```
 
 3. Run it again without `--dry-run`, and add `--accept-ramdisk-changes <digest>` with the digest it printed.
+   Don't unplug the Dot while it writes.
 4. Restart the Dot into TECHO5.
 
 To check, look in `/data/techo5-linux/first-boot.log` for a line like `cannoli_hwfixup: 3 of 3 parts brought
@@ -383,6 +385,10 @@ USB wires, so keep those and your backup. It was worked out on one Dot on 8349, 
    grep . /sys/class/ubi/ubi0_*/name
    ```
 
+   Slot B's rescue system has to know about these volumes. If the Dot was installed with an older copy of
+   `techo5-dot`, [update its boot image](#coming-from-dot-v10103-or-older) first. Don't go on if you aren't sure.
+   Also run `slotctl status`: these steps expect the Dot to be running slot `a`.
+
 3. **Put TECHO5 on both volumes.** This erases Fire OS. Swap in your own numbers if they're different. Both
    volumes need a working copy before the `touch` line, because that's what switches the Dot over:
 
@@ -395,7 +401,9 @@ USB wires, so keep those and your backup. It was worked out on one Dot on 8349, 
    umount /run/va $S/slots/b; touch $S/slot-volumes; reboot
    ```
 
-4. **Free the old space** once both copies have started. The old copy is hidden under the new one:
+4. **Start both copies, then free the old space.** After the restart, run `slotctl install <rootfs.tar.gz>` once
+   more and restart again. Go on only when `slotctl status` shows a good slot and
+   `mount | grep slots` shows both volumes. The old copy is hidden under the new one:
 
    ```
    mkdir -p /run/raw && mount --bind /data /run/raw
@@ -412,7 +420,7 @@ partway through still starts.
 | To start Fire OS once | Hold Volume Up as you plug the Dot in. If you skipped step 6 of the guide, plug it in without a button. |
 | Fire OS by default | Run `cannoli-boot-default.py` with `fireos`, [over USB or SSH](#which-system-starts). |
 | TWRP back in slot B | From Fire OS, push `backups/<serial>/twrp-boot_b.img` to `/data/local/tmp/` and run `ubiupdatevol /dev/ubi0_<N> /data/local/tmp/twrp-boot_b.img`. `<N>` is the number of `boot_b`, 8 on the first Dot. |
-| Stock Fire OS | In your firebreak folder, run `uv run firebreak stock --device cannoli`, with the USB wires connected. [Its guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md#restore-stock) says which builds it can put back. |
+| Stock Fire OS | In your firebreak folder, run `uv run firebreak stock --device cannoli`, with the USB wires connected. That puts back 8349. For 8888, add `8888` to the end. [Its guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cannoli.md#restore-stock) says which builds it can put back. |
 
 ## Rehearsing without a Dot
 

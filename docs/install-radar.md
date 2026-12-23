@@ -25,7 +25,7 @@ On Windows, type `python` wherever this page says `python3`.
 
 ## Step 1: Wire up USB
 
-1. Open the case. [LibreEcho](https://github.com/aslater3/LibreEcho)'s disassembly guide shows how.
+1. Unplug the Echo, then open the case. [LibreEcho](https://github.com/aslater3/LibreEcho)'s disassembly guide shows how.
 2. Find the USB pads on the amplifier board: **TP15** is D+, **TP14** is D− and **TP13** is GND.
 3. Solder a short wire from your USB cable to each of the three.
 
@@ -58,7 +58,7 @@ Holding volume down at power-on gives amonet's fastboot, with a rainbow ring.
 ## Step 3: Make sure it's on Fire OS 6
 
 TECHO5 needs Fire OS 6 in both slots. If your Echo already has it, go to
-[step 4](#step-4-install-techo5). The dry run in step 4 tells you if it doesn't.
+[step 4](#step-4-install-techo5). The dry run in step 4 checks only the slot in use.
 
 ### Coming from Fire OS 5
 
@@ -69,7 +69,8 @@ The one used in [techo5-dot#92](https://github.com/HuskerMinion/techo5-dot/issue
 NS65751 build 8888, from [FTVDB](https://ftvdb.com/echo/firmware/com.amazon.radar.android.os/). Thanks
 @PhagoZ.
 
-From amonet's TWRP, with `<build>` replaced by your file's name:
+From amonet's TWRP, with `<build>` replaced by your file's name. On Windows, use PowerShell and not Command
+Prompt:
 
 ```
 adb shell twrp wipe cache
@@ -81,7 +82,8 @@ adb reboot recovery
 adb shell twrp install /sdcard/update.zip
 ```
 
-The fifth command switches to the other slot, so the second install fills it.
+The fifth command switches to the other slot, so the second install fills it. After `adb reboot recovery`,
+wait for TWRP before the last command.
 
 ## Step 4: Install TECHO5
 
@@ -138,7 +140,9 @@ Once it works, you can close the case. I'd wait a few days: the wires are your w
 ever won't start.
 
 Giving it away? Add `--for-someone-else` to the install, and leave out `--wifi` and `--ssh-key`. See
-[Giving it to someone else](dot-details.md#giving-it-to-someone-else).
+[Giving it to someone else](dot-details.md#giving-it-to-someone-else). Decide
+this before you install. A device that already runs TECHO5 has to
+[go back to TWRP](dot-details.md#going-back-to-twrp-or-fire-os) first.
 
 ## Updates
 

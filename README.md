@@ -63,11 +63,11 @@ The Echo Dot 3rd gen with clock is a different board and isn't supported.
 - A computer with Python 3, `git` and, for most devices, `adb`. Your device's guide says which system works.
 - Home Assistant.
 
-The Dots and Echos that use `install-dot.py` need unlocking first. So do the 2019 Dot 3rd gen and the Dot 5th gen, and their guides show how. The Echo Dot 4th gen, Echo Dot 4th gen with clock, Echo 4th gen and Echo Pop don't need rooting first.
+The Dots and Echos that use `install-dot.py` need unlocking first. So do the 2019 Dot 3rd gen and the Dot 5th gen. Their guides say what to use. The Echo Dot 4th gen, Echo Dot 4th gen with clock, Echo 4th gen and Echo Pop don't need rooting first.
 
 ## Installing
 
-Pick your device in the [table above](#supported-devices) and follow its guide. It has every step, from a stock device to Home Assistant.
+Pick your device in the [table above](#supported-devices) and follow its guide. It takes you all the way to Home Assistant.
 
 The Echo Dot 2nd gen, Echo 2nd gen, Echo Dot 3rd gen (2018) and Echo Input use the same installer, `install-dot.py`. They share their flags, recovery and boot image updates in [docs/dot-details.md](docs/dot-details.md). A community guide in German is at [chr-braun's guide for the Echo Dot 2](https://github.com/chr-braun/techo5-dot-de); where it and the English docs differ, the English docs are right.
 

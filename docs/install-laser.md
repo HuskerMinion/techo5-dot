@@ -46,8 +46,9 @@ The board has no UART.
 Install the tools:
 
 ```
-sudo apt install git python3 curl fastboot squashfs-tools cpio libusb-1.0-0
+sudo apt install git python3 curl openssh-client fastboot squashfs-tools cpio libusb-1.0-0
 curl -LsSf https://astral.sh/uv/install.sh | sh
+. "$HOME/.local/bin/env"
 ```
 
 Get the four projects, side by side in one folder, and set up firebreak:
@@ -57,17 +58,17 @@ git clone https://github.com/Gamer92000/firebreak
 git clone https://github.com/Gamer92000/laser-os-builder
 git clone https://github.com/HuskerMinion/techo5
 git clone https://github.com/HuskerMinion/techo5-dot
-cd firebreak
-uv sync
+(cd firebreak && uv sync)
 ```
 
 Install firebreak's udev rule, `firebreak/contrib/73-laser.rules`, as its guide says. Then add a rule for
 TECHO5's own USB console. The file name has to sort before `73-seat-late.rules`:
 
 ```
+sudo groupadd -f plugdev
 echo 'SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", MODE="0660", GROUP="dialout", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"' | sudo tee /etc/udev/rules.d/72-techo5.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
-sudo usermod -aG dialout "$USER"
+sudo usermod -aG plugdev,dialout "$USER"
 ```
 
 Log out and back in. On Arch there's no `dialout` group, so use `uucp` in both places.
@@ -76,10 +77,10 @@ Download `techo5-laser-rootfs-<version>.tar.gz` from the
 [latest release](https://github.com/HuskerMinion/techo5-dot/releases/latest) into the folder that holds the
 four projects. That file is TECHO5 itself.
 
-Last, fetch the build inputs:
+Last, fetch the build inputs. Start in the folder that holds the four projects:
 
 ```
-cd ../techo5-dot
+cd techo5-dot
 python3 ../techo5/tools/fetch-inputs.py --device dot --dot . --out inputs
 ```
 

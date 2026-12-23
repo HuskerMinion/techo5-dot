@@ -50,6 +50,7 @@ Install the tools:
 ```
 sudo apt install git python3 build-essential bc bison flex libssl-dev curl xz-utils bzip2 pkgconf adb fastboot libusb-1.0-0
 curl -LsSf https://astral.sh/uv/install.sh | sh
+. "$HOME/.local/bin/env"
 ```
 
 Get the three projects, side by side in one folder:
@@ -130,7 +131,7 @@ bash tools/linux/build-wpa-supplicant.sh
 python3 tools/install-cannoli.py --serial <serial> --rootfs ../techo5-cannoli-rootfs-<version>.tar.gz --dry-run
 ```
 
-It'll say `cannoli_hwfixup.ko` is missing. That's expected, you're about to build it:
+It may ask for your Wi-Fi and a name. It'll say `cannoli_hwfixup.ko` is missing. That's expected, you're about to build it:
 
 ```
 mkdir -p ~/cannoli-kernel-6571/kernel/mediatek
@@ -192,7 +193,7 @@ button so it starts Fire OS, and run:
 python3 tools/cannoli-boot-default.py --serial <serial> techo5 --reboot
 ```
 
-Don't pull the power while it's writing. This changes the part that starts the Dot.
+It asks you to type `WRITE`. Don't pull the power while it's writing. This changes the part that starts the Dot.
 
 From now on the Dot starts TECHO5 by itself. Fire OS is still there if you hold Volume Up.
 

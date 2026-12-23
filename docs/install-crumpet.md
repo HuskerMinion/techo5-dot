@@ -22,7 +22,9 @@ it again to start over.
 - The full backup that project makes. Keep it, because our installer copies only what it replaces.
 - The folder you unlocked it with. Its first run makes `crumpet-recovery.bin` there, the rescue system our
   installer starts in the Dot's memory. Its flash tools are used too.
-- Linux or macOS with Python 3 and `adb`. Windows hasn't been tried.
+- Linux or macOS with Python 3, git and `adb`. Windows hasn't been tried. On Linux, run
+  `sudo usermod -aG dialout $USER`, log in again, and stop ModemManager while you install:
+  `sudo systemctl stop ModemManager`.
 - pyusb. The installer looks for it in that folder's `.venv`, then in the Python it runs in. You can also
   name a Python with `--python`.
 - A TECHO5 release made for this Dot too. Older ones are refused before the Dot is touched.
@@ -57,7 +59,13 @@ At the end, unplug the Dot and plug it in again with no button held. The install
 the USB console, which takes a few minutes.
 
 **Leave the USB wires on the board until TECHO5 has started once.** Slot B is marked as one that works, so the
-Dot doesn't go back to Fire OS by itself if TECHO5 doesn't start. `--select a` does that, over those wires.
+Dot doesn't go back to Fire OS by itself if TECHO5 doesn't start. This does, over those wires:
+
+```
+python3 tools/install-crumpet.py --mt8167 ~/echo-mt8167-installer --select a
+```
+
+**Keep Fire OS off the network then.** See [the ways back](#the-ways-back).
 
 ## Step 3: Add it to Home Assistant
 

@@ -89,8 +89,8 @@ For the new owner:
 Each start counts as one try. The count goes back to zero once TECHO5 has been up for about a minute and a
 half. A power cut before that costs a try.
 
-After five bad starts in a row, TECHO5 stops trying the slots and stays in rescue, with a USB console, SSH
-and the firewall. The slots are usually fine. From the USB console or SSH, run:
+After five bad starts in a row, TECHO5 stops trying the slots and stays in rescue, with a USB console and
+the firewall, and SSH if you saved a key. The slots are usually fine. From the USB console or SSH, run:
 
 ```
 techo5-retry
@@ -124,7 +124,8 @@ If you land in Fire OS, you don't need to reinstall:
 TECHO5 lives where TWRP was, and asks for it on every start. So holding **+** at power-on starts TECHO5, not
 TWRP. Flashing Fire OS again changes neither.
 
-**While TECHO5 runs.** Switch SSH on in Home Assistant, then:
+**While TECHO5 runs.** Switch SSH on in Home Assistant. It needs a key, for example from `--ssh-key`. Log in
+with `ssh root@<address>`, then:
 
 ```
 to-twrp --yes
@@ -138,7 +139,8 @@ It puts your own TWRP back and restarts into it. To return to TECHO5 from TWRP:
 | Dot 3rd gen, Echo Input | `adb shell sh /data/techo5-store/techo5/back-to-linux.sh` |
 
 **Fire OS, on the Dot 3rd gen and Echo Input.** `to-android --yes` starts Fire OS, and it stays there until
-you run `adb reboot recovery`.
+you run `adb reboot recovery`. Only do this if Fire OS has `adb` over USB, or you may not get back. Keep it
+off your network too, because an update can close the hole the unlock uses.
 
 **From amonet's fastboot, on the Dot 2nd gen.** See the unlock thread for how to get there. With your
 `backups/<serial>/` folder:
@@ -182,10 +184,12 @@ If the new image doesn't come up:
 
 - If it gets as far as rescue, reach it on the USB console or over SSH.
 - On a Dot 2nd gen or Echo 2nd gen with no console and no SSH, hold Volume Down while powering on, for
-  fastboot. Run `fastboot flash recovery backups/<serial>/recovery.img`, let it start TWRP, then run
+  fastboot. Run `fastboot flash recovery backups/<serial>/recovery.img`, unplug it, plug it in while holding **+** to start TWRP, then run
   `adb shell sh /cache/techo5/back-to-linux.sh`.
 - On a Dot 3rd gen or Echo Input, a power cycle starts Fire OS. With root `adb`, run
   `adb shell dd if=/data/techo5-store/techo5/linux.img of=/dev/block/mmcblk0p12`, then `adb reboot recovery`.
+  With no root `adb` on a Dot 3rd gen, attach the USB wires, run the unlock kit's `fastboot-step.sh` to get
+  TWRP back, and run `install-dot.py` again.
 
 Either way you're back on the last image that started healthy.
 

@@ -66,6 +66,7 @@ Install the tools:
 ```
 sudo apt install git python3 fastboot squashfs-tools cpio openssh-client curl libusb-1.0-0
 curl -LsSf https://astral.sh/uv/install.sh | sh
+. "$HOME/.local/bin/env"
 ```
 
 Get the four projects, side by side in one folder. `firebreak` and `laser-os-builder` are Gamer92000's,
@@ -154,6 +155,9 @@ device to perform Home Assistant actions**.
 
 SSH is off after the install. Your key is already on the Dot, so turning on its SSH switch in Home
 Assistant lets you in as `root`.
+
+The install ends with a restart that the [restart fix](#restarts) doesn't cover. Once the Dot is in Home
+Assistant, give it five minutes, then unplug its power for 10 seconds.
 
 You can unplug the USB wires now. The installer can use them again any time.
 

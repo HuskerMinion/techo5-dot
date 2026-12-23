@@ -67,10 +67,12 @@ Install the tools. On Debian or Ubuntu:
 ```
 sudo apt install git python3 openssh-client curl gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 curl -LsSf https://astral.sh/uv/install.sh | sh
+. "$HOME/.local/bin/env"
 ```
 
-You also need `fastboot` from Android platform-tools **34.0.x**, such as 34.0.4 or 34.0.5. The installer
-refuses other versions. Check with `fastboot --version`.
+You also need `fastboot` from Android platform-tools **34.0.x**, such as 34.0.4 or 34.0.5. On recent Ubuntu
+versions, `sudo apt install fastboot` gives you one. Check with `fastboot --version`, because the installer
+refuses other versions.
 
 If you don't have an SSH key, make one with `ssh-keygen -t ed25519`.
 

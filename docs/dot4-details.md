@@ -74,7 +74,7 @@ v9zsp8xwtj-rgb installed a Dot without clock from an Apple Silicon Mac
 ([#106](https://github.com/HuskerMinion/techo5-dot/issues/106)). The installer for the model with clock shares
 that code, but I have no report of it on a Mac. What it needed:
 
-- `brew install --cask android-platform-tools` and `brew install libusb`.
+- `brew install --cask android-platform-tools` and `brew install libusb squashfs`.
 - GNU cpio, because macOS's own rejects `--no-absolute-filenames`: `brew install cpio`, then
   `export PATH="$(brew --prefix cpio)/bin:$PATH"`.
 - A case-sensitive `TMPDIR`, for example on a case-sensitive APFS sparse image. The rescue system has file
@@ -176,6 +176,9 @@ healthy falls back to Fire OS after three tries. That needs a bootable slot A, a
 nothing. If the Dot started less than four minutes ago and isn't healthy yet, it stops and writes nothing.
 Run it again later.
 
+If a power cut leaves the Dot not starting at all, use the USB pads. Run your install command again to write
+`boot_b`, or run it with `--select-a` to start Fire OS.
+
 If `boot_b` is already current, stage the release without rewriting it:
 
 ```
@@ -225,7 +228,8 @@ again. To do it by hand, `<x>` is the slot `status` shows:
    ssh root@<address> 'mkdir -p /data/techo5-store/techo5/incoming && cat > /data/techo5-store/techo5/incoming/techo5-brownie-rootfs.tar.gz' \
        < techo5-brownie-rootfs-<version>.tar.gz
    ```
-4. On the Dot: `slotctl -s $S install $S/incoming/techo5-brownie-rootfs.tar.gz`, then `reboot`.
+4. On the Dot: `slotctl -s $S install $S/incoming/techo5-brownie-rootfs.tar.gz`, then `techo5-retry`, then
+   `reboot`. Without `techo5-retry`, the failed starts still count and the Dot can stay in the rescue system.
 
 With Fire OS kept, `--select-a` still gets you back to Fire OS.
 
@@ -249,7 +253,10 @@ for v in $(ssh root@<address> 'ls /sys/class/ubi | grep _'); do
     n=$(ssh root@<address> cat /sys/class/ubi/$v/name)
     [ $n = userdata ] || ssh root@<address> cat /dev/$v > $n.img
 done
+cd ..
 ```
+
+Check that the `backup` folder now holds about 300 MB before you go on.
 
 Then either add `--techo5-only` to the install command, or on a Dot already running TECHO5 run `techo5-only`
 over SSH or the USB console and `reboot`. It asks first. It needs the Dot healthy and running store slot `a`,

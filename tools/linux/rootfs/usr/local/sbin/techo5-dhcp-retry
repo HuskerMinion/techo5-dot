@@ -11,7 +11,7 @@
 # The same file is in techo5 and techo5-dot.
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/usr/local/sbin:/usr/local/bin:$PATH
 KEEP=${T5_DHCP_UNICAST:-/data/techo5-linux/dhcp-unicast}
-SYS=${T5_SYS_NET:-/sys/class/net}
+RUN=/run/techo5
 log() { echo "<14>techo5-dhcp: $*" 2>/dev/null > "${T5_KMSG:-/dev/kmsg}"; }
 
 case "$1" in "" | *[!0-9]*) exit 1 ;; esac
@@ -42,7 +42,8 @@ for a in "$@"; do
 done
 [ -n "$IF" ] && [ -n "$PIDFILE" ] || exit 1
 # Not joined: nobody could have answered.
-[ "$(cat "$SYS/$IF/carrier" 2>/dev/null)" = 1 ] || exit 0
+joined() { [ "$(cat "/sys/class/net/$IF/carrier" 2>/dev/null)" = 1 ]; }
+joined || exit 0
 
 address() { ifconfig "$IF" 2>/dev/null | grep -q 'inet addr'; }
 # The client is still the one that failed: a fixed address, a new network or a restart may have ended it.
@@ -52,10 +53,17 @@ same() {
 	[ "$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null)" = "$cmd" ]
 }
 
+# Still waiting for a lease: joined, no address, and none set by hand (techo5-net).
+waiting() { joined && ! address && [ "$(cat $RUN/network-applied 2>/dev/null)" != static ]; }
+
 other() {
+	mkdir -p -m 0700 $RUN
+	# One of these at a time. 8 and 9 are closed for the clients: one that holds a lock holds it for life.
+	exec 8> $RUN/dhcp-retry.lock
+	if command -v flock > /dev/null; then flock -n 8 || return 0; fi
 	# After its first round the client moves to the background, under a new number.
 	sleep 1
-	same && ! address || return 0
+	same && waiting || return 0
 	# The question: the client's own options without -B, -b, -R, -p, -s and -t, with -B when it had none.
 	# -s /bin/true takes the answer and leaves the interface alone; no -R, so the address stays ours.
 	(
@@ -73,12 +81,14 @@ other() {
 			esac
 		done
 		[ -n "$bcast" ] || set -- -B "$@"
-		exec udhcpc "$@" -n -q -t 3 -T 2 -s /bin/true
+		exec udhcpc "$@" -n -q -t 3 -T 2 -s /bin/true 8>&-
 	) || return 0
-	same && ! address || return 0
-	kill "$pid" 2>/dev/null
-	k=0; while [ -d "/proc/$pid" ] && [ $k -lt 5 ]; do sleep 1; k=$((k+1)); done
-	[ -d "/proc/$pid" ] && return 0
+	# From here to the new client nothing else changes how the interface gets its address: techo5-net's own
+	# lock (a Dot has no such lock). Not during the question, which can take six seconds.
+	exec 9> $RUN/network.lock
+	command -v flock > /dev/null && flock 9
+	same && waiting || return 0
+	# The way is kept before the old client ends, so that one started meanwhile (the daemon's) asks so too.
 	if [ -n "$bcast" ]; then
 		log "no answer to a broadcast request, but one without it: asking that way from now on"
 		[ -d "${KEEP%/*}" ] && : > "$KEEP"
@@ -86,8 +96,10 @@ other() {
 		log "no answer to a plain request, but one to a broadcast request: asking that way from now on"
 		rm -f "$KEEP"
 	fi
-	# The network keeper or the daemon may have started one meanwhile; it asks the way just kept.
-	pidof udhcpc >/dev/null && return 0
+	kill "$pid" 2>/dev/null
+	step=0.1; most=50; sleep 0.1 2>/dev/null || { step=1; most=5; }
+	k=0; while [ -d "/proc/$pid" ] && [ $k -lt $most ]; do sleep $step; k=$((k+1)); done
+	[ ! -d "/proc/$pid" ] && waiting && ! pidof udhcpc >/dev/null || return 0
 	if [ -n "$bcast" ]; then
 		i=0; skip=
 		while [ $i -lt $n ]; do
@@ -99,7 +111,9 @@ other() {
 	else
 		set -- -B "$@"
 	fi
-	udhcpc "$@"
+	(udhcpc "$@" 8>&- 9>&-) 8>&- 9>&- &
+	# Until it shows, so the next to take the lock does not start a second one.
+	k=0; while [ $k -lt $most ] && ! pidof udhcpc >/dev/null; do sleep $step; k=$((k+1)); done
 }
 other "$@" < /dev/null > /dev/null 2>&1 &
 exit 0

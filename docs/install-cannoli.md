@@ -505,7 +505,18 @@ What to do, in this order:
    <rootfs.tar.gz> --dry-run` names it and offers `--drop-spare-slot` (see above).
 3. Fire OS's logs under `/data/acedropbox` can be cleared. **Do not delete `/data/davs`**: it holds the only
    copy of the unit's non-`en-US` wake word models.
-4. If it still does not fit, please open an issue with the update card's message (its two numbers are what
+4. If you use **Alexa (Amazon's engine)**, its copy can be removed for the update. That frees about 17 MB, and
+   your Dot copies it again from Fire OS.
+   1. If you added wake words from another Echo, save them first with **Save these wake words to this computer**
+      on the setup page. They are deleted with the copy.
+   2. In Home Assistant, pick another wake word. The built-in Alexa is fine.
+   3. Over SSH, run `rm -r /store/techo5/vendor-wake`.
+   4. Update from Home Assistant.
+   5. Pick **Alexa (Amazon's engine)** again.
+
+   Updating to dot-v1.0.114 can still need this. Later updates shouldn't, because dot-v1.0.114 counts the room
+   better.
+5. If it still does not fit, please open an issue with the update card's message (its two numbers are what
    is needed to tell how far short the unit is).
 
 This needs both a `boot_b` whose ramdisk knows `inplace-apply` and a running release whose daemon and

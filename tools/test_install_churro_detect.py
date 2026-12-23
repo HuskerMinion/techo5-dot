@@ -2725,7 +2725,8 @@ class VersionMarkerAndCommands(unittest.TestCase):
         prefix = 'python3 tools/install-churro.py'
         cmds = [ic.CHECK_POP_CMD, ic.CHECK_POP_CMD + ' --adb-root', ic.CHECK_POP_CMD + ' --backups /x',
                 ic.DRY_RUN_CMD]
-        guide = pathlib.Path(HERE, '..', 'docs', 'install-churro.md').read_text()
+        guide = ''.join(pathlib.Path(HERE, '..', 'docs', page).read_text()
+                        for page in ('install-churro.md', 'churro-details.md'))
         joined = guide.replace('\\\n', ' ')
         for line in joined.splitlines():
             line = line.strip().strip('`')

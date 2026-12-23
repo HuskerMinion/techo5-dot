@@ -3,7 +3,7 @@
 The Echo (2nd Generation) is a biscuit (the Echo Dot 2, [hardware.md](hardware.md)) in a bigger
 cabinet: the same SoC, partition table and boot chain, a woofer and tweeter behind an external amp, and
 no USB port on the outside. **Status: supported, tested on one unit so far.** Install steps are in
-the [README](../README.md#echo-2nd-gen). This page collects what has been found on it.
+[the install guide](install-radar.md). This page collects what has been found on it.
 
 The tables are read off the first unit on 2026-10-16 (TWRP, read only) unless a line names another
 source. Per-unit values (serials, MAC addresses, calibrations) are not recorded here.
@@ -24,8 +24,7 @@ Tested on one unit, 2026-10-16, on the radar kernel below:
   Dot's.
 - Light sensor: the `tsl2540` is found.
 
-Not yet: the vendor's speaker tuning files (`audio-algorithms/`, below) are not used. It plays
-without them.
+The speaker uses the vendor's tuning files (`audio-algorithms/`, below), read from the unit.
 
 ## Identity
 

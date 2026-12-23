@@ -3778,9 +3778,10 @@ class Containment(unittest.TestCase):
 class NoPrivateData(unittest.TestCase):
     def test_no_private_paths(self):
         pats = [r'192\.168\.', r'/home/', r'/srv/dev', r'\b10\.\d+\.\d+\.\d+\b', r'\bG[0-9A-Z]{15}\b']
-        for name in ('install-brownie618.py', 'test_install_brownie618.py', os.path.join('..', 'docs', 'install-brownie.md')):
+        for name in ('install-brownie618.py', 'test_install_brownie618.py', os.path.join('..', 'docs', 'install-brownie.md'),
+                     os.path.join('..', 'docs', 'dot4-details.md')):
             text = rt(os.path.join(HERE, name))
-            if name.endswith('.md'):
+            if name.endswith('install-brownie.md'):
                 text = text[text.index('## Dot 4 on Linux 6.18'):]
             for line in text.splitlines():
                 if 'pats = [' in line:

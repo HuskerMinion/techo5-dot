@@ -1,169 +1,199 @@
-# Installing on the Echo 4th gen (laser)
+# Putting TECHO5 on an Echo 4th gen
 
-`tools/install-laser.py` takes an Echo 4th gen (2020, `laser`, MT8512, eMMC) from Fire OS to TECHO5 Linux in
-one run. **The unit does not need rooting first**: the installer reaches the board through the preloader's
-USB download window, which opens at power-on before anything on the eMMC is read, and uploads
-[firebreak](https://github.com/Gamer92000/firebreak)'s access loader into RAM, whose fastboot writes slot B.
-It is the Echo Dot 4th gen's installer ([install-brownie.md](install-brownie.md)) on the board whose route
-that one borrows. **Tested on one unit so far**, from stock Fire OS NS65751/8888 in slot A with 8349 in
-slot B. Please open an issue with what worked and what didn't.
+This page is for the Echo 4th gen from 2020: model **L4S3RE**, also called `laser`. The Echo Dot 4th gen is a
+different device, with [its own guide](install-brownie.md).
 
-The Echo 4th gen has two boot slots and keeps both:
+This is one of the harder installs, because you connect USB wires to the board. You don't need to root the
+Echo first. Once the wires and the computer are ready, the installer does the work and asks you to
+power-cycle the Echo.
 
-- **Slot A** stays Fire OS. Nothing writes it.
-- **Slot B** is TECHO5 Linux, and the unit boots it on every power-on. Its boot image is Amazon's own signed
-  kernel and device trees with TECHO5's ramdisk. Unlike the Dot 4, no loader of ours is written: slot B's
-  stock U-Boot boots the boot image's recovery configuration (the one with the ramdisk) whenever misc
-  selects slot B and begins with `boot-recovery`, which it never clears; firebreak puts TWRP there the
-  same way. The ramdisk boots the root filesystem from a store on userdata, or stays up as a rescue
-  environment when there is none. The rescue's Wi-Fi, SSH and firewall come from a SquashFS payload in
-  `system_b`.
-- **The way back to Fire OS** is `--select-a` (below): it writes only misc's slot-selection block, through
-  the same USB route, and the next power-on boots Fire OS.
+**It has been tested on one unit so far.** That one had stock Fire OS NS65751/8888 in slot A and 8349 in
+slot B. Please open an issue and tell me what worked and what didn't.
 
-Amazon's kernel, drivers and firmware are never downloaded from here or published. The installer builds
-everything on your computer from Amazon's public 8349 OTA, which firebreak downloads into its cache from
-the address it pins and checks against its pinned hash.
+**If something goes wrong, this can brick the Echo.** Use one you can live without, and don't pull the power
+or the USB cable while anything is being written.
 
-## What you need
+**Keep the Echo off Wi-Fi under Fire OS until it's installed.** An update could replace the firmware this was
+tested on.
 
-- **USB to the board.** Bring out USB as firebreak's Laser guide (`docs/laser.md`, "Connect USB") says,
-  and keep the Echo's power within reach: the installer asks for it to be unplugged and plugged in
-  again. On the first unit the wires went to **TM1 = D+, TM2 = D-, TM6 = GND**. There is no UART on the
-  board.
-- **Linux** with Python 3, `fastboot`, `mksquashfs` (squashfs-tools), `cpio`, `uv` and an SSH key, and the
-  memory to read the stock system image (1000 MiB) whole.
-- **[firebreak](https://github.com/Gamer92000/firebreak)** (Gamer92000's, with the laser route), `uv sync`
-  run in it. The installer runs under its environment: it uses firebreak's OTA download and pins, its
-  Laser loader patches, its preloader window listener, its misc block and its ext4 reader.
-- **[laser-os-builder](https://github.com/Gamer92000/laser-os-builder)** (Gamer92000's): its OTA payload
-  reader.
-- udev access to the preloader (`0e8d:2000`) and the loader's fastboot (`1949:02c0`): firebreak's
-  `contrib/73-laser.rules`, installed as its guide says, plus the TECHO5 rescue's USB console, for example
-  in `/etc/udev/rules.d/72-techo5.rules` (the name has to sort before `73-seat-late.rules`, or `uaccess` does
-  nothing):
-  ```
-  SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", MODE="0660", GROUP="dialout", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
-  ```
-- **The build inputs** from [building.md](building.md): `inputs/` filled by TECHO5's
-  `tools/fetch-inputs.py --device dot`. The rescue joins Wi-Fi with the patched `wpa_supplicant`, which the
-  installer takes from the root filesystem given as `--rootfs`.
-- **The root filesystem**, the release's `techo5-laser-rootfs-<version>.tar.gz`, or built from TECHO5's
-  echod built with `-tags dot,cannoli,brownie,laser`:
-  ```
-  python3 tools/linux/build-dot-rootfs.py --board laser --daemon <echod-laser> --release <version> \
-      --out build/techo5-laser-rootfs.tar.gz
-  ```
-  It has no Bluetooth stack yet (none is built for the 4.9 kernel).
-- **Keep the unit off Wi-Fi** under Fire OS until it is installed, so an update cannot replace the
-  firmware this route was tested on (firebreak's guide says the same).
+Fire OS stays on the Echo. TECHO5 goes into the other boot slot and starts at every power-on. To get back to
+Fire OS you need the computer and the wires again.
 
-## Run it
+## What you'll need
 
-Rehearse first: `--dry-run` fetches the OTA and builds everything, and touches no unit.
+- The Echo and its power adapter, within reach.
+- A USB cable that carries data, and a way to connect it to the board (step 1).
+- A computer running Linux, on the same network the Echo will join. It needs enough memory to read a
+  1000 MiB system image in one go.
+- An SSH key. If you have none, `ssh-keygen -t ed25519` makes one.
+- Home Assistant with the ESPHome integration. It's built in.
+
+## Step 1: Connect USB to the board
+
+Bring out USB from the board as [firebreak's Laser guide](https://github.com/Gamer92000/firebreak/blob/main/docs/laser.md)
+says, under "Connect USB". On the first unit the wires went here:
+
+| Pad | Wire |
+| --- | --- |
+| TM1 | D+ |
+| TM2 | D− |
+| TM6 | GND |
+
+The board has no UART.
+
+## Step 2: Set up your computer
+
+Install the tools:
+
+```
+sudo apt install git python3 curl fastboot squashfs-tools cpio libusb-1.0-0
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Get the four projects, side by side in one folder, and set up firebreak:
+
+```
+git clone https://github.com/Gamer92000/firebreak
+git clone https://github.com/Gamer92000/laser-os-builder
+git clone https://github.com/HuskerMinion/techo5
+git clone https://github.com/HuskerMinion/techo5-dot
+cd firebreak
+uv sync
+```
+
+Install firebreak's udev rule, `firebreak/contrib/73-laser.rules`, as its guide says. Then add a rule for
+TECHO5's own USB console. The file name has to sort before `73-seat-late.rules`:
+
+```
+echo 'SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", MODE="0660", GROUP="dialout", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"' | sudo tee /etc/udev/rules.d/72-techo5.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+sudo usermod -aG dialout "$USER"
+```
+
+Log out and back in. On Arch there's no `dialout` group, so use `uucp` in both places.
+
+Download `techo5-laser-rootfs-<version>.tar.gz` from the
+[latest release](https://github.com/HuskerMinion/techo5-dot/releases/latest) into the folder that holds the
+four projects. That file is TECHO5 itself.
+
+Last, fetch the build inputs:
+
+```
+cd ../techo5-dot
+python3 ../techo5/tools/fetch-inputs.py --device dot --dot . --out inputs
+```
+
+## Step 3: Do a dry run
+
+This downloads Amazon's 8349 update and builds everything. It touches no Echo.
 
 ```
 python3 tools/install-laser.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \
-    --rootfs techo5-laser-rootfs-<version>.tar.gz --dry-run
-
-python3 tools/install-laser.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \
-    --rootfs techo5-laser-rootfs-<version>.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
+    --rootfs ../techo5-laser-rootfs-<version>.tar.gz --dry-run
 ```
 
-It stops at the first thing not right, and asks for the Echo to be **power-cycled twice**:
+It ends with `dry run: built in` and a folder name. If it stops before that, fix what it says first.
 
-1. With the Echo's power out, it starts listening. **Plug the power in** (no buttons: holding the action
-   button enters the stock fastboot, which refuses every write). The preloader's window is open for about
-   1.3 s; the installer catches it, uploads the access loader into RAM, checks the unit (product `laser`,
-   partition sizes) and writes `boot_b`, `system_b` (the payload) and, last, `misc`. It writes nothing
-   else: not slot A, not either U-Boot. A failure before `misc` leaves the unit booting as before.
-   `misc` is written whole (the recovery trigger and the slot-selection block, the rest zeroed), and
-   `--select-a` writes it the same way to go back. What `misc` held before is not saved: the access
-   loader's fastboot writes and reports, and reads no partition back. If the Echo does not come up after `misc` is written,
-   run `--select-a` ("Going back", below): the preloader's window opens before anything on the eMMC is
-   read.
-2. **Power-cycle again.** The Echo boots the TECHO5 rescue; over its USB console the installer sets the
-   Home Assistant key and name, your SSH key and Wi-Fi (the passphrase is asked for and only WPA's key
-   leaves your computer), pushes the root filesystem into the store over SSH, reboots into it and waits
-   for a healthy boot.
+## Step 4: Install TECHO5
 
-At the end it prints the address and the Home Assistant encryption key (kept in its work folder,
-`laser-work/`). In Home Assistant: **Settings → Devices & services → Add integration → ESPHome**, host the
-printed address, port 6053, then the key. SSH from then on is the daemon's: Home Assistant's `ssh_keys`
-action and SSH switch. While the daemon runs with SSH off, it stops a `dropbear` started by hand.
+Unplug every other fastboot device from the computer. Then run:
 
-Everything it needs from you (the root filesystem's board, the SSH key pair, the name, access to the USB
-console) is checked before the Echo is touched, and it refuses to start while any other fastboot device is
-attached to the computer.
+```
+python3 tools/install-laser.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder \
+    --rootfs ../techo5-laser-rootfs-<version>.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
+```
 
-Run it again later to reinstall: an Echo that already boots a root filesystem is restarted into the rescue
-for the push, and keeps its Home Assistant key (unless `--key-file` gives another).
+It asks what to call the Echo in Home Assistant. Then follow it:
 
-**The microphones start muted** if Fire OS had them muted: the mute is in hardware, and only the
-microphone button releases it.
+1. When it says to, **disconnect the Echo's power**, wait 5 seconds and press Enter.
+2. When it says it's listening, **plug the power in. Don't touch any button.** Holding the action button
+   starts Fire OS's own fastboot, which refuses every write. The installer now writes slot B.
+3. When it asks, **power-cycle the Echo again**. It starts TECHO5's rescue system.
+4. Type your Wi-Fi passphrase when asked. Only the key made from it leaves your computer.
 
-## What works and what doesn't yet
+Then it copies TECHO5 over, restarts the Echo and waits for a healthy start. This takes a few minutes, and
+the lights come on before it's done.
 
-Works on the first unit: the wake word, the speaker (two TI TAS5805M: two tweeters and a woofer, through
-Fire OS's own crossover, driver EQ and limiters for the speakers fitted), all six microphones (two TI
-TLV320ADC5140 through the HiFi DSP's i2c bus) with an echo reference that carries a tweeter and the
-woofer, the LED ring (24 LEDs on two LP5036s), the buttons and Wi-Fi (MT7663). The volume follows Fire
-OS's own curve for this board, evenly spaced by ear and without distortion at the top.
+## Step 5: Add it to Home Assistant
 
-Known limits:
+The installer ends with the Echo's address and the file that holds its key. The file is
+`laser-work/techo5-<serial>-assistant.key`. Keep it private.
 
-- The microphone array's geometry is not measured yet, so there is no wake word direction.
-- Bluetooth is not working yet: the radio comes up (MT7663, `btmtksdio`), but
-  Amazon's 4.9 kernel has no Bluetooth core, and no stack is built for it yet.
-- The 3.5 mm jack is not wired, and the Zigbee/Thread radio is not used.
-- The light sensor (TSL2572, the Echo Dot 4th gen's chip and driver) read the room on the first unit,
-  about 1250 lux open and 14 covered. But that unit's interrupt line for it (GPIO 111, level low) reads
-  low all the time, also with the chip off, so the interrupt fired about 950 times a second and kept a
-  kernel thread (`scp_send_thread`) on one of the two cores; the same timeouts are in its kernel log
-  under Fire OS. `boot.sh` reads the interrupt's rate on every boot and unbinds the driver where the line
-  is stuck, which costs that unit its room brightness and says so at boot (a `light sensor:` line).
-  Whether it is the board or that one unit is not known. If yours keeps the sensor (a `Lux` reading in
-  Home Assistant), or loses it, a note on the issue tracker would settle it.
-  To look: `grep TSL2X7X /proc/interrupts` twice, a few seconds apart.
-- Tested on one unit so far.
+In Home Assistant, go to **Settings → Devices & services → Add integration → ESPHome**. Enter the address as
+the host and `6053` as the port, then paste in the key from the file.
+
+**The microphones start muted** if Fire OS had them muted. The mute is in hardware, so press the microphone
+button to release it.
+
+Music, wake words and the rest are in [Setting it up](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md).
+
+## What works
+
+The wake word, the speaker, all six microphones, the LED ring, the buttons and Wi-Fi work on the first unit.
+
+Not working yet:
+
+- Bluetooth.
+- The 3.5 mm jack.
+- The Zigbee/Thread radio.
+- Wake word direction.
+
+The [light sensor](laser-details.md#light-sensor) doesn't work on the first unit. Assist after the wake word
+hasn't been tried yet.
 
 ## Updates with Fire OS kept (in place)
 
-The store shares userdata with Fire OS, as on the Echo Dot 4th and 5th gen, but the Echo 4th gen's
-userdata is large (about 4.8 GB, 3.9 GB free on the first unit), so it holds two root filesystem slots:
-Home Assistant's updates unpack into the slot not running and fall back to the old one if the new one does
-not come up healthy, as on the other Dots. An update is done in place (the running slot replaced at the next
-boot, as [install-brownie.md](install-brownie.md#updates-with-fire-os-kept-in-place) describes, with the
-same recovery steps and `techo5-laser-rootfs` in place of `techo5-brownie-rootfs`) only when the store has
-no room for a second slot. On the first unit a root filesystem pushed by hand into the slot not running
-booted on trial and was committed, and one whose daemon exits at once failed its two tries and the unit
-came back to the good slot by itself. An update downloaded by Home Assistant has not been tried yet.
+Updates come through Home Assistant. TECHO5 has room for two copies of itself, so a new version goes into the
+spare one. If it doesn't start properly, the Echo goes back to the old one.
 
-A new `boot_b` (the rescue ramdisk) goes in by running `install-laser.py` again: `update-boot.py` writes
-UBI volumes, which this board has none of.
+If there's no room for a second copy, the running one is replaced at the next boot instead. That's an update
+"in place", and it leaves no older version to go back to. If one is interrupted, follow the Echo Dot 4th gen's
+[steps for an interrupted update](dot4-details.md#when-an-update-is-interrupted). Use `techo5-laser-rootfs`
+where they say `techo5-brownie-rootfs`.
+
+An update downloaded by Home Assistant hasn't been tried on this Echo yet. With a version copied over by
+hand, a good one started and was kept, and a broken one rolled back by itself.
+
+`update-boot.py` doesn't work on this Echo. To get a newer rescue system onto it, run `install-laser.py`
+again.
 
 ## TECHO5 only
 
-Not available on the Echo 4th gen: its root filesystem has no `techo5-only` or `techo5-bootslot`, which
-write the Dot 4's UBI volumes. Fire OS stays in slot A, and the store's two slots on userdata already give
-updates a rollback.
+There's no TECHO5-only option on the Echo 4th gen. Fire OS stays in slot A. You don't need the space, since
+updates already have a second copy to fall back to.
 
-## Going back
+## Going back to Fire OS
 
 ```
 python3 tools/install-laser.py --firebreak ../firebreak --laser-os-builder ../laser-os-builder --select-a
 ```
 
-With the power out, start it, then plug the power in: it builds only the access loader and the block, and
-writes only misc's block selecting slot A, so the next power-on boots Fire OS. firebreak's own
-`unlock --device laser --select-a` writes the same block. The store on userdata stays; running the
-installer again selects slot B and TECHO5 comes back. `to-fireos` on the unit only reboots: misc keeps
-selecting slot B until a computer writes it.
+Disconnect the power when it says to, press Enter, and plug the power in when it's listening. The next start
+is Fire OS. Running the installer again brings TECHO5 back.
 
-The block `--select-a` writes is empty but for selecting slot A. If you have a copy of this Echo's `misc`
-from before (firebreak's backup of it, `misc.bin`, or one read as root with
-`dd if=/dev/mmcblk0p8 of=misc.img`), add `--misc <file>`: that copy is written back instead, with slot A
-selected in it, its request for the recovery taken out, and every other byte as saved.
+`to-fireos` on the Echo doesn't do this. It only restarts into TECHO5.
 
-Back under Fire OS, keep the unit off Wi-Fi if TECHO5 is to go on again: a Fire OS update can replace
-the firmware this route was tested on.
+Under Fire OS, keep the Echo off Wi-Fi if you want to install TECHO5 again. If you saved a copy of this
+Echo's `misc` partition earlier, [you can put it back](laser-details.md#put-your-own-misc-back).
+
+## If something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| `run with firebreak's environment` | Run `uv sync` in the `firebreak` folder. |
+| `another fastboot device is attached` | Unplug it and run the installer again. |
+| `the access loader was not taken` | Check the three wires and the udev rule. Then run it again, and plug the power in only after it says it's listening. |
+| It stops before writing `misc` on a first install | Fire OS still starts. Run the installer again. |
+| The Echo doesn't start after `misc` was written | [Go back to Fire OS](#going-back-to-fire-os). That works even when the Echo won't start. |
+| `did not get an address on Wi-Fi` | Run it again with `--wifi` and your network's name. |
+| `did not report healthy in 5 minutes` | The Echo falls back to its rescue system by itself. Its USB console and the logs in `/data/techo5-linux/` say why. |
+| It doesn't react to the wake word | Press the microphone button. It may be muted. |
+
+Running the installer again reinstalls TECHO5. The Echo keeps its Home Assistant key unless you pass
+`--key-file` with another one.
+
+Stuck on something else? Open an issue and paste what the installer said. Leave out your Wi-Fi password, the
+key and the serial.
+
+How it works, building your own root filesystem and the hardware notes are in
+[Echo 4th gen details](laser-details.md).

@@ -1,0 +1,111 @@
+# Echo 4th gen: the details
+
+This page goes with [the install guide](install-laser.md). You don't need it for a normal install.
+
+- [How it's laid out](#how-its-laid-out)
+- [What the installer does](#what-the-installer-does)
+- [Put your own misc back](#put-your-own-misc-back)
+- [Build your own root filesystem](#build-your-own-root-filesystem)
+- [SSH](#ssh)
+- [Hardware notes](#hardware-notes)
+- [Light sensor](#light-sensor)
+
+## How it's laid out
+
+The Echo 4th gen is a MediaTek MT8512 with eMMC and two boot slots.
+
+| Slot | What's in it |
+| --- | --- |
+| A | Fire OS. Nothing writes it. |
+| B | TECHO5: Amazon's own signed kernel and device trees, with TECHO5's ramdisk. |
+
+The root filesystems live in a store on `userdata`, which TECHO5 shares with Fire OS. It's about 4.8 GB, with
+3.9 GB free on the first unit, so it holds two of them. The ramdisk starts one, or stays up as a rescue
+system when there's none. The rescue system's Wi-Fi, SSH and firewall come from a SquashFS image in
+`system_b`.
+
+No loader of ours is written. Slot B's stock U-Boot starts the boot image's recovery configuration, which has
+the ramdisk, whenever `misc` selects slot B and begins with `boot-recovery`. It never clears that.
+[Firebreak](https://github.com/Gamer92000/firebreak) puts TWRP there the same way.
+
+Amazon's kernel, drivers and firmware aren't in our downloads. The installer builds them in on your computer,
+from the 8349 update that firebreak downloads and checks against its pinned hash.
+
+## What the installer does
+
+The installer runs under firebreak's environment and uses firebreak and
+[laser-os-builder](https://github.com/Gamer92000/laser-os-builder), both by Gamer92000.
+
+1. It checks your files, keys and USB console access before the Echo is touched.
+2. It builds firebreak's access loader, slot B's boot image and the rescue image. The rescue system gets the
+   `wpa_supplicant` from your `--rootfs`.
+3. It catches the preloader's USB download window, which opens for about 1.3 seconds at power-on, before
+   anything on the eMMC is read. It loads the access loader into RAM and checks the product and partition
+   sizes.
+4. It writes `boot_b`, `system_b` and, last, `misc`. It doesn't write slot A or either U-Boot.
+5. In the rescue system, over the USB console, it sets the key, the name, your SSH key and Wi-Fi. It pushes
+   the root filesystem over SSH, restarts and waits for a healthy start.
+
+`misc` is written whole: the recovery request and the slot selection, with the rest zeroed. What was there
+before isn't saved, because the access loader can't read a partition back.
+
+On a reinstall, an Echo that already runs TECHO5 is restarted into the rescue system, and both copies of
+TECHO5 are replaced.
+
+## Put your own misc back
+
+`--select-a` normally writes a `misc` that is empty apart from selecting slot A. If you have a copy of this
+Echo's `misc` from before, add `--misc <file>`. The copy can be firebreak's backup, `misc.bin`, or one read
+as root with:
+
+```
+dd if=/dev/mmcblk0p8 of=misc.img
+```
+
+The installer writes it back with slot A selected and the recovery request taken out. Everything else stays
+as you saved it.
+
+Firebreak's own `unlock --device laser --select-a` writes the same empty block as `--select-a`.
+
+## Build your own root filesystem
+
+You don't need this with a release. Build TECHO5's daemon with `-tags dot,cannoli,brownie,laser`, fill
+`inputs/` as [building.md](building.md) says, and run:
+
+```
+python3 tools/linux/build-dot-rootfs.py --board laser --daemon <echod-laser> --release <version> \
+    --out build/techo5-laser-rootfs.tar.gz
+```
+
+It has no Bluetooth stack, because none is built for this 4.9 kernel.
+
+## SSH
+
+After the install, Home Assistant controls SSH, with the `ssh_keys` action and the SSH switch. While the
+switch is off, TECHO5 stops a `dropbear` you start by hand.
+
+## Hardware notes
+
+- The speaker is two tweeters and a woofer on two TI TAS5805M amplifiers, with Fire OS's own crossover,
+  driver EQ, limiters and volume curve.
+- The six microphones are on two TI TLV320ADC5140 converters. The echo reference carries one tweeter and the
+  woofer.
+- The ring is 24 LEDs on two LP5036 chips.
+- Wi-Fi is a MediaTek MT7663. Its Bluetooth radio comes up, but Amazon's 4.9 kernel has no Bluetooth core.
+- The microphone array isn't measured yet, which is why there's no wake word direction.
+
+## Light sensor
+
+The sensor is a TSL2572, the same as on the Echo Dot 4th gen. On the first unit it read about 1250 lux in the
+open and 14 covered. But its interrupt line, GPIO 111, is stuck low. It fired about 950 times a second and
+kept one of the two cores busy. That unit's kernel log shows the same timeouts under Fire OS.
+
+So TECHO5 checks the rate at every start. Where the line is stuck, it switches the sensor's driver off and
+logs a `light sensor:` line. That Echo then has no room brightness.
+
+I don't know whether this is the board or that one unit. If you have a `Lux` reading in Home Assistant, or
+don't, please tell me on the issue tracker. To look for yourself, run this twice, a few seconds apart:
+
+```
+grep TSL2X7X /proc/interrupts
+```

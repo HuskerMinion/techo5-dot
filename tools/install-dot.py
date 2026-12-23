@@ -35,7 +35,7 @@ exactly as the Dot 3 does, with the same release files.
 
 Prerequisites on the Dot: unlocked (amonet on the Dot 2 boards, kamakiri on the Dot 3 and the Echo Input),
 Fire OS 6 in its system slots (6574.1 or 6575.1; 6.5.7.5 on the Echo Input), and either in TWRP or in Fire OS with adb as root. Step by step from a stock Dot:
-https://github.com/HuskerMinion/techo5/blob/main/docs/getting-started.md
+https://github.com/HuskerMinion/techo5-dot/blob/main/docs/install-biscuit.md
 """
 import argparse
 import codecs

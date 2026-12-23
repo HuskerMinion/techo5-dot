@@ -99,9 +99,14 @@ at all, so TECHO5 builds one as modules for it: `bluetooth.ko`, `hci_vhci.ko`, `
 from source of the same version load into it.
 
 Amazon hasn't published the Dot 3's kernel source. The Echo Input's (Echo_Input_src-6.5.4.7) is the
-same 4.4.22 MT8516 tree. It lacks the Bluetooth sources, which come unchanged from mainline 4.4.22,
-listed in `tools/linux/bt-modules/added-from-4.4.22.txt`. Each release carries the complete source the
-modules were built from (`techo5-donut-bt-modules-source.tar.xz`).
+same 4.4.22 MT8516 tree. It lacks some sources, which come unchanged from mainline 4.4.22, listed in
+`tools/linux/bt-modules/added-from-4.4.22.txt`. Each release carries the complete source the modules
+were built from (`techo5-donut-bt-modules-source.tar.xz`).
+
+The Bluetooth code itself is newer than the kernel. 4.4.22 is from 2016 and has none of the security
+fixes since. So it comes from the Civil Infrastructure Platform's 4.4 (`v4.4.302-cip116`, November 2026),
+which kernel.org still maintains. The build pins the exact version. To update it, change `CIP_TAG` and
+`CIP_COMMIT` in the script.
 
 On top, the same stack as the Dot 2: `btbridge` puts `/dev/stpbt` behind `hci0`, with BlueZ and
 bluez-alsa. The daemon's Home Assistant Bluetooth proxy runs on `hci0` alongside them. The boot script

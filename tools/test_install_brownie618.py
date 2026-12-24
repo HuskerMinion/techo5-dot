@@ -1225,7 +1225,7 @@ class GanacheConstants(unittest.TestCase):
         self.assertEqual(stock['boot_a'][0], build.STOCK_BOOT_SHA256)
         self.assertEqual(stock['boot_a'][0], ig.STOCK['boot.img'])
         self.assertEqual(stock['system_a'][0], ig.STOCK['system.img'])
-        self.assertEqual(list(inst.GANACHE_STOCK_A), ['8349'])
+        self.assertEqual(list(inst.GANACHE_STOCK_A), ['6448', '8349'])
         self.assertEqual(inst.GANACHE_RELEASE_MIN, (1, 0, 114))
 
     @unittest.skipUnless(os.environ.get('TECHO5_GANACHE_UBOOT618'), 'set TECHO5_GANACHE_UBOOT618 to the clock model\'s 6.18 loader')

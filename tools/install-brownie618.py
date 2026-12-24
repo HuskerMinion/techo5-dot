@@ -155,12 +155,16 @@ STOCK_A = {
 }
 
 # --- The model with clock (ganache). The same values for its own images: the loader is install-ganache.py's "techo5b", the
-# 6.18 loader is that one with UBOOT_618_PATCH (same offset and bytes), and slot A is its Fire OS. Only build 8349 is listed.
+# 6.18 loader is that one with UBOOT_618_PATCH (same offset and bytes), and slot A is its Fire OS. 8349 is from the OTA file. FTVDB has no
+# file of 6448 (NS6572): read from a unit, with Amazon's signatures on the boot image and on the system's hash table checked.
 GANACHE_STANDARD_UBOOT_B_SHA256 = '2b5b49bb20fa9202e0f131a4dfd73afd78b5024123d3fbbb580c6e4b4c72998d'
 GANACHE_UBOOT_618_SHA256 = 'e94a1074a81dc5e3cb7ab7e4d35f5598fc19990ed8c13f8f65f67763161bacea'
 GANACHE_UBOOT_PAYLOAD = (0xCC, 967160)
 GANACHE_UBOOT_HASH_AT = 0xEC34C
 GANACHE_STOCK_A = {
+    '6448': {'uboot_a': ('bc79ebbe5df04b32994e8e388ebc8e53c2cd4bc415d21bd38b6e92b81848a164', 970752),
+             'boot_a': ('d8ce980fe1454a6e75cfb7460e7cd50f9e4162b5d1de2a1df47832e5976cc78a', 10797056),
+             'system_a': ('4e11f66bb2ed96995563fad05a5a9732e845db4d54b0aafccfab1767abe155c5', 124944384)},
     '8349': {'uboot_a': ('bc79ebbe5df04b32994e8e388ebc8e53c2cd4bc415d21bd38b6e92b81848a164', 970752),
              'boot_a': ('58c01955a014c6d06a9aa80772b5023fca729920cffe85a7c177b7020329427e', 10805248),
              'system_a': ('d25104f528ef0cbfafa12e50ee4c8df3d181244908f3a9748b8347205acb2d45', 124944384)},

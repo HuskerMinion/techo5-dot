@@ -656,6 +656,12 @@ class Simulated(unittest.TestCase):
             self.assertIn('--for-someone-else', out, extra)
             self.assertIn(extra[0], out, extra)
 
+    def test_a_missing_ssh_key_file_is_said_plainly(self):
+        code, out = self.run_installer('stock', '--ssh-key', '/no/such/key.pub')
+        self.assertEqual(code, 1, out)
+        self.assertIn('nothing at /no/such/key.pub', out)
+        self.assertNotIn('Traceback', out)
+
     def test_unauthorized_stock_unit_goes_to_the_unlock(self):
         # A factory-reset unit: stock adb is secure and nothing can accept this computer's key.
         for state in ('unauthorized', 'offline'):

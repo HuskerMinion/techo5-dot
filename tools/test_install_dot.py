@@ -84,6 +84,10 @@ class GiftInstall(unittest.TestCase):
             self.assertIn('--for-someone-else', err or '', extra)
             self.assertIn(extra[0], err, extra)
 
+    def test_a_missing_ssh_key_file_is_said_plainly(self):
+        self.assertEqual(self.run_main('--adb', sys.executable, '--ssh-key', '/no/such/key.pub'),
+                         'nothing at /no/such/key.pub')
+
     def test_marker_is_in_the_state_directory(self):
         # echod's layout.StateDir on the Dot (echod/internal/layout/device_dot.go)
         self.assertEqual(install_dot.FIRSTRUN_MARKER, '/data/misc/echolocal/firstrun')

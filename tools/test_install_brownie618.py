@@ -19,6 +19,7 @@ import re
 import shlex
 import signal
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -44,6 +45,10 @@ SELF_LINE = 'ubi0 error: 0x1234: cannot open device 0, volume 2, error -30'
 ECC_LINE = '[    1.5] t5-ubiattach: mtd7 ecc_strength 12 bitflip_threshold 9'
 GOOD618_DMESG = ECC_LINE + '\n' + SELF_LINE + '\nt5safety: ready\n'
 GOOD_CHIP = 'NAND_IDS 335c2\nPROBE_END\n'
+MICRON_CHIP = 'NAND_IDS 342c\nPROBE_END\n'
+BROWNIE_TREE = 'TYPE \namzn,brownie-mt8512-nand-pvt\nmediatek,mt8512\nMODEL_END\n'
+GANACHE_TREE = 'TYPE A2H4LV5GIZ1JFT\namzn,ganache-mt8512-nand-pvt\nmediatek,mt8512\nMODEL_END\n'
+GOOD_CLOCK = 'CLOCK lp50xx lp5036-frame frame held\n'
 ID_A = 'aaaaaaaa-0000-0000-0000-00000000000'
 KEY = '/dev/ubi0_%d'
 
@@ -184,6 +189,8 @@ class FakeUnit:
         self.s49_kb = 40000
         self.config_ok = True
         self.chips = 'CHIPS tas5805m tlv320adc5140\n'
+        self.model_text = BROWNIE_TREE
+        self.clock_parts = GOOD_CLOCK
         self.hold = False
         self.echod_lingers = 0      # how many looks still find echod after it was told to stop
         self.echod_asked = 0
@@ -286,7 +293,7 @@ class FakeUnit:
         if self.torn & {'uboot_b', 'boot_b'}:
             return 'dead'
         if u is None or k is None or bytes(self.vols['uboot_b'][8:11]) not in (b'U49', b'U61') or \
-                not (bytes(self.vols['boot_b'][8:11]) in (b'K49', b'K61') or b'K49' in self.vols['boot_b']):
+                not (bytes(self.vols['boot_b'][8:11]) in (b'K49', b'K61') or b'K49' in self.vols['boot_b'] or b'K618' in self.vols['boot_b']):
             return 'dead'
         if b'K49' in self.vols['boot_b']:
             return '49'
@@ -684,6 +691,10 @@ class FakeUnit:
             return '%s\n%s\n' % ('TREE' if self.tree('b') else 'EMPTY', 'MOUNT' if self.slot_b_mount else 'PLAIN')
         if cmd == inst.CHIPS_PROBE:
             return self.chips
+        if cmd == inst.MODEL_PROBE:
+            return self.model_text
+        if cmd == inst.CLOCK_PROBE:
+            return self.clock_parts
         if cmd.startswith('S=%s; ok=1;' % S):
             return 'CONFIG_1' if self.config_ok else 'CONFIG_0'
         if cmd.startswith('[ -x %s/slots/a/sbin/init' % S):
@@ -904,6 +915,308 @@ class Base(unittest.TestCase):
 
 def unit_id():
     return 'dot4-' + sha(b'X000TESTSERIAL00')[:12]
+
+
+# --- the model with clock (ganache): its own made-up loaders, and a 6.18 FIT that is a real tree with both boards' names
+GUBOOT49 = fit(2100, 'U49g').ljust(4096, b'\0')
+GUBOOT618 = fit(4100, 'U61g').ljust(4096, b'\0')
+
+
+def conf_fit(boards):
+    """A small real FDT with a kernel and one recovery configuration per board, as mkfit.py names them."""
+    names, body = bytearray(), bytearray()
+
+    def prop(k, v):
+        at = len(names)
+        names.extend(k + b'\0')
+        body.extend(struct.pack('>3I', 3, len(v), at) + v + b'\0' * (-len(v) % 4))
+
+    def node(n, *inside):
+        body.extend(struct.pack('>I', 1) + n + b'\0' + b'\0' * (-(len(n) + 1) % 4))
+        for f in inside:
+            f()
+        body.extend(struct.pack('>I', 2))
+
+    def conf(board):
+        return lambda: node(board.encode() + b'-mt8512-nand-recovery', lambda: prop(b'fdt', b'fdt-1\0'))
+    node(b'', lambda: node(b'images', lambda: node(b'kernel-1', lambda: prop(b'data', b'K618 kernel'))),
+         lambda: node(b'configurations', *[conf(b) for b in boards]))
+    body.extend(struct.pack('>I', 9))
+    st, ss = 56, 56 + len(body)
+    n = ss + len(names)
+    h = struct.pack('>10I', 0xd00dfeed, n, st, ss, 40, 17, 16, 0, len(names), len(body)) + b'\0' * 16
+    return h + bytes(body) + bytes(names)
+
+
+GFIT = conf_fit(('brownie', 'ganache'))
+
+
+class GanacheUnit(FakeUnit):
+    """An Echo Dot 4th gen with clock: the other loaders, the clock's readout and restart hold, the Micron flash."""
+
+    def __init__(self, chip=MICRON_CHIP, returned=False):
+        super().__init__(chip=chip, returned=returned)
+        self.model_text = GANACHE_TREE
+        self.set_vol('uboot_b', GUBOOT618 if returned else GUBOOT49)
+        self.fs['/etc/techo5-release'] = b'techo5-brownie v1.0.114 (17b122e)\n'
+
+
+class GanacheBase(Base):
+    def setUp(self):
+        super().setUp()
+        saved = (dict(inst.GANACHE_STOCK_A), inst.GANACHE_STANDARD_UBOOT_B_SHA256, inst.GANACHE_UBOOT_618_SHA256)
+        inst.GANACHE_STOCK_A.clear()
+        inst.GANACHE_STOCK_A['test'] = dict(inst.STOCK_A['test'])
+        inst.GANACHE_STANDARD_UBOOT_B_SHA256 = sha(GUBOOT49)
+        inst.GANACHE_UBOOT_618_SHA256 = sha(GUBOOT618)
+
+        def restore():
+            inst.GANACHE_STOCK_A.clear()
+            inst.GANACHE_STOCK_A.update(saved[0])
+            inst.GANACHE_STANDARD_UBOOT_B_SHA256, inst.GANACHE_UBOOT_618_SHA256 = saved[1:]
+        self.addCleanup(restore)
+        for k, b in (('uboot', GUBOOT618), ('fit', GFIT)):
+            self.put_input(k, b)
+
+    def put_input(self, k, b):
+        with open(self.paths[k], 'wb') as f:
+            f.write(b)
+        self.pins[k] = sha(b)
+
+    def done_state(self, u):
+        self.assertEqual(u.running, '618')
+        self.assertEqual(bytes(u.vols['boot_b'][:len(GFIT)]), GFIT)
+        self.assertEqual(bytes(u.vols['uboot_b'][:len(GUBOOT618)]), GUBOOT618)
+        self.assertEqual(bytes(u.vols['system_b'][:len(IMAGE618)]), IMAGE618)
+        self.assertEqual(u.fs[S + '/active'], b'b\n')
+        self.gate_gone(u)
+
+
+class GanacheMove(GanacheBase):
+    def test_standard_move(self):
+        u = GanacheUnit()
+        before = self.snap(u)
+        self.quiet(u)
+        self.done_state(u)
+        self.a_untouched(u, before)
+        self.assertEqual(self.vol_writes(u), ['uboot_b', 'system_b', 'boot_b'])
+
+    def test_dry_run_writes_nothing(self):
+        u = GanacheUnit()
+        self.quiet(u, dry_run=True)
+        self.assertEqual(u.writes, [])
+
+    def test_store_on_slot_b_moves_to_a_first(self):
+        u = GanacheUnit().second_slot(active='b')
+        self.quiet(u)
+        self.done_state(u)
+        self.assertIn(('slot', 'move'), u.writes)
+
+    def test_a_loader_of_the_other_model_is_refused(self):
+        for u, loader in ((GanacheUnit(), UBOOT49), (GanacheUnit(), UBOOT618), (FakeUnit(), GUBOOT49), (FakeUnit(), GUBOOT618)):
+            u.set_vol('uboot_b', loader)
+            self.refused(u)
+            self.assertEqual(self.vol_writes(u), [])
+            self.gate_gone(u)
+
+    def test_a_loader_file_of_the_other_model_is_refused(self):
+        self.put_input('uboot', UBOOT618)
+        u = GanacheUnit()
+        self.refused(u, 'loader')
+        self.assertEqual(u.writes, [])
+        self.put_input('uboot', GUBOOT618)
+        u = FakeUnit()
+        self.refused(u, 'loader')
+        self.assertEqual(u.writes, [])
+
+    def test_stock_a_is_per_model(self):
+        inst.GANACHE_STOCK_A['test'] = dict(inst.STOCK_A['test'], boot_a=('0' * 64, 8))
+        u = GanacheUnit()
+        self.refused(u, 'slot A is not the stock Fire OS')
+        self.assertEqual(self.vol_writes(u), [])
+        inst.GANACHE_STOCK_A['test'] = dict(inst.STOCK_A['test'])
+        inst.STOCK_A['test'] = dict(inst.STOCK_A['test'], boot_a=('0' * 64, 8))
+        self.quiet(GanacheUnit(), dry_run=True)
+        self.put_input('uboot', UBOOT618)
+        self.put_input('fit', BOOT618)
+        self.refused(FakeUnit(), 'slot A is not the stock Fire OS')
+
+    def test_a_kernel_without_the_clock_model_is_refused_before_anything_is_written(self):
+        for bad in (BOOT618, conf_fit(('brownie',))):
+            self.put_input('fit', bad)
+            u = GanacheUnit()
+            self.refused(u, 'ganache-mt8512-nand-recovery')
+            self.assertEqual(u.writes, [])
+
+    def test_release_floor_is_1_0_114(self):
+        u = GanacheUnit()
+        u.fs['/etc/techo5-release'] = b'techo5-brownie v1.0.113 (17b122e)\n'
+        self.refused(u, '1.0.114')
+        self.assertEqual(self.vol_writes(u), [])
+        self.gate_gone(u)
+        self.quiet(GanacheUnit(), dry_run=True)
+
+    def test_clock_parts_and_restart_hold(self):
+        for parts, word in (('CLOCK none lp5036-frame frame held\n', 'light ring'),
+                            ('CLOCK is31fl32xx lp5036-frame frame held\n', 'light ring'),
+                            ('CLOCK lp50xx none noframe held\n', 'clock readout'),
+                            ('CLOCK lp50xx lp5036-frame noframe held\n', 'clock readout'),
+                            ('CLOCK lp50xx lp5036-frame frame nohold\n', 't5_dsphold'), ('', 'light ring')):
+            u = GanacheUnit()
+            u.clock_parts = parts
+            self.refused(u, word)
+            self.assertEqual(self.vol_writes(u), [], parts)
+            self.gate_gone(u)
+
+    def test_no_restart_into_the_move_without_the_hold(self):
+        u = GanacheUnit()
+
+        def lose(unit, cmd):
+            if 'ubiupdatevol' in cmd:
+                unit.clock_parts = 'CLOCK lp50xx lp5036-frame frame nohold\n'
+        u.hooks.append(lose)
+        self.refused(u, 't5_dsphold')
+        self.assertEqual(u.boots, 1)
+
+    def test_a_model_that_cannot_be_read_is_refused(self):
+        for text in ('', 'MODEL_END\n', 'TYPE \nMODEL_END\n'):
+            u = FakeUnit()
+            u.model_text = text
+            self.refused(u, 'which Dot 4')
+            self.assertEqual(u.writes, [])
+
+    def test_model_rule_is_the_daemons(self):
+        self.assertEqual(inst.model_of(GANACHE_TREE), 'ganache')
+        self.assertEqual(inst.model_of(BROWNIE_TREE), 'brownie')
+        self.assertEqual(inst.model_of('TYPE A2H4LV5GIZ1JFT\nMODEL_END\n'), 'ganache')
+        self.assertEqual(inst.model_of('TYPE \namzn,ganache-mt8512-nand-mp\nMODEL_END\n'), 'ganache')
+        self.assertIsNone(inst.model_of('TYPE \namzn,ganache-mt8512-nand-mp\n'))
+
+    def test_a_pins_file_loader_line_is_not_for_the_other_model(self):
+        pins = os.path.join(self.tmp, 'pins.txt')
+        with open(pins, 'w') as f:
+            f.write('%s  uboot\n' % sha(UBOOT618))
+        u = GanacheUnit(returned=True)
+        i = self.make(u, pins=pins)
+        i.a.expect_uboot_sha256 = None          # args() pins the given file; here only the pins file does
+        i.model = 'ganache'
+        i.vols = i.discover()
+        self.assertTrue(i.uboot_pinned_ok())
+        u.set_vol('uboot_b', UBOOT618)
+        self.assertFalse(i.uboot_pinned_ok())
+        i.model = 'brownie'
+        self.assertTrue(i.uboot_pinned_ok())
+
+    def test_the_backup_copy_of_the_loader_must_be_this_models(self):
+        for copy_, ok in ((GUBOOT49, True), (UBOOT49, False)):
+            u = GanacheUnit()
+            u.torn.add('uboot_b')
+            i = self.make(u)
+            i.model, i.unit_id, i.uboot = 'ganache', unit_id(), b''
+            d = os.path.join(self.backups, unit_id(), 'original')
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, 'uboot_b.img'), 'wb') as f:
+                f.write(copy_)
+            made = inst.make_uboot_618
+            self.addCleanup(lambda m=made: setattr(inst, 'make_uboot_618', m))
+            inst.make_uboot_618 = lambda raw, model='brownie': GUBOOT618 if (model, raw[:4096]) == ('ganache', GUBOOT49) else None
+            with contextlib.redirect_stdout(io.StringIO()):
+                if ok:
+                    i.unit_loader()
+                    self.assertEqual(i.uboot, GUBOOT618)
+                else:
+                    self.assertRaises(Fail, i.unit_loader)
+            inst.make_uboot_618 = made
+
+    def test_both_flash_chips_pass_on_both_models(self):
+        for unit in (FakeUnit(chip=MICRON_CHIP), GanacheUnit(chip=GOOD_CHIP), GanacheUnit()):
+            self.put_input('uboot', GUBOOT618 if unit.model_text == GANACHE_TREE else UBOOT618)
+            self.put_input('fit', GFIT)
+            self.quiet(unit, dry_run=True)
+        self.put_input('uboot', GUBOOT618)
+        u = GanacheUnit(chip='NAND_IDS 1c2c8\nPROBE_END\n')
+        self.refused(u, 'different flash chip')
+        self.assertEqual(self.vol_writes(u), [])
+
+    def test_space_report_records_the_chip_that_was_read(self):
+        u = GanacheUnit()
+        self.quiet(u)
+        self.assertIn('chip 342c', rt(os.path.join(self.backups, unit_id(), 'original', 'space-report.txt')))
+
+    def test_rescue_text_names_the_clock_models_guide(self):
+        u = GanacheUnit()
+        u.fail_vol['boot_b'] = 'rc'
+        _, err = self.refused(u, exc=Freeze)
+        self.assertIn('docs/install-ganache.md', err)
+        self.assertNotIn('install-brownie.md', err)
+
+
+class GanacheConstants(unittest.TestCase):
+    def load(self, *parts):
+        spec_ = importlib.util.spec_from_file_location(parts[-1].replace('-', '_')[:-3], os.path.join(HERE, *parts))
+        m = importlib.util.module_from_spec(spec_)
+        spec_.loader.exec_module(m)
+        return m
+
+    def test_they_are_the_installers_and_the_image_builders(self):
+        ig, build = self.load('install-ganache.py'), self.load('linux', 'build-ganache-image.py')
+        self.assertEqual(inst.GANACHE_STANDARD_UBOOT_B_SHA256, ig.LOADERS['techo5b'][1])
+        stock = inst.GANACHE_STOCK_A['8349']
+        self.assertEqual(stock['uboot_a'][0], ig.STOCK['uboot.img'])
+        self.assertEqual(stock['boot_a'][0], build.STOCK_BOOT_SHA256)
+        self.assertEqual(stock['boot_a'][0], ig.STOCK['boot.img'])
+        self.assertEqual(stock['system_a'][0], ig.STOCK['system.img'])
+        self.assertEqual(list(inst.GANACHE_STOCK_A), ['8349'])
+        self.assertEqual(inst.GANACHE_RELEASE_MIN, (1, 0, 114))
+
+    @unittest.skipUnless(os.environ.get('TECHO5_GANACHE_UBOOT618'), 'set TECHO5_GANACHE_UBOOT618 to the clock model\'s 6.18 loader')
+    def test_the_real_loader_fits_the_offsets(self):
+        new = rb(os.environ['TECHO5_GANACHE_UBOOT618'])
+        self.assertEqual(sha(new), inst.GANACHE_UBOOT_618_SHA256)
+        at, was, now = inst.UBOOT_618_PATCH
+        was, now = bytes.fromhex(was), bytes.fromhex(now)
+        start, size = inst.GANACHE_UBOOT_PAYLOAD
+        h = inst.GANACHE_UBOOT_HASH_AT
+        self.assertEqual(new[at:at + len(now)], now)
+        self.assertEqual(new[h:h + 32], hashlib.sha256(new[start:start + size]).digest())
+        old = bytearray(new)
+        old[at:at + len(was)] = was
+        old[h:h + 32] = hashlib.sha256(bytes(old[start:start + size])).digest()
+        self.assertEqual(sha(bytes(old)), inst.GANACHE_STANDARD_UBOOT_B_SHA256)
+        self.assertEqual(inst.make_uboot_618(bytes(old), 'ganache'), new)
+
+
+class GanacheProbes(unittest.TestCase):
+    """The two probes in a real shell, against a made-up /sys and /proc."""
+
+    def run_probe(self, probe, files, links):
+        with tempfile.TemporaryDirectory() as d:
+            for path, data in files.items():
+                p = d + path
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, 'wb') as f:
+                    f.write(data)
+            for path, target in links.items():
+                os.makedirs(os.path.dirname(d + path), exist_ok=True)
+                os.symlink(target, d + path)
+            for root in ('/sys/', '/proc/'):
+                probe = probe.replace(root, d + root)
+            return subprocess.run(['sh', '-c', probe], stdout=subprocess.PIPE, check=True).stdout.decode()
+
+    def test_the_model_probe(self):
+        tree = {'/proc/device-tree/compatible': b'amzn,ganache-mt8512-nand-pvt\0mediatek,mt8512\0'}
+        self.assertEqual(inst.model_of(self.run_probe(inst.MODEL_PROBE, tree, {})), 'ganache')
+        typed = {'/proc/idme/device_type_id': b'A2H4LV5GIZ1JFT\0', '/proc/device-tree/compatible': b'mediatek,mt8512\0'}
+        self.assertEqual(inst.model_of(self.run_probe(inst.MODEL_PROBE, typed, {})), 'ganache')
+        plain = {'/proc/device-tree/compatible': b'amzn,brownie-mt8512-nand-pvt\0'}
+        self.assertEqual(inst.model_of(self.run_probe(inst.MODEL_PROBE, plain, {})), 'brownie')
+
+    def test_the_clock_probe(self):
+        base = '/sys/bus/i2c/devices'
+        files = {base + '/0-0030/frame': b'', base + '/0-0030/name': b'lp5036-frame\n', '/proc/modules': b't5_dsphold 16384 0 - Live\n'}
+        links = {base + '/0-0031/driver': '../../drivers/lp50xx'}
+        self.assertEqual(self.run_probe(inst.CLOCK_PROBE, files, links), GOOD_CLOCK)
+        self.assertEqual(self.run_probe(inst.CLOCK_PROBE, {'/proc/modules': b'x_t5_dsphold 1\n'}, {}), 'CLOCK none none noframe nohold\n')
 
 
 class HappyPath(Base):

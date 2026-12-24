@@ -171,8 +171,7 @@ in its rescue system, with Wi-Fi and SSH. Run the installer again, or [go back](
 
 [How updates work](dot4-details.md#how-updates-work) and
 [what to do if one is interrupted](dot4-details.md#when-an-update-is-interrupted) are on the details page.
-`install-brownie.py` and `install-brownie618.py` are for the Dot without a clock. Where a message names
-`install-brownie.py`, use `install-ganache.py`.
+`install-brownie.py` is for the Dot without a clock. Where a message names it, use `install-ganache.py`.
 
 ## Restarts
 
@@ -209,6 +208,51 @@ fall back to. It has been reported working on this model
 **Fire OS will not start again, and no tool here puts it back.** Back up first, and read
 [TECHO5 only](dot4-details.md#techo5-only) before you start. It also covers keeping Amazon's wake word
 engine.
+
+## Linux 6.18
+
+This is optional. It moves a Dot that already runs TECHO5 to Linux 6.18, over Wi-Fi, with no USB wires. It
+uses the same installer as the Dot without a clock, `install-brownie618.py`. It asks the Dot which model it
+is. I haven't run this move on a Dot with clock yet.
+
+You need:
+
+- dot-v1.0.114 or newer, installed with `install-ganache.py`. Fire OS kept or TECHO5 only.
+- A release whose 6.18 kernel covers this model.
+- SSH turned on, and the private key you installed with.
+- A computer with Python 3, `ssh` and about 300 MB free.
+
+If you just updated from a version older than dot-v1.0.114, pull the power once first. See
+[Restarts](#restarts).
+
+The installer also checks the flash chip, the audio chips, the light ring, the clock and the restart fix. If
+one isn't right, it stops and says which.
+
+**Plug the Dot in where it can stay for half an hour, and don't unplug it while the installer runs.** Losing
+power while it writes the loader or the kernel means opening the Dot and using USB, and that rescue hasn't
+been tried.
+
+In your `techo5-dot` folder, run `git pull`, then try it without changing anything:
+
+```
+python3 tools/install-brownie618.py --host <address> --ssh-key ~/.ssh/id_ed25519 --dry-run
+```
+
+If that ends without an error, run it again without `--dry-run`. It asks you to type `INSTALL`, backs up
+the Dot, writes 6.18 and restarts it. **Keep the `backups` folder.** You need it to go back to 4.9:
+
+```
+python3 tools/install-brownie618.py --host <address> --ssh-key ~/.ssh/id_ed25519 --way-back
+```
+
+If it stops, read what it says and run the same command again. **If it says `FREEZE`, don't unplug the Dot
+and don't try again.** Open an issue with what it printed, without your Wi-Fi name, keys or addresses. If
+6.18 doesn't start, don't keep unplugging the Dot. See
+[If 6.18 doesn't start](dot4-details.md#if-618-doesnt-start).
+
+Its messages, its options and what it writes are in
+[Linux 6.18: the reference](dot4-details.md#linux-618-the-reference). That page was written for the Dot
+without a clock. Where it names `install-brownie.py`, use `install-ganache.py`.
 
 ## Going back
 

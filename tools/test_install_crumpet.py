@@ -13,7 +13,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import ntpath
 import os
+import posixpath
 import plistlib
 import re
 import shutil
@@ -1211,6 +1213,21 @@ class Slots(unittest.TestCase):
         self.assertTrue(ic.is_techo5_boot(OUR_BOOT.ljust(ic.BOOT_BYTES, b'\xff')))
         for image in (boot_image(b'fire os'), boot_image(gzip.compress(b'other')), b'\xff' * 9000, b'ANDROID!'):
             self.assertFalse(ic.is_techo5_boot(image))
+
+
+class FilesReadBack(unittest.TestCase):
+    """The names come from the Dot with forward slashes, whatever this computer's own paths look like."""
+
+    def test_on_windows_too(self):
+        class Dot:
+            def sh(self, command, wait=0):
+                if 'stat -c' in command:
+                    return 'directory|755|0|0|.\ndirectory|755|0|0|./bin\nregular file|755|0|0|./bin/arch\nsymbolic link|777|0|0|./bin/sh'
+                return './bin/sh|arch' if 'readlink' in command else 'a' * 64 + '  ./bin/arch'
+        want = {'bin': ['d', '755', 0, 0, ''], 'bin/arch': ['f', '755', 0, 0, 'a' * 64], 'bin/sh': ['l', '', 0, 0, 'arch']}
+        for paths in (posixpath, ntpath):
+            with mock.patch.object(ic.os, 'path', paths):
+                self.assertEqual(ic.check_files(Dot(), want), 4, paths.__name__)
 
 
 if __name__ == '__main__':

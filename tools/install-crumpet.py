@@ -41,6 +41,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import shutil
 import struct
@@ -688,12 +689,12 @@ def check_files(u, want):
     for line in u.sh('cd %s && find . -exec stat -c "%%F|%%a|%%u|%%g|%%n" {} +' % root, 300).splitlines():
         kind, mode, uid, gid, name = line.split('|', 4)
         kind = kinds.get(kind, kind)
-        have[os.path.normpath(name)] = [kind, '' if kind == 'l' else mode, int(uid), int(gid), '']
+        have[posixpath.normpath(name)] = [kind, '' if kind == 'l' else mode, int(uid), int(gid), '']
     for line in u.sh('cd %s && find . -type f -exec sha256sum {} +' % root, 600).splitlines():
-        have[os.path.normpath(line[66:])][4] = line[:64]
+        have[posixpath.normpath(line[66:])][4] = line[:64]
     for line in u.sh('cd %s && find . -type l | while read -r l; do echo "$l|$(readlink "$l")"; done' % root, 300).splitlines():
         name, target = line.split('|', 1)
-        have[os.path.normpath(name)][4] = target
+        have[posixpath.normpath(name)][4] = target
     wrong = [n for n in sorted(set(want) | set(have))
              if n != '.' and list(want.get(n, ())) != have.get(n, [])]
     if wrong:

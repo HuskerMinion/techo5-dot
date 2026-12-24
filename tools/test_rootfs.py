@@ -460,6 +460,21 @@ class Image(unittest.TestCase):
         with open(os.path.join(HERE, 'install-brownie618.py'), encoding='utf-8') as f:
             self.assertIn("KERNEL_ASSET = 'techo5-boot-brownie618-%s.fit'", f.read())
 
+    def test_release_gives_the_dot_4_and_5_the_small_spotify_receiver(self):
+        # Beside Fire OS their images only just fit, so they take the receiver built for size, and a big one left
+        # in its place is refused. Every other image keeps bin/techo5-librespot.
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        builds = {}
+        for line in rsrc.splitlines():
+            if "'build-dot-rootfs.py')" in line and '--out $rootfs' in line:
+                board = re.search(r'--board (\w+)', line)
+                builds[board.group(1) if board else 'biscuit'] = '--librespot $LibrespotSmall' in line
+        self.assertEqual({b for b, small in builds.items() if small}, {'cannoli', 'brownie', 'brownie618'})
+        self.assertLessEqual({'biscuit', 'donut', 'laser', 'churro'}, set(builds))
+        self.assertIn('if ($librespotBytes -gt 6000000) { throw', rsrc)
+        self.assertLess(rsrc.index('$librespotBytes -gt'), rsrc.index('--board cannoli --daemon'))
+
     def test_release_ships_delta_packs(self):
         # The Echo Dot 4th and 5th gen root filesystems are published again as per-file packs with their
         # indexes (TECHO5 cmd/mkpack), signed into the manifest beside their tarballs (mkmanifest -delta,

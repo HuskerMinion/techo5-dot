@@ -112,6 +112,10 @@ param(
     # --source-tarball, copied to build/brownie-bt-modules and build/techo5-brownie-bt-modules-source.tar.xz).
     [string]$BrownieBtModules = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'brownie-bt-modules'),
     [string]$BrownieBtModulesSource = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'techo5-brownie-bt-modules-source.tar.xz'),
+    # Spotify Connect's receiver for the Echo Dot 4 and 5: TECHO5's tools/linux/build-librespot.sh as it is now, built for
+    # size (about 5 MB), because beside Fire OS their images only just fit. The other devices keep bin/techo5-librespot,
+    # until somebody has played music with this one.
+    [string]$LibrespotSmall = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'bin') 'techo5-librespot-small'),
     # The build inputs (docs/building.md): $env:TECHO5_INPUTS, else inputs/ in this repository.
     [string]$Inputs = $(if ($env:TECHO5_INPUTS) { $env:TECHO5_INPUTS } else { Join-Path (Join-Path $PSScriptRoot '..') 'inputs' }),
     # Android NDK for building pryon_stream (TECHO5 tools/vendorwake/build.sh): $env:NDK, $env:ANDROID_NDK_HOME, or ~/Android/Sdk/ndk/28.2.13676358.
@@ -256,6 +260,9 @@ foreach ($opt in 'CONFIG_SECCOMP', 'CONFIG_SECCOMP_FILTER') {
     if ($LASTEXITCODE -ne 0 -or $v -ne 'y') { throw "-KernelRadar61 $KernelRadar61 has no $opt=y: rebuild it with tools/linux/build-kernel-61.sh" }
 }
 if (-not (Test-Path (Join-Path $Techo5 'echod'))) { throw "no TECHO5 checkout at ${Techo5}: set TECHO5 or pass -Techo5" }
+if (-not (Test-Path $LibrespotSmall -PathType Leaf)) { throw "no techo5-librespot built for size at ${LibrespotSmall}: build it (TECHO5's tools/linux/build-librespot.sh -o) or pass -LibrespotSmall" }
+$librespotBytes = (Get-Item $LibrespotSmall).Length
+if ($librespotBytes -gt 6000000) { throw "$LibrespotSmall is $librespotBytes bytes, so it is not the one built for size (about 5.3 MB): the Echo Dot 5's update would not fit beside Fire OS" }
 if (-not (Test-Path $WpaSupplicant)) { throw "no Echo Dot 3 wpa_supplicant at ${WpaSupplicant}: build it (tools/linux/build-wpa-supplicant.sh) or pass -WpaSupplicant" }
 foreach ($m in 'cmac', 'bluetooth', 'hci_vhci', 'rfcomm') {
     if (-not (Test-Path (Join-Path $BtModules "$m.ko"))) { throw "no $m.ko in ${BtModules}: build them (tools/linux/build-bt-modules.sh) or pass -BtModules" }
@@ -587,7 +594,7 @@ foreach ($m in 'cmac', 'bluetooth', 'hci_vhci', 'rfcomm') {
 Copy-Item -Force $BtModulesSource (Join-Path $out 'techo5-donut-bt-modules-source.tar.xz')
 Copy-Item -Force $CrumpetBtModulesSource (Join-Path $out 'techo5-crumpet-bt-modules-source.tar.xz')
 $rootfsCannoli = Join-Path $out "techo5-cannoli-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board cannoli --daemon (Join-Path $out 'echod-arm-cannoli') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --bt-modules $CannoliBtModules --out $rootfsCannoli
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board cannoli --daemon (Join-Path $out 'echod-arm-cannoli') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --bt-modules $CannoliBtModules --librespot $LibrespotSmall --out $rootfsCannoli
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 5 root filesystem failed' }
 $release = (& tar -xzOf $rootfsCannoli ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-cannoli $([regex]::Escape($Version)) ") { throw "the Echo Dot 5 root filesystem says '$release', not $Version" }
@@ -601,7 +608,7 @@ foreach ($h in 'pryon_stream', 'vendorwake-exec') {
 if ($inCannoli -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsCannoli has no usr/local/sbin/techo5-vendor-wake-adopt" }
 Copy-Item -Force $CannoliBtModulesSource (Join-Path $out 'techo5-cannoli-bt-modules-source.tar.xz')
 $rootfsBrownie = Join-Path $out "techo5-brownie-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board brownie --bt-modules $BrownieBtModules --daemon (Join-Path $out 'echod-arm-brownie') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --out $rootfsBrownie
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board brownie --bt-modules $BrownieBtModules --daemon (Join-Path $out 'echod-arm-brownie') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --librespot $LibrespotSmall --out $rootfsBrownie
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 4 root filesystem failed' }
 $release = (& tar -xzOf $rootfsBrownie ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-brownie $([regex]::Escape($Version)) ") { throw "the Echo Dot 4 root filesystem says '$release', not $Version" }
@@ -627,7 +634,7 @@ $brownie618Names = @()
 if (-not $NoBrownie618) {
     # Linux 6.18: the tarball is only the way to the image, which is what a slot there holds, so it is not published.
     $rootfsBrownie618Tar = Join-Path $out "brownie618-rootfs-$Version.tar.gz"
-    & $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board brownie618 --daemon (Join-Path $out 'echod-arm64-brownie') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $InputsChurro --out $rootfsBrownie618Tar
+    & $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board brownie618 --daemon (Join-Path $out 'echod-arm64-brownie') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $InputsChurro --librespot $LibrespotSmall --out $rootfsBrownie618Tar
     if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 4 6.18 root filesystem failed' }
     $release = (& tar -xzOf $rootfsBrownie618Tar ./etc/techo5-release) -join ''
     if ($release -notmatch "techo5-brownie $([regex]::Escape($Version)) ") { throw "the Echo Dot 4 6.18 root filesystem says '$release', not $Version" }

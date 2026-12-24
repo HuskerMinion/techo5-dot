@@ -195,14 +195,19 @@ because Fire OS keeps its own files there. The update card shows both numbers.
 
 Try these in order, and try the update again after each one:
 
-1. **Remove the old boot image.** If the message mentions `boot_b-prev.img`, run this. It frees about 12 MB,
+1. **Remove Fire OS's voice prompts.** In Home Assistant, open the Dot's device page and press
+   **Remove Fire OS voice prompts** under Diagnostic. TECHO5 doesn't use them. It frees up to about 20 MB and
+   can't be undone. Your wake words stay. The button is only there on versions newer than dot-v1.0.114, while
+   there are prompts to remove.
+
+2. **Remove the old boot image.** If the message mentions `boot_b-prev.img`, run this. It frees about 12 MB,
    and the copy on your computer stays:
 
    ```
    python3 tools/update-boot.py --serial <serial> --address <address> --forget-previous
    ```
 
-2. **Remove an older second copy of TECHO5.** This says if there is one:
+3. **Remove an older second copy of TECHO5.** This says if there is one:
 
    ```
    python3 tools/update-boot.py --serial <serial> --address <address> --stage-only --stage <rootfs.tar.gz> --dry-run
@@ -211,9 +216,9 @@ Try these in order, and try the update again after each one:
    If it finds one, add `--drop-spare-slot` and leave out `--dry-run`. That removes the old copy and stages the
    release you gave it. Restart the Dot to install it.
 
-3. **Clear Fire OS's logs** in `/data/acedropbox`.
+4. **Clear Fire OS's logs** in `/data/acedropbox`.
 
-4. **Remove the copy of Amazon's wake word engine**, if you use **Alexa (Amazon's engine)**. That frees about
+5. **Remove the copy of Amazon's wake word engine**, if you use **Alexa (Amazon's engine)**. That frees about
    17 MB, and the Dot copies it again from Fire OS.
    1. If you added wake words from another Echo, save them first with **Save these wake words to this
       computer** on the setup page. They're deleted with the copy.
@@ -225,7 +230,7 @@ Try these in order, and try the update again after each one:
    Updating to dot-v1.0.114 can still need this. Later updates shouldn't, because dot-v1.0.114 counts the
    room better.
 
-**Don't delete `/data/davs`.** It holds the only copy of the Dot's wake words for languages other than US
+**Don't delete `/data/davs` yourself.** It holds the only copy of the Dot's wake words for languages other than US
 English, and you can't get them back.
 
 Still doesn't fit? Open an issue with the message from the update card.

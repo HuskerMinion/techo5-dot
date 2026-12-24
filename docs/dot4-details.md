@@ -142,6 +142,10 @@ isn't room, or anything goes wrong, the Dot falls back to the in-place update ab
 other slot when that makes the new one fit. If the download then fails, you keep the release you have, with
 nothing to roll back to until the next update.
 
+Newer versions than dot-v1.0.114 have a button for more room. In Home Assistant, open the Dot's device page and
+press **Remove Fire OS voice prompts** under Diagnostic. TECHO5 doesn't use them. It frees up to about 20 MB
+and can't be undone. Your wake words stay. The button is only there while there are prompts to remove.
+
 With [TECHO5 only](#techo5-only) there are two full slots, so updates go into the one not running and a bad
 one falls back to the other.
 

@@ -4,8 +4,8 @@ This page is for the 2019 Echo Dot 3rd gen without a clock: model **C78MP8**, al
 D9N29T, has [its own guide](install-donut.md). The model with a clock
 (`doebrite`) is a different board, and the installer stops if it finds one.
 
-**The installer has been run on two Dots.** One went from Fire OS to TECHO5, from Ubuntu. The other already had
-TECHO5 on it, from macOS. Four Dots were first installed [by hand](#installing-by-hand), with the same steps.
+**The installer has been run on seven Dots**, from Ubuntu, macOS and Windows. Most went straight from Fire OS to
+TECHO5. Four Dots were first installed [by hand](#installing-by-hand), with the same steps.
 
 **If something goes wrong, this can brick the Dot.** Use one you can live without, and don't unplug it while
 anything is being written.
@@ -22,8 +22,9 @@ it again to start over.
 - The full backup that project makes. Keep it, because our installer copies only what it replaces.
 - The folder you unlocked it with. Its first run makes `crumpet-recovery.bin` there, the rescue system our
   installer starts in the Dot's memory. Its flash tools are used too.
-- Linux or macOS with Python 3, git and `adb`. Windows hasn't been tried. On Linux, run
-  `sudo usermod -aG dialout $USER`, log in again, and stop ModemManager while you install:
+- Linux or macOS with Python 3, git and `adb`. Windows needs a fix that isn't in yet
+  ([#183](https://github.com/HuskerMinion/techo5-dot/pull/183)). One Dot was installed from Windows 11 with it.
+  On Linux, run `sudo usermod -aG dialout $USER`, log in again, and stop ModemManager while you install:
   `sudo systemctl stop ModemManager`.
 - pyusb. The installer looks for it in that folder's `.venv`, then in the Python it runs in. You can also
   name a Python with `--python`.
@@ -186,7 +187,9 @@ The installer stops when something isn't right.
 
 ## Not done yet
 
-- `install-crumpet.py` on a Dot that has only Fire OS, and on Linux and Windows.
-- Bluetooth has been tried on one unit: music from a phone, setup over Bluetooth, and the Bluetooth proxy.
-- Not tested: Spotify Connect, AirPlay, playing to a Bluetooth speaker, and a rollback on the unit itself. The
-  rollback was tried in a container.
+- Installing from Windows without the fix in [#183](https://github.com/HuskerMinion/techo5-dot/pull/183).
+- Tried on only one or two units: music from a phone, playing to a Bluetooth speaker, setup over Bluetooth,
+  the Bluetooth proxy, AirPlay, and Spotify Connect through Music Assistant.
+- On one unit, Bluetooth pairing mode stayed on after a phone connected. Hold the Action button for five seconds
+  to turn it off.
+- Not tested: a rollback on the unit itself. It was tried in a container.

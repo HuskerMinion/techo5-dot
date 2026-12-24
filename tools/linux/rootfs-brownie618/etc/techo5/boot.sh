@@ -401,8 +401,8 @@ else
 fi
 
 # --- Room light: the 6.18 tsl2772 driver starts the TSL2572 at its shortest window (2.73 ms), where a
-# lit room reads 0 lux. 690 ms at gain 120 is what 4.9 starts with: under half a lux per step behind the dark
-# cover, about 1 behind the light one, and up to thousands of lux before it is full (then it says 65535).
+# lit room reads 0 lux. 690 ms at gain 120 is what 4.9 starts with: under half a lux per step behind the light
+# cover, about 1 behind the dark one, and up to thousands of lux before it is full (then it says 65535).
 for d in /sys/bus/iio/devices/iio:device*; do
 	[ "$($BB cat "$d/name" 2>/dev/null)" = tsl2572 ] || continue
 	echo 0.690690 > "$d/in_intensity0_integration_time" 2>/dev/null

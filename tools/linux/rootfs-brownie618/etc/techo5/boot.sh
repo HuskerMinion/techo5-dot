@@ -401,12 +401,12 @@ else
 fi
 
 # --- Room light: the 6.18 tsl2772 driver starts the TSL2572 at its shortest window (2.73 ms), where a
-# lit room reads 0 lux; about 200 ms at gain 8 resolves a dim room and tops out near 1500 lux (measured
-# 2026-12-21: room light 20 counts and a phone light up to 892 at 197 ms, gain 8).
+# lit room reads 0 lux. 690 ms at gain 120 is what 4.9 starts with: under half a lux per step behind the dark
+# cover, about 1 behind the light one, and up to thousands of lux before it is full (then it says 65535).
 for d in /sys/bus/iio/devices/iio:device*; do
 	[ "$($BB cat "$d/name" 2>/dev/null)" = tsl2572 ] || continue
-	echo 0.196560 > "$d/in_intensity0_integration_time" 2>/dev/null
-	echo 8 > "$d/in_intensity0_calibscale" 2>/dev/null
+	echo 0.690690 > "$d/in_intensity0_integration_time" 2>/dev/null
+	echo 120 > "$d/in_intensity0_calibscale" 2>/dev/null
 	say "room light sensor: window $($BB cat "$d/in_intensity0_integration_time" 2>/dev/null) s, gain $($BB cat "$d/in_intensity0_calibscale" 2>/dev/null)"
 done
 

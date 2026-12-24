@@ -43,10 +43,28 @@ If something goes wrong, flashing can brick the Pop. So use one you can live wit
 
 ## Step 1: Connect USB to the board
 
-Unplug the Pop. Peel back the glued rubber foot on the bottom. Under it is an array of test pads.
+Unplug the Pop. Peel back the glued rubber foot on the bottom. Under it is a row of seven gold pads.
 
-Connect **D+, D− and GND only**, from an ordinary USB data cable. **Leave the cable's red 5 V wire
-disconnected and insulated.** Wire colors aren't always right, so check with a meter.
+![The seven pads on an Echo Pop, numbered, with D+, D− and GND marked](../images/churro-pads.jpg)
+
+The pads have no labels on the board. The numbers are ours. Pad 1 is at the end by the wide part of the board,
+where the sticker is (the gray box in the picture). Pad 7 is at the narrow end.
+
+Connect these three, from an ordinary USB data cable:
+
+| Pad | Signal | Usual wire color |
+| --- | --- | --- |
+| 2 | D+ | Green |
+| 3 | D− | White |
+| 5, or the metal-lined hole next to pad 7 | GND | Black |
+
+Leave pads 1, 4, 6 and 7 alone. We don't know what they do.
+
+**Leave the cable's red 5 V wire disconnected and insulated.** Wire colors aren't always right, so check with
+a meter.
+
+Thanks to [Brian Dorey's teardown](https://www.briandorey.com/post/echo-pop-smart-speaker-teardown) for D+, D−
+and the GND hole. I found GND on pad 5 while testing mine, and that's the pad I used.
 
 You have two ways to do it:
 

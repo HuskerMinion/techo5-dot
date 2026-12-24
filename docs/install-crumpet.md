@@ -22,14 +22,34 @@ it again to start over.
 - The full backup that project makes. Keep it, because our installer copies only what it replaces.
 - The folder you unlocked it with. Its first run makes `crumpet-recovery.bin` there, the rescue system our
   installer starts in the Dot's memory. Its flash tools are used too.
-- Linux or macOS with Python 3, git and `adb`. Windows needs a fix that isn't in yet
-  ([#183](https://github.com/HuskerMinion/techo5-dot/pull/183)). One Dot was installed from Windows 11 with it.
+- Linux, macOS or Windows with Python 3, git and `adb`. On Windows, read [Windows](#windows) first.
   On Linux, run `sudo usermod -aG dialout $USER`, log in again, and stop ModemManager while you install:
   `sudo systemctl stop ModemManager`.
 - pyusb. The installer looks for it in that folder's `.venv`, then in the Python it runs in. You can also
   name a Python with `--python`.
 - A TECHO5 release made for this Dot too. Older ones are refused before the Dot is touched.
 - 200 MB free for the copies.
+
+### Windows
+
+One Dot has been installed from Windows 11, with Python 3.12. If you already have a copy of this
+repository, run `git pull` in it first. Older copies stop with "files on the Dot are not as they should be".
+
+- Use `python` where this page says `python3`, if that's what your Python is called.
+- Windows needs the WinUSB driver for the Dot in fastboot, `0BB4:0C01`. Put it on with
+  [Zadig](https://zadig.akeo.ie). If you unlocked the Dot from this computer, that's already done.
+- If `adb` isn't found, add `--adb` and the full path to `adb.exe`.
+- If the installer keeps waiting for fastboot with the ring green, pyusb may not be finding libusb. The second
+  line fixed it for one person. Run both in PowerShell, then the installer in the same window. Change the path to
+  match your Python:
+
+  ```
+  python -m pip install --user libusb-package
+  $env:Path = "$env:APPDATA\Python\Python312\site-packages\libusb_package;" + $env:Path
+  ```
+
+- The installer may not see the first start. On that Dot it didn't, and the Dot showed up in Home Assistant after
+  a couple of minutes. Ctrl-C stops only the watching, and the installer then shows the Home Assistant key.
 
 ## Step 1: Do a dry run
 
@@ -187,7 +207,6 @@ The installer stops when something isn't right.
 
 ## Not done yet
 
-- Installing from Windows without the fix in [#183](https://github.com/HuskerMinion/techo5-dot/pull/183).
 - Tried on only one or two units: music from a phone, playing to a Bluetooth speaker, setup over Bluetooth,
   the Bluetooth proxy, AirPlay, and Spotify Connect through Music Assistant.
 - On one unit, Bluetooth pairing mode stayed on after a phone connected. Hold the Action button for five seconds

@@ -4,9 +4,8 @@ This page is for the 2019 Echo Dot 3rd gen without a clock: model **C78MP8**, al
 D9N29T, has [its own guide](install-donut.md). The model with a clock
 (`doebrite`) is a different board, and the installer stops if it finds one.
 
-**The installer has been run on one Dot, from macOS,** over the TECHO5 that was already on it. That one and
-three more went from Fire OS to TECHO5 [by hand](#installing-by-hand), with the same steps. The installer's
-own first install was tried only against copies of one unit's flash.
+**The installer has been run on two Dots.** One went from Fire OS to TECHO5, from Ubuntu. The other already had
+TECHO5 on it, from macOS. Four Dots were first installed [by hand](#installing-by-hand), with the same steps.
 
 **If something goes wrong, this can brick the Dot.** Use one you can live without, and don't unplug it while
 anything is being written.
@@ -18,7 +17,8 @@ it again to start over.
 ## What you need
 
 - The Dot unlocked with [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer), with its
-  wires still on the board's USB test points, and the Dot's own power adapter.
+  wires still on the board's USB test points, and the Dot's own power adapter. If the Dot doesn't show up over
+  USB, try a USB 2.0 hub between it and the computer. That fixed it for one person.
 - The full backup that project makes. Keep it, because our installer copies only what it replaces.
 - The folder you unlocked it with. Its first run makes `crumpet-recovery.bin` there, the rescue system our
   installer starts in the Dot's memory. Its flash tools are used too.

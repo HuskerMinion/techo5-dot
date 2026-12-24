@@ -109,11 +109,11 @@ HOSTNAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 # (firebreak's churro-partitions.csv). Factory launch units (2023 NS6559, U-Boot 2019.04-g566fab8 and
 # the older BL2) take the 8349 RAM access loader (anti-rollback version 2) through the BL2 window for the
 # read-only backup, after which slot B's loader is built from the unit's own backed-up uboot_a.img.
-# Units Fire OS has updated (6562..8888, U-Boot 2019.04-g0a0a16d, the newer BL2 with fdt_check_range) do
-# NOT run it: on such a unit (techo5-dot#141) the upload ends in Amazon's own locked fastboot, so the
-# installer reads what that fastboot reports and goes on only through an unlocked one (probe_unit,
+# Units Fire OS has updated (6562..8888, U-Boot 2019.04-g0a0a16d, the newer BL2 with fdt_check_range) run it
+# too (techo5-dot#141, seen by its marker, MARKED_BUILDS), but its boot settings do not take there and
+# starting a kernel from it resets the Pop. So the installer stops then, with nothing written ('newer-chain',
 # RamLoader.load(detect=True)), and never writes to the newer boot chain (slot_b_loader_for_unlocked).
-# UBOOT_BUILDS['8349'] has no pinned loader hashes for that reason.
+# UBOOT_BUILDS['8349'] has no pinned loader hashes: its loaders have not started TECHO5 on a unit.
 OTA_NAME = 'update-kindle-churro-NS6575_user_8349_0013323246980.bin'
 OTA_URL = ('https://d1s31zyz7dcc2d.cloudfront.net/2026/10/27/'
            '80efe80e-8e0b-4378-9d68-9fe17ff61f68/' + OTA_NAME)

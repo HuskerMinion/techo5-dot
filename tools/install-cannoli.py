@@ -995,6 +995,8 @@ def main():
         a.firebreak = None
     ssh_key = None
     if a.ssh_key:
+        if not os.path.isfile(os.path.expanduser(a.ssh_key)):
+            fail('nothing at %s' % a.ssh_key)
         with open(os.path.expanduser(a.ssh_key)) as f:
             ssh_key = f.read().strip()
         if not ssh_key.startswith(('ssh-', 'ecdsa-', 'sk-')) or len(ssh_key.split()) < 2:

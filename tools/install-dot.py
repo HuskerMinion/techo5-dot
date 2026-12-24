@@ -371,6 +371,8 @@ def main():
     if a.ssh_key:
         # Read and checked before anything touches the unit: a wrong file would otherwise surface only
         # at the end of the install.
+        if not os.path.isfile(os.path.expanduser(a.ssh_key)):
+            fail('nothing at %s' % a.ssh_key)
         with open(os.path.expanduser(a.ssh_key)) as f:
             ssh_key = f.read().strip()
         if not ssh_key.startswith(('ssh-', 'ecdsa-', 'sk-')) or len(ssh_key.split()) < 2:

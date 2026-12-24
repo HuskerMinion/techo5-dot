@@ -218,9 +218,11 @@ The full list of partitions is in [the details](churro-details.md#what-is-writte
 
 ### Updating in place
 
-The Pop doesn't update in place. If an update message mentions "in place" and tells you to run
-`tools/update-boot.py`, don't. That tool doesn't handle the Pop, and it flashes nothing on one. Open an issue
+The Pop doesn't update in place. If an update says there's no room beside the running TECHO5, open an issue
 with the message.
+
+Versions up to dot-v1.0.114 tell you to run `tools/update-boot.py` instead. Don't. That tool doesn't handle
+the Pop, and it flashes nothing on one.
 
 ## If something goes wrong
 

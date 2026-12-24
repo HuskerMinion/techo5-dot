@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import types
 import unittest
 
 import test_install_brownie618 as T
@@ -1404,6 +1405,44 @@ class UsbBase(Modes):
     def go_ok(self, i):
         with contextlib.redirect_stdout(io.StringIO()):
             return i.go()
+
+
+class UsbRealBuild(Modes):
+    """UsbTransport.build through install-brownie.py's own build(), with the options this installer's parser gives. Only the
+    download, the loaders and the image builder are stood in for: a fake build hid an option that was never set."""
+
+    def build(self, *extra):
+        tar = os.path.join(self.tmp, 'rootfs.tar.gz')
+        with tarfile.open(tar, 'w:gz') as t:
+            m = tarfile.TarInfo('./sbin/wpa_supplicant')
+            m.size = 4
+            t.addfile(m, io.BytesIO(b'wpa!'))
+        a = inst.parse_args(['--host', '198.51.100.7', '--usb-reinstall', '--rootfs-tar', tar, '--work', os.path.join(self.tmp, 'w'), *extra])
+        usb = RealUsb()
+        ib, runs = usb.ib, []
+
+        def run(cmd, **kw):
+            runs.append(cmd)
+            with open(cmd[cmd.index('--payload' if '--payload' in cmd else '-o') + 1], 'wb') as f:
+                f.write(b'x')
+            return subprocess.CompletedProcess(cmd, 0)
+        ib.fetch_ota = ib.extract = ib.unit_files = lambda *a: None
+        ib.build_loader = lambda img, name: b'loader'
+        ib.misc_image = lambda slot: b'misc'
+        ib.subprocess = types.SimpleNamespace(run=run)
+        with contextlib.redirect_stdout(io.StringIO()):
+            images = usb.build(a)
+        return images, runs, a
+
+    def test_the_rescue_gets_the_4_9_tarballs_wpa_supplicant(self):
+        for extra in ((), ('--rootfs', '/nonexistent/6.18.sqfs')):
+            images, runs, a = self.build(*extra)
+            self.assertTrue({k for _, k in inst.USB_WRITE_SET} <= set(images))
+            payload = [c for c in runs if '--payload' in c]
+            self.assertEqual(len(payload), 1)
+            with open(payload[0][payload[0].index('--wpa-supplicant') + 1], 'rb') as f:
+                self.assertEqual(f.read(), b'wpa!')
+            self.assertEqual(a.rootfs, extra[1] if extra else None)       # the caller's own options stay as they were
 
 
 class UsbHappy(UsbBase):

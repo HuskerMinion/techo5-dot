@@ -1546,9 +1546,11 @@ class UsbTransport:
         check_ssh_identity(identity, pub, 'give the matching public key with --ssh-pub')
 
     def build(self, a):
-        a.select_a = False
-        os.makedirs(a.work, exist_ok=True)
-        return self.ib.build(a, a.work)
+        # install-brownie.py's own names: its rootfs is the 4.9 tarball, where the rescue's wpa_supplicant comes from. Here
+        # --rootfs is the 6.18 SquashFS, and there is no --wpa-supplicant.
+        b = argparse.Namespace(**dict(vars(a), select_a=False, wpa_supplicant=None, rootfs=a.rootfs_tar))
+        os.makedirs(b.work, exist_ok=True)
+        return self.ib.build(b, b.work)
 
     def load(self, images):
         self.loader = self.ib.RamLoader()

@@ -195,7 +195,8 @@ The 64-bit images on Linux 6.18 (`--board churro` for the Echo Pop, `--board bro
 `release-dot.ps1` needs the same files to build the Echo Pop's image.
 
 `release-dot.ps1` gives the Echo Dot 4th and 5th gen a smaller Spotify Connect program, because their update
-must fit beside Fire OS. It takes it from `bin/techo5-librespot-small`. `build-librespot.sh -o` writes it.
+must fit beside Fire OS. It takes it from `bin/techo5-librespot-small`. TECHO5's
+`tools/linux/build-librespot.sh -o <that path>` writes it.
 
 ## 7. Install your build
 

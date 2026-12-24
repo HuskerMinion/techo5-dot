@@ -260,7 +260,7 @@ foreach ($opt in 'CONFIG_SECCOMP', 'CONFIG_SECCOMP_FILTER') {
     if ($LASTEXITCODE -ne 0 -or $v -ne 'y') { throw "-KernelRadar61 $KernelRadar61 has no $opt=y: rebuild it with tools/linux/build-kernel-61.sh" }
 }
 if (-not (Test-Path (Join-Path $Techo5 'echod'))) { throw "no TECHO5 checkout at ${Techo5}: set TECHO5 or pass -Techo5" }
-if (-not (Test-Path $LibrespotSmall -PathType Leaf)) { throw "no techo5-librespot built for size at ${LibrespotSmall}: build it (TECHO5's tools/linux/build-librespot.sh -o) or pass -LibrespotSmall" }
+if (-not (Test-Path $LibrespotSmall -PathType Leaf)) { throw "no techo5-librespot built for size at ${LibrespotSmall}: build it (TECHO5's tools/linux/build-librespot.sh -o bin/techo5-librespot-small) or pass -LibrespotSmall" }
 $librespotBytes = (Get-Item $LibrespotSmall).Length
 if ($librespotBytes -gt 6000000) { throw "$LibrespotSmall is $librespotBytes bytes, so it is not the one built for size (about 5.3 MB): the Echo Dot 5's update would not fit beside Fire OS" }
 if (-not (Test-Path $WpaSupplicant)) { throw "no Echo Dot 3 wpa_supplicant at ${WpaSupplicant}: build it (tools/linux/build-wpa-supplicant.sh) or pass -WpaSupplicant" }

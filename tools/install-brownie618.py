@@ -167,9 +167,13 @@ GANACHE_STOCK_A = {
 }
 # The first 4.9 release with the clock model's restart hold (t5_dsphold).
 GANACHE_RELEASE_MIN = (1, 0, 114)
-# The daemon's rule for which model it is on (echod's board_brownie.go, and boot.sh's clock_model).
+# Which model a unit is: its device type id (dotimage.py's, read off units; 4.9 only) or its device tree. The clock model is
+# looked for first, as the daemon and boot.sh do: its 6.18 tree also lists amazon,brownie. A unit that says neither is
+# refused, never taken for the plain one.
 GANACHE_TYPE_ID = 'A2H4LV5GIZ1JFT'
-GANACHE_TREE = 'amzn,ganache-'
+BROWNIE_TYPE_ID = 'A2U21SRK4QGSE1'
+GANACHE_TREE = ('amazon,ganache', 'amzn,ganache-')       # 6.18's own name, and the prefix both trees use
+BROWNIE_TREE = ('amazon,brownie', 'amzn,brownie-')
 GANACHE_CONF = '/configurations/ganache-mt8512-nand-recovery'
 MODEL_PROBE = ('echo "TYPE $(cat /proc/idme/device_type_id 2>/dev/null | tr -d \'\\000 \\r\\n\')"; '
                'cat /proc/device-tree/compatible 2>/dev/null | tr \'\\000\' \'\\n\'; echo; echo MODEL_END')
@@ -186,17 +190,19 @@ def models():
     return {'brownie': Model(False, STANDARD_UBOOT_B_SHA256, UBOOT_618_SHA256, UBOOT_PAYLOAD, UBOOT_HASH_AT, STOCK_A,
                              GATE_RELEASE_MIN, 'install-brownie.py'),
             'ganache': Model(True, GANACHE_STANDARD_UBOOT_B_SHA256, GANACHE_UBOOT_618_SHA256, GANACHE_UBOOT_PAYLOAD,
-                             GANACHE_UBOOT_HASH_AT, GANACHE_STOCK_A, GATE_RELEASE_MIN and GANACHE_RELEASE_MIN, 'install-ganache.py')}
+                             GANACHE_UBOOT_HASH_AT, GANACHE_STOCK_A, GATE_RELEASE_MIN and max(GATE_RELEASE_MIN, GANACHE_RELEASE_MIN),
+                             'install-ganache.py')}
 
 
 def model_of(text):
-    """'ganache' or 'brownie' from MODEL_PROBE's answer, or None when the unit said neither its type nor its device tree."""
+    """'ganache' or 'brownie' from MODEL_PROBE's answer, or None when neither its type id nor its device tree names one."""
     lines = [ln.strip() for ln in text.replace('\r', '').splitlines()]
     if 'MODEL_END' not in lines:
         return None
-    if 'TYPE ' + GANACHE_TYPE_ID in lines or any(ln.startswith(GANACHE_TREE) for ln in lines):
-        return 'ganache'
-    return 'brownie' if any(ln and ln not in ('TYPE', 'MODEL_END') for ln in lines) else None
+    for model, type_id, (name, prefix) in (('ganache', GANACHE_TYPE_ID, GANACHE_TREE), ('brownie', BROWNIE_TYPE_ID, BROWNIE_TREE)):
+        if 'TYPE ' + type_id in lines or any(ln == name or ln.startswith(prefix) for ln in lines):
+            return model
+    return None
 
 
 # Volumes: the three the move may write, and the set it backs up. misc is read and verified, never written.
@@ -1989,16 +1995,17 @@ class Install(ReturnFront, UsbRoute):
         rc, out = self.read_rc(MODEL_PROBE)
         model = model_of(out.decode('utf-8', 'replace')) if rc == 0 else None
         if model is None:
-            fail('could not tell which Dot 4 this is (no device type id and no device tree was read). Nothing was changed')
+            fail('could not tell which Dot 4 this is (neither its device type id nor its device tree names a Dot 4 or a Dot 4 '
+                 'with clock). Nothing was changed')
         self.model = model
 
     def guide_text(self, text):
-        """A rescue text, naming this model's guide."""
+        """A rescue text, naming this model's guide; the two about a move or a return that stopped also name its USB pads."""
         if not self.spec().clock:
             return text
-        text = text.replace(DOC_LINK, GANACHE_DOC_LINK)
-        at = text.find('  Full steps: ')
-        return text if text.startswith('\nFREEZE') else text[:at] + GANACHE_USB_NOTE + text[at:]
+        out = text.replace(DOC_LINK, GANACHE_DOC_LINK)
+        at = out.find('  Full steps: ')
+        return out[:at] + GANACHE_USB_NOTE + out[at:] if text in (RESCUE, RETURN_RESCUE) and at >= 0 else out
 
     def sh(self, cmd, what, data=None, shield=False):
         rc, out = self.unit.exec(cmd, data=data, shield=shield, timeout=self.timeout)

@@ -954,6 +954,11 @@ GFIT = conf_fit(('brownie', 'ganache'))
 class GanacheUnit(FakeUnit):
     """An Echo Dot 4th gen with clock: the other loaders, the clock's readout and restart hold, the Micron flash."""
 
+    def techo5_only(self, *a, **kw):
+        super().techo5_only(*a, **kw)
+        self.set_vol('uboot_a', GUBOOT49)
+        return self
+
     def __init__(self, chip=MICRON_CHIP, returned=False):
         super().__init__(chip=chip, returned=returned)
         self.model_text = GANACHE_TREE
@@ -1013,11 +1018,21 @@ class GanacheMove(GanacheBase):
         self.assertIn(('slot', 'move'), u.writes)
 
     def test_a_loader_of_the_other_model_is_refused(self):
-        for u, loader in ((GanacheUnit(), UBOOT49), (GanacheUnit(), UBOOT618), (FakeUnit(), GUBOOT49), (FakeUnit(), GUBOOT618)):
-            u.set_vol('uboot_b', loader)
-            self.refused(u)
-            self.assertEqual(self.vol_writes(u), [])
-            self.gate_gone(u)
+        # the --uboot file (when given) is the unit's own model's, so it is uboot_b that is refused
+        for cls, loader, own in ((GanacheUnit, UBOOT49, GUBOOT618), (GanacheUnit, UBOOT618, GUBOOT618),
+                                 (FakeUnit, GUBOOT49, UBOOT618), (FakeUnit, GUBOOT618, UBOOT618)):
+            self.put_input('uboot', own)
+            for given, text in ((True, 'uboot_b is not the standard 4.9 loader'), (False, 'uboot_b holds neither')):
+                u = cls()
+                u.set_vol('uboot_b', loader)
+                i = self.make(u)
+                if not given:
+                    i.a.uboot = i.a.expect_uboot_sha256 = None          # args() always gives the file
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Fail) as cm:
+                    i.go()
+                self.assertIn(text, str(cm.exception))
+                self.assertEqual(self.vol_writes(u), [])
+                self.gate_gone(u)
 
     def test_a_loader_file_of_the_other_model_is_refused(self):
         self.put_input('uboot', UBOOT618)
@@ -1079,11 +1094,48 @@ class GanacheMove(GanacheBase):
         self.assertEqual(u.boots, 1)
 
     def test_a_model_that_cannot_be_read_is_refused(self):
-        for text in ('', 'MODEL_END\n', 'TYPE \nMODEL_END\n'):
+        for text in ('', 'MODEL_END\n', 'TYPE \nMODEL_END\n', 'TYPE AUNKNOWNID\nmediatek,mt8512\nMODEL_END\n'):
             u = FakeUnit()
             u.model_text = text
             self.refused(u, 'which Dot 4')
             self.assertEqual(u.writes, [])
+
+    def test_the_clock_model_on_techo5_only(self):
+        for loader in (GUBOOT49, GUBOOT618):
+            u = GanacheUnit().techo5_only('b')
+            u.set_vol('uboot_a', loader)
+            self.quiet(u, dry_run=True)
+        self.quiet(u, one_slot=True)
+        self.quiet(u)
+        self.done_state(u)
+
+    def test_slot_a_of_a_techo5_only_unit_holds_its_own_models_loader(self):
+        for cls, loader, own in ((GanacheUnit, UBOOT49, GUBOOT618), (GanacheUnit, UBOOT618, GUBOOT618),
+                                 (FakeUnit, GUBOOT49, UBOOT618), (FakeUnit, GUBOOT618, UBOOT618)):
+            self.put_input('uboot', own)
+            u = cls().techo5_only('b')
+            u.set_vol('uboot_a', loader)
+            self.refused(u, 'TECHO5\'s own loader', dry_run=True)
+
+    def test_the_rescue_texts_of_the_clock_model(self):
+        i = self.make(GanacheUnit())
+        texts = (inst.RESCUE, inst.RETURN_RESCUE, inst.USB_FAILURE, inst.FREEZE_RESCUE)
+        self.assertEqual([i.guide_text(t) for t in texts], list(texts))       # the plain model's are left as they are
+        i.model = 'ganache'
+        for text in texts:
+            out = i.guide_text(text)
+            self.assertIn(inst.GANACHE_DOC_LINK, out)
+            self.assertNotIn(inst.DOC_LINK, out)
+            noted = text in (inst.RESCUE, inst.RETURN_RESCUE)
+            self.assertEqual(out.count(inst.GANACHE_USB_NOTE), int(noted))
+            self.assertEqual(out.replace(inst.GANACHE_USB_NOTE, ''), text.replace(inst.DOC_LINK, inst.GANACHE_DOC_LINK))
+            if noted:
+                self.assertIn(inst.GANACHE_USB_NOTE + '  Full steps: ', out)
+
+    def test_the_clock_models_floor_is_never_below_everyones(self):
+        for gate, want in (((1, 0, 0), (1, 0, 114)), ((1, 0, 200), (1, 0, 200)), (None, None)):
+            inst.GATE_RELEASE_MIN = gate          # Base puts it back
+            self.assertEqual(inst.models()['ganache'].release_min, want)
 
     def test_model_rule_is_the_daemons(self):
         self.assertEqual(inst.model_of(GANACHE_TREE), 'ganache')
@@ -1091,6 +1143,13 @@ class GanacheMove(GanacheBase):
         self.assertEqual(inst.model_of('TYPE A2H4LV5GIZ1JFT\nMODEL_END\n'), 'ganache')
         self.assertEqual(inst.model_of('TYPE \namzn,ganache-mt8512-nand-mp\nMODEL_END\n'), 'ganache')
         self.assertIsNone(inst.model_of('TYPE \namzn,ganache-mt8512-nand-mp\n'))
+        # 6.18's ganache tree also says amazon,brownie; its own names win, in any order
+        self.assertEqual(inst.model_of('TYPE \namazon,brownie\namazon,ganache\nMODEL_END\n'), 'ganache')
+        self.assertEqual(inst.model_of('TYPE A2U21SRK4QGSE1\namazon,ganache\nMODEL_END\n'), 'ganache')
+        for brownie in ('TYPE A2U21SRK4QGSE1\n', 'TYPE \namazon,brownie\n', 'TYPE \namzn,brownie-mt8512-nand-mp\n'):
+            self.assertEqual(inst.model_of(brownie + 'mediatek,mt8512\nMODEL_END\n'), 'brownie', brownie)
+        for neither in ('TYPE \nmediatek,mt8512\n', 'TYPE AUNKNOWNID\n', 'TYPE \namazon,brownie2\n', 'TYPE \namzn,ganache\n'):
+            self.assertIsNone(inst.model_of(neither + 'MODEL_END\n'), neither)
 
     def test_a_pins_file_loader_line_is_not_for_the_other_model(self):
         pins = os.path.join(self.tmp, 'pins.txt')
@@ -1184,6 +1243,28 @@ class GanacheConstants(unittest.TestCase):
         old[h:h + 32] = hashlib.sha256(bytes(old[start:start + size])).digest()
         self.assertEqual(sha(bytes(old)), inst.GANACHE_STANDARD_UBOOT_B_SHA256)
         self.assertEqual(inst.make_uboot_618(bytes(old), 'ganache'), new)
+
+
+class GanacheLoader(unittest.TestCase):
+    """The real make_uboot_618 for the clock model, on a made-up loader the size of the real one: the offsets are written out
+    here, and no byte of it is Amazon's."""
+
+    def test_the_6_18_loader_is_made_from_the_4_9_one(self):
+        old = bytearray(fit(970752, 'made up'))
+        was, now = bytes.fromhex('fd7bbfa9800700d0'), bytes.fromhex('20008052c0035fd6')
+        old[0x14A2C:0x14A2C + 8] = was
+        new = bytearray(old)
+        new[0x14A2C:0x14A2C + 8] = now
+        new[0xEC34C:0xEC34C + 32] = hashlib.sha256(bytes(new[0xCC:0xCC + 967160])).digest()
+        old, new = bytes(old), bytes(new)
+        saved = inst.GANACHE_STANDARD_UBOOT_B_SHA256, inst.GANACHE_UBOOT_618_SHA256
+        self.addCleanup(lambda: (setattr(inst, 'GANACHE_STANDARD_UBOOT_B_SHA256', saved[0]),
+                                 setattr(inst, 'GANACHE_UBOOT_618_SHA256', saved[1])))
+        inst.GANACHE_STANDARD_UBOOT_B_SHA256, inst.GANACHE_UBOOT_618_SHA256 = sha(old), sha(new)
+        for raw in (old, new):
+            self.assertEqual(inst.make_uboot_618(raw.ljust(0xF8000, b'\xff'), 'ganache'), new)
+            self.assertIsNone(inst.make_uboot_618(raw, 'brownie'))
+        self.assertIsNone(inst.make_uboot_618(UBOOT49, 'ganache'))
 
 
 class GanacheProbes(unittest.TestCase):

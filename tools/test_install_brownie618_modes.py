@@ -1422,6 +1422,7 @@ class UsbRealBuild(Modes):
         a = inst.parse_args(['--host', '198.51.100.7', '--usb-reinstall', '--rootfs-tar', tar, '--work', os.path.join(self.tmp, 'w'), *extra])
         usb = RealUsb(self.installer)
         ib, runs = usb.ib, []
+        self.assertEqual(os.path.basename(ib.__file__), self.installer)
 
         def run(cmd, **kw):
             runs.append(cmd)
@@ -2166,7 +2167,10 @@ class GanacheModes(Modes, T.GanacheBase):
 
     def test_move_way_back_and_choose_618_again(self):
         u = self.moved()
-        self.back_ok(u, expect_uboot_sha256=None)
+        i = self.make(u, way_back=True, hook_seconds=3)
+        i.a.expect_uboot_sha256 = None          # args() always pins one; the model's own hash is what must be used
+        with contextlib.redirect_stdout(io.StringIO()):
+            i.go()
         self.assertEqual(u.running, '49')
         self.assertEqual(bytes(u.vols['boot_b'][:len(T.BOOT49)]), T.BOOT49)
         self.assertEqual(bytes(u.vols['uboot_b'][:len(T.GUBOOT618)]), T.GUBOOT618)

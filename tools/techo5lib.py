@@ -795,7 +795,7 @@ def parse_wifi_from(text):
     """(name in bytes, wifi.conf's lines) of the network a device is on, from WIFI_FROM_SCRIPT's answer.
     The lines are None when the device has no key a Dot could use, and the name is None when it can't be told
     which of several networks it is on."""
-    status, _, conf = text.replace('\r', '').partition('==conf\n')
+    status, _, conf = ('\n' + text.replace('\r', '')).partition('\n==conf\n')
     on = next((wpa_text(l[5:]) for l in status.split('\n') if len(l) > 5 and l.startswith('ssid=')), None)
     nets = []
     for block in re.findall(r'^[ \t]*network=\{[ \t]*\n(.*?)^[ \t]*\}', conf, re.M | re.S):
@@ -812,7 +812,9 @@ def parse_wifi_from(text):
         else:
             continue
         if 1 <= len(name) <= 32:
-            nets.append((name, kv.get('psk', '')))
+            # Only a network joined with a WPA2 key: not an open, enterprise or WPA3-only one.
+            wpa2 = re.search(r'\bWPA-PSK', kv.get('key_mgmt', 'WPA-PSK'))
+            nets.append((name, kv.get('psk', '') if wpa2 else ''))
     if on is None and len(nets) == 1:
         on = nets[0][0]
     if on is None or not 1 <= len(on) <= 32:
@@ -830,7 +832,7 @@ def parse_wifi_from(text):
 
 def take_wifi_from(a, name='wifi', **others):
     """--wifi-from: read the network and its key from a device in the house, before anything touches the unit.
-    Sets a.wifi_copied to wifi.conf's lines (None: ask for the passphrase as always) and a's network name.
+    Sets a.wifi_copied to wifi.conf's lines (None without the switch) and a's network name.
     name is where this installer keeps its --wifi; others maps switches that can't go with it to their values."""
     a.wifi_copied = None
     host = a.wifi_from
@@ -861,13 +863,11 @@ def take_wifi_from(a, name='wifi', **others):
     ssid, conf = parse_wifi_from(r.stdout.decode('utf-8', 'surrogateescape'))
     if ssid is None:
         fail('%s does not say which Wi-Fi network it is on; give --wifi with its name' % host)
-    shown = ssid.decode('utf-8', 'replace')
+    shown = ''.join(c if c.isprintable() else '?' for c in ssid.decode('utf-8', 'replace'))
     if conf is None:
-        if not sys.stdin.isatty():
-            fail("%s has no Wi-Fi key to copy for '%s'; give --wifi with its name" % (host, shown))
-        note("%s has no Wi-Fi key to copy for '%s'; the passphrase is asked for instead" % (host, shown))
-    else:
-        note("Wi-Fi network '%s' and its key copied from %s" % (shown, host))
+        # Now, not later: some installers ask for a passphrase only after they have written to the unit.
+        fail("%s has no WPA2 key to copy for '%s'. Give --wifi with the name of a network that has one" % (host, shown))
+    note("Wi-Fi network '%s' and its key copied from %s" % (shown, host))
     setattr(a, name, shown)
     a.wifi_copied = conf
 

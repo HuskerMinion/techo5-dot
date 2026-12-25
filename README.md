@@ -38,19 +38,19 @@ TECHO5 Dot replaces Fire OS and Alexa on ten Amazon Echo speakers (Dots, Echos, 
 
 TECHO5 Dot's daemon began as [EchoLocal](https://github.com/ygelfand/echolocal)'s Echo Dot 2 daemon by Yuri Gelfand (MIT), which first made the Echo Dot 2 an ESPHome-native Home Assistant satellite. It has grown a great deal since, as TECHO5's `echod`. Most of EchoLocal's original code is still in it, including the wake word engine, the audio client and the service framework. See [NOTICE](NOTICE) for the full attribution.
 
-I plan to support it for a long time. Expect a few rough edges, and keep your backups.
+I plan to support it for a long time. Keep your backups.
 
 ## Supported devices
 
 | Device | Model | Codename | Status | Install guide |
 |---|---|---|---|---|
-| [Echo Dot 2nd gen](#echo-dot-2nd-gen) (2016) | RS03QR | `biscuit` | In daily use, bench unit plus two more | [install-biscuit.md](docs/install-biscuit.md) |
-| [Echo 2nd gen](#echo-2nd-gen) (2017) | XC56PY | `radar` | Working on one unit | [install-radar.md](docs/install-radar.md) |
-| [Echo Dot 3rd gen, 2018](#echo-dot-3rd-gen) | D9N29T | `donut` | Working on two units | [install-donut.md](docs/install-donut.md) |
+| [Echo Dot 2nd gen](#echo-dot-2nd-gen) (2016) | RS03QR | `biscuit` | In daily use | [install-biscuit.md](docs/install-biscuit.md) |
+| [Echo 2nd gen](#echo-2nd-gen) (2017) | XC56PY | `radar` | Working on several units | [install-radar.md](docs/install-radar.md) |
+| [Echo Dot 3rd gen, 2018](#echo-dot-3rd-gen) | D9N29T | `donut` | Working on several units | [install-donut.md](docs/install-donut.md) |
 | [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on ten units; Bluetooth audio since dot-v1.0.114 | [install-crumpet.md](docs/install-crumpet.md) |
-| [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on one unit | [install-cupcake.md](docs/install-cupcake.md) |
-| [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on two units | [install-brownie.md](docs/install-brownie.md) |
-| [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on four units | [install-ganache.md](docs/install-ganache.md) |
+| [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on several units | [install-cupcake.md](docs/install-cupcake.md) |
+| [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on several units | [install-brownie.md](docs/install-brownie.md) |
+| [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on several units | [install-ganache.md](docs/install-ganache.md) |
 | [Echo 4th gen](#echo-4th-gen) (2020) | L4S3RE | `laser` | Working on one unit | [install-laser.md](docs/install-laser.md) |
 | [Echo Dot 5th gen](#echo-dot-5th-gen) (2022) | C2N6L4 | `cannoli` | In daily use on several units across board revisions | [install-cannoli.md](docs/install-cannoli.md) |
 | [Echo Pop](#echo-pop) (2023) | C2H4R9 | `churro` | Working on one unit; factory 2023 units only | [install-churro.md](docs/install-churro.md) |
@@ -89,7 +89,7 @@ After five bad starts in a row, an `install-dot.py` device stays in rescue. `tec
 
 <img src="images/biscuit.png" alt="BISCUIT" width="90" align="right">
 
-The 2016 model RS03QR (`biscuit`, MediaTek MT8163) and the original target. It's in daily use on my bench unit, which came from Fire OS 6574.1. The installer and updates were verified on two more.
+The 2016 model RS03QR (`biscuit`, MediaTek MT8163) and the original target. It's in daily use on my bench unit, which came from Fire OS 6574.1. Several others run it too.
 
 What works:
 
@@ -115,7 +115,7 @@ Install: [docs/install-biscuit.md](docs/install-biscuit.md).
 
 <img src="images/radar.png" alt="RADAR" width="90" align="right">
 
-The 2017 model XC56PY (`radar`). It shares the Dot 2's chip, boot chain, release and installer. Tested on one unit so far.
+The 2017 model XC56PY (`radar`). It shares the Dot 2's chip, boot chain, release and installer. Working on several units.
 
 What works:
 
@@ -133,7 +133,7 @@ Install: [docs/install-radar.md](docs/install-radar.md). Board: [docs/hardware-r
 
 <img src="images/donut.png" alt="DONUT" width="90" align="right">
 
-The 2018 model D9N29T (`donut`): a MediaTek MT8516, four microphones and an MT7668 for Wi-Fi and Bluetooth. It takes the same release and installer, with its own daemon build and root filesystem. Tested on two units.
+The 2018 model D9N29T (`donut`): a MediaTek MT8516, four microphones and an MT7668 for Wi-Fi and Bluetooth. It takes the same release and installer, with its own daemon build and root filesystem. Working on several units.
 
 What works:
 
@@ -184,7 +184,7 @@ Details are in [docs/install-crumpet.md](docs/install-crumpet.md) and [docs/hard
 
 <img src="images/cupcake.png" alt="CUPCAKE" width="90" align="right">
 
-The 2018 model C1125P (`cupcake`) is the Echo Dot 3rd gen's board without a speaker. It runs the Dot 3 release and `install-dot.py` unchanged. Working on one unit, built from [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist)'s firmware notes by Gamer92000 (MIT) and the Echo Input's GPL kernel source.
+The 2018 model C1125P (`cupcake`) is the Echo Dot 3rd gen's board without a speaker. It runs the Dot 3 release and `install-dot.py` unchanged. Working on several units, built from [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist)'s firmware notes by Gamer92000 (MIT) and the Echo Input's GPL kernel source.
 
 What works:
 
@@ -207,7 +207,7 @@ Install: [docs/install-cupcake.md](docs/install-cupcake.md). It needs Fire OS 6.
 
 <img src="images/brownie.png" alt="BROWNIE" width="90" align="right">
 
-The 2020 model B7W64E (`brownie`): a MediaTek MT8512, SPI NAND under UBI, an MT7663 for Wi-Fi and Bluetooth, a TAS5805M amplifier, a TLV320ADC5140 microphone converter and an LP5036 LED ring. Working on two units, on Fire OS NS6575/8349 and NS65751/8888.
+The 2020 model B7W64E (`brownie`): a MediaTek MT8512, SPI NAND under UBI, an MT7663 for Wi-Fi and Bluetooth, a TAS5805M amplifier, a TLV320ADC5140 microphone converter and an LP5036 LED ring. Working on several units. The first two came from Fire OS NS6575/8349 and NS65751/8888.
 
 What works:
 
@@ -234,7 +234,7 @@ Install: [docs/install-brownie.md](docs/install-brownie.md).
 
 <img src="images/ganache.png" alt="GANACHE" width="90" align="right">
 
-The 2020 model B7W644 (`ganache`) is an Echo Dot 4th gen with a four-digit LED clock. Installed on four units so far, using FacMak's loaders ([techo5-dot#112](https://github.com/HuskerMinion/techo5-dot/issues/112)).
+The 2020 model B7W644 (`ganache`) is an Echo Dot 4th gen with a four-digit LED clock. Working on several units, using FacMak's loaders ([techo5-dot#112](https://github.com/HuskerMinion/techo5-dot/issues/112)).
 
 What works:
 

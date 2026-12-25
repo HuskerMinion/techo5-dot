@@ -1,13 +1,17 @@
 #!/bin/bash
 # build-bluealsa.sh — bluez-alsa 4.3.1 for the Dot's Alpine 3.24 armv7 rootfs, built the way
-# Alpine's bluez-alsa-4.3.1-r0 is (same configure options, compiler defaults and libraries) plus
-# tools/linux/bluealsa-patches/NNNN-*.patch. Run inside WSL/Linux; no root needed.
+# Alpine's bluez-alsa-4.3.1-r0 is (same compiler defaults, and the same configure options and
+# libraries but for mSBC) plus tools/linux/bluealsa-patches/NNNN-*.patch. Run inside WSL/Linux; no
+# root needed.
 #
 #   tools/linux/build-bluealsa.sh [-o DIR]
 #
 # Why: Alpine's /usr/bin/bluealsa crashes at start-up on the Dot. 4.3.1 sizes the fdk-aac
 # LIB_INFO array too short, and FDKlibInfo_getCapabilities() reads past it off the top of the
 # stack (upstream 6ccf455, see bluealsa-patches/0001-*).
+#
+# No mSBC (--disable-msbc), so no wideband speech on Bluetooth calls: the Dot runs bluealsa for A2DP
+# only. mSBC is all that needs spandsp, whose libtiff and image libraries the image can then leave out.
 #
 # What it does, from scratch every run apart from the download cache:
 #   1. host tools the Ubuntu 24.04 host may lack (autoconf, automake, libtool, pkgconf,
@@ -20,9 +24,10 @@
 #      verified against its index entry (C: = Q1 + base64 sha1 of the control gzip member) and its
 #      data against the control's datahash (sha256), then unpacked into WORK/sysroot;
 #   4. bluez-alsa: the v4.3.1 GitHub tarball (the sha512 in Alpine's APKBUILD), patches,
-#      autoreconf -fvi, Alpine's configure line, make;
+#      autoreconf -fvi, Alpine's configure line with --disable-msbc, make;
 #   5. OUTDIR/bluealsa (stripped) and OUTDIR/bluealsa.unstripped, plus a NEEDED comparison
-#      against Alpine's own bluealsa from the verified bluez-alsa-4.3.1-r0.apk.
+#      against Alpine's own bluealsa from the verified bluez-alsa-4.3.1-r0.apk: the same but for
+#      libspandsp.
 #
 # Alpine's compiler defaults are applied by hand, since the cross compiler lacks Alpine's GCC
 # patches: armv7-a/vfpv3-d16/hard-float/Thumb-2 (Alpine gcc --with-arch/--with-fpu/--with-mode),
@@ -73,7 +78,7 @@ ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine/v3.24
 # automake, libtool and py3-docutils are host tools, above), plus musl-dev and fortify-headers
 # from build-base.
 SYSROOT_PKGS="musl-dev fortify-headers alsa-lib-dev bluez-dev dbus-dev fdk-aac-dev glib-dev
-	libbsd-dev liblc3-dev libfreeaptx-dev ncurses-dev readline-dev sbc-dev spandsp-dev tiff-dev
+	libbsd-dev liblc3-dev libfreeaptx-dev ncurses-dev readline-dev sbc-dev
 	lame-libs mpg123-dev opus-dev libldac-dev"
 CHOST=armv7-alpine-linux-musleabihf
 CROSS=armv7l-linux-musleabihf
@@ -280,7 +285,7 @@ export GDBUS_CODEGEN=$HOST/wrap/gdbus-codegen
 	--enable-ldac \
 	--enable-manpages \
 	--enable-mpg123 \
-	--enable-msbc \
+	--disable-msbc \
 	--enable-ofono \
 	--enable-opus \
 	--enable-rfcomm \
@@ -320,10 +325,13 @@ print("verified reference", fn)
 PY
 needed() { $CROSS-readelf -d "$1" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }
 file "$OUTDIR/bluealsa"
-if diff <(needed "$REF/bluealsa") <(needed "$OUTDIR/bluealsa"); then
-	echo "NEEDED identical to Alpine's bluealsa:"; needed "$OUTDIR/bluealsa" | sed 's/^/  /'
+# The one difference allowed: Alpine's needs libspandsp (mSBC), this one doesn't.
+needed "$REF/bluealsa" | grep -q '^libspandsp\.so' ||
+	{ echo "Alpine's bluealsa no longer needs libspandsp: check this comparison again" >&2; exit 1; }
+if diff <(needed "$REF/bluealsa" | grep -v '^libspandsp\.so') <(needed "$OUTDIR/bluealsa"); then
+	echo "NEEDED is Alpine's bluealsa's without libspandsp:"; needed "$OUTDIR/bluealsa" | sed 's/^/  /'
 else
-	echo "NEEDED differs from Alpine's bluealsa (above: < Alpine, > this build)" >&2; exit 1
+	echo "NEEDED differs from Alpine's bluealsa by more than libspandsp (above: < Alpine, > this build)" >&2; exit 1
 fi
 sha256sum "$OUTDIR/bluealsa" "$OUTDIR/bluealsa.unstripped"
 echo "done: $n patch(es) applied"

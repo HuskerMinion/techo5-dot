@@ -1249,6 +1249,18 @@ class SmallerImage(unittest.TestCase):
                 self.assertEqual(name in got, keeps, '%s on %s' % (name, board))
             build.check_image(out, {}, board)
 
+    def test_only_the_arm64_images_keep_what_alpines_bluealsa_needs(self):
+        for board in ('dot', 'donut', 'cannoli', 'brownie', 'laser'):
+            self.assertIn('usr/lib/libspandsp.so*', build.drop_unused_args(board), board)
+        for board in build.ARM64_BOARDS:
+            self.assertNotIn('usr/lib/libspandsp.so*', build.drop_unused_args(board), board)
+        # Alpine's bluealsa in an armv7 image would not start: the build stops.
+        old = self.path('bluealsa', tiny_elf(['libspandsp.so.2'], interp='/lib/ld-musl-armhf.so.1'))
+        out = self.image(['--add', old + '=/usr/bin/bluealsa'])
+        with self.assertRaises(SystemExit) as e:
+            build.check_image(out, {}, 'cannoli')
+        self.assertIn('usr/bin/bluealsa needs libspandsp.so.2, which is not in the image', str(e.exception.code))
+
     def test_a_board_whose_boot_checks_ext4_keeps_e2fsck(self):
         # boot.sh sources lib/techo5-fsck.sh, which runs e2fsck.
         checks = set()
@@ -1286,7 +1298,7 @@ class SmallerImage(unittest.TestCase):
         with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
             src = f.read()
         table = src[src.index('DROP_UNUSED = ('):src.index('def drop_unused_args')]
-        for pattern, sonames in build.DROP_UNUSED + build.DROP_NO_EXT4:
+        for pattern, sonames in build.DROP_UNUSED + build.DROP_NO_EXT4 + build.DROP_NO_MSBC:
             self.assertNotIn('..', pattern)
             self.assertFalse(pattern.startswith('/'), pattern)
             for so in sonames:

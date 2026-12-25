@@ -47,9 +47,17 @@ class Parse(unittest.TestCase):
         self.assertEqual(got[1], t5.wifi_conf('Home net', 'correct horse'))
 
     def test_no_key_to_copy(self):
-        for extra in (['key_mgmt=NONE'], ['key_mgmt=SAE', 'sae_password="secret pass"']):
+        for extra in (['key_mgmt=NONE'], ['key_mgmt=SAE', 'sae_password="secret pass"'], ['key_mgmt=WPA-EAP'],
+                      ['key_mgmt=SAE', 'psk="correct horse"'], ['key_mgmt=NONE', 'psk=' + KEY]):
             self.assertEqual(t5.parse_wifi_from(answer('', ['ssid="Home net"'] + extra)), (HOME, None))
+        for mgmt in ('WPA-PSK', 'WPA-PSK SAE', 'SAE WPA-PSK-SHA256'):
+            self.assertEqual(t5.parse_wifi_from(answer('', ['ssid="Home net"', 'key_mgmt=' + mgmt, 'psk=' + KEY])),
+                             (HOME, self.want), mgmt)
 
+    def test_a_name_that_ends_like_the_marker(self):
+        net = ['ssid="Home==conf"', 'psk=' + KEY]
+        self.assertEqual(t5.parse_wifi_from(answer('ssid=Home==conf\n', net))[0], b'Home==conf')
+        self.assertIsNotNone(t5.parse_wifi_from(answer('ssid=Home==conf\n', net))[1])
 
     def test_not_its_own_hotspot(self):
         ap = ['ssid="TECHO5-0000"', 'mode=2', 'psk="hotspot pass"']
@@ -128,13 +136,18 @@ class Take(unittest.TestCase):
         self.assertIn('Permission denied', said)
         self.assertNotIn(KEY, said)
 
-    def test_no_key_asks_or_fails(self):
-        out = answer('', ['ssid="Home net"', 'key_mgmt=SAE', 'sae_password="secret pass"']).encode()
-        ns, said, _, failed = self.take(out)
+    def test_no_key_stops(self):
+        # Before anything is written: some installers would ask for a passphrase only after they flashed.
+        for extra in (['key_mgmt=SAE', 'sae_password="secret pass"'], ['key_mgmt=NONE'], ['key_mgmt=WPA-EAP']):
+            _, said, _, failed = self.take(answer('', ['ssid="Home net"'] + extra).encode())
+            self.assertTrue(failed)
+            self.assertIn('--wifi', said)
+            self.assertNotIn('secret pass', said)
+
+    def test_control_characters_are_not_printed(self):
+        _, said, _, failed = self.take(answer('', ['ssid=' + b'a\x1b]0;x'.hex(), 'psk=' + KEY]).encode())
         self.assertFalse(failed)
-        self.assertEqual((ns.wifi, ns.wifi_copied), ('Home net', None))
-        self.assertNotIn('secret pass', said)
-        self.assertTrue(self.take(out, tty=False)[3])
+        self.assertNotIn('\x1b', said)
 
 
 if __name__ == '__main__':

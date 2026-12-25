@@ -232,10 +232,12 @@ that's the case.
 If `boot_b` fails, the Pop stops in fastboot (`1949:0690`, `getvar t5` = `2cnf`). It doesn't go back to
 Fire OS by itself.
 
-BL2's USB window still opens at every power-on. On an updated Pop, run `--select-a --flash-boot`. On a factory
-one, power-cycle the Pop with nothing
-on fastboot or adb, and run `--update-kernel`, `--select-a` or `--restore` from below. The installer doesn't
-write through that stopped fastboot.
+BL2's USB window still opens at every power-on. The installer doesn't write through that stopped fastboot, so
+unplug the Pop's power first. With nothing on fastboot or adb, run one of these and plug the power in when it
+asks:
+
+- On a factory Pop, `--update-kernel`, `--select-a` or `--restore` from below.
+- On a Pop that Fire OS has updated, `--select-a --flash-boot`.
 
 ## Going back to Fire OS
 

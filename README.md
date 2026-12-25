@@ -319,7 +319,7 @@ What doesn't yet:
 - Spotify Connect is in dot-v1.0.114, but not tried on a Pop yet.
 - Units with a Macronix flash chip aren't supported yet.
 
-What's different: no rooting first. Slot A's Fire OS boot chain is never written, so `--select-a` or `--restore` returns to stock.
+What's different: no rooting first. Slot A's Fire OS boot chain is never written, so `--select-a` starts Fire OS again (`--select-a --flash-boot` on a unit Fire OS has updated).
 
 Install: [docs/install-churro.md](docs/install-churro.md).
 

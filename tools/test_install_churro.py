@@ -1358,6 +1358,7 @@ class EndToEndMockedFlows(unittest.TestCase):
         reboot_log = []
         self.rebooted = reboot_log
         self.verified_flash = []
+        load_detects = self.load_detects = []
 
         class StandInLoader:
             def __init__(self, exe='fastboot', expected_serial=None):
@@ -1365,6 +1366,7 @@ class EndToEndMockedFlows(unittest.TestCase):
 
             def load(self, access_bytes, expected_version, detect=False):
                 self.serial = SERIAL
+                load_detects.append(detect)
                 return 'access-loader'
 
             def boot_ram_fit(self, fit_path):
@@ -1476,6 +1478,31 @@ class EndToEndMockedFlows(unittest.TestCase):
         self.assertIn('--select-a --flash-boot', str(ctx.exception))
         self.assertEqual(ic._OUTCOME[0], 'macronix-flash-staged')
         self.assertNotIn('nothing written', ic.RESULTS[ic._OUTCOME[0]])
+
+    def test_the_way_back_after_a_staged_backup_takes_only_our_own_loader(self):
+        # detect=True would hand back another fastboot's state instead of stopping, with no version checked.
+        with self._patched_env() as (flashed, _, _, _):
+            ic.main(self._base_args() + [
+                '--ro-fit', self.ro_fit, '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+                '--ssh-key', self.ssh_pub, '--backup-only', '--flash-boot', '--force',
+            ])
+        self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'uboot_b', 'misc', 'misc'])
+        self.assertEqual(self.load_detects, [True, False])
+        self.assertFalse(ic._STAGED[0])
+
+    def test_a_refusal_before_the_first_staged_write_is_not_called_staged(self):
+        loader = mock.MagicMock()
+        loader.var.return_value = '_a'
+        ic._STAGED[0] = False
+        self.addCleanup(ic._STAGED.__setitem__, 0, False)
+        loader.flash.side_effect = techo5lib.Fail('max-download-size is smaller than boot_b')
+        with self.assertRaises(techo5lib.Fail):
+            ic.stage_ro_kernel_in_slot_b(loader, self.ro_fit, self.ro_fit)
+        self.assertFalse(ic._STAGED[0])
+        loader.flash.side_effect = [(1, '0' * 64), techo5lib.Fail('uboot_b')]
+        with self.assertRaises(techo5lib.Fail):
+            ic.stage_ro_kernel_in_slot_b(loader, self.ro_fit, self.ro_fit)
+        self.assertTrue(ic._STAGED[0])
 
     def test_any_stop_after_staging_names_the_way_back_and_none_before_it_does(self):
         for err in (techo5lib.Fail('the chip check broke'), TypeError('pyserial'), KeyboardInterrupt()):

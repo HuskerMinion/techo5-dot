@@ -1336,9 +1336,9 @@ def stage_ro_kernel_in_slot_b(loader, ro_fit, slot_b_uboot):
     if cur_slot not in ('a', '_a'):
         fail("refusing to stage slot B: current-slot is %r, expected 'a' or '_a' (nothing was written)" % cur_slot)
     staged_meta = {}
-    _STAGED[0] = True
     for vol, src in (('boot_b', ro_fit), ('uboot_b', slot_b_uboot), ('misc', build_misc_image('b'))):
         staged_meta[vol] = loader.flash(vol, src)
+        _STAGED[0] = True  # not before the first write: flash() checks first and may refuse
     loader.reboot()
     return staged_meta
 
@@ -1419,7 +1419,7 @@ RESULTS = {
     'other': 'other error (not shareable; ask on the issue)',
 }
 _OUTCOME = [None]
-# True from the first --flash-boot write to slot B until misc is back on slot A: a run that stops in between
+# True from the first finished --flash-boot write to slot B until misc is back on slot A: a run that stops in between
 # must say how to start Fire OS again (main).
 _STAGED = [False]
 STAGED_HINT = ('slot B was written, so the Pop may not start Fire OS by itself. To start Fire OS again, run the '
@@ -4305,7 +4305,7 @@ def run(argv=None):
             step('2b. returning misc to slot A so the Pop boots Fire OS again')
             ret_loader = RamLoader('fastboot', expected_serial=serial)
             ret_loader.allow_no_bis = True
-            ret_loader.load(access_8349, ver_8349, detect=True)
+            ret_loader.load(access_8349, ver_8349)
             ret_loader.flash('misc', build_misc_image('a'))
             _STAGED[0] = False
             ret_loader.reboot()

@@ -18,7 +18,7 @@ still on its factory software, keep it off Wi-Fi under Fire OS until TECHO5 is o
 
 To find out, connect USB (step 1), set up your computer (step 2) and run the check in
 [step 4](#step-4-check-your-pop). The check writes nothing to the Pop. It can't see the flash chip. The
-install reads that itself and stops before it writes.
+install reads that itself. On a factory Pop it does so before it writes anything.
 
 You don't need to unlock or root a factory Pop first. TECHO5 runs its own Linux 6.18 on it, with nothing
 taken from Fire OS.

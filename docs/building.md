@@ -83,7 +83,8 @@ The root filesystems carry no `btbridge` or `ubiblock` of their own: echod is bo
 `echod/cmd/internal/multicall`), and `build-dot-rootfs.py` makes `/usr/local/bin/btbridge` (every board but the
 Echo Pop) and `/usr/local/bin/ubiblock` (the Echo Dot 5th gen) hard links to `/usr/local/bin/echod`, stopping when
 the daemon does not carry them. It also leaves out what the packages bring that nothing on the board uses
-(`DROP_UNUSED`: `eapol_test`, `btmon`, the GObject introspection files and a few libraries no program loads), makes
+(`DROP_UNUSED`: `eapol_test`, `btmon`, `apk`, `mke2fs`, the GObject introspection files and a few libraries no program
+loads; and `e2fsck` on the Echo Dot 5th gen and Echo Dot 4th gen, whose userdata is UBIFS), makes
 `/bin/busybox` a hard link to the static busybox, and reads the tarball back to check that every library a program
 needs is in it (`tools/linux/elfdeps.py`).
 

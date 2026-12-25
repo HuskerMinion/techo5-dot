@@ -160,20 +160,49 @@ DROP_UNUSED = (
     ('usr/lib/libss.so*', ('libss.so',)),
     # The Alpine base's zlib, left behind by the zlib package's newer one: libz.so.1 names the newer.
     ('usr/lib/libz.so.1.3.*', ()),
+    # Alpine's package manager and the keys it checks packages with: an image is built whole and nothing on
+    # the board installs packages (the add-ons bring their own apk). lib/apk/db stays: it says what is in here.
+    ('sbin/apk', ()),
+    ('usr/lib/libapk.so*', ('libapk.so',)),
+    ('etc/apk/keys/*', ()),
+    ('usr/share/apk/keys/*', ()),
+    # e2fsprogs' filesystem maker and its settings, and the settings of e2scrub, which isn't in the image:
+    # nothing on the board makes an ext4. e2fsck is another matter (DROP_NO_EXT4).
+    ('sbin/mke2fs', ()),
+    ('sbin/mkfs.ext[234]', ()),
+    ('etc/mke2fs.conf', ()),
+    ('etc/e2scrub.conf', ()),
 )
 
+# Left out too where userdata is UBIFS (the Echo Dot 5th gen, the Echo Dot 4th gen): e2fsck and its libraries.
+# The Echo Dot 2nd gen's and 3rd gen's boot.sh check their ext4 userdata with it (lib/techo5-fsck.sh). The
+# Echo 4th gen has ext4 as well: its boot.sh doesn't check it today, and its eMMC has the room.
+DROP_NO_EXT4 = (
+    ('sbin/e2fsck', ()),
+    ('sbin/fsck.ext[234]', ()),
+    ('usr/lib/libext2fs.so*', ('libext2fs.so',)),
+    ('usr/lib/libe2p.so*', ('libe2p.so',)),
+    ('usr/lib/libcom_err.so*', ('libcom_err.so',)),
+)
+NO_EXT4_BOARDS = ('cannoli', 'brownie')
 
-def drop_unused_args():
+
+def drop_list(board):
+    """What the board's image leaves out."""
+    return DROP_UNUSED + (DROP_NO_EXT4 if board in NO_EXT4_BOARDS else ())
+
+
+def drop_unused_args(board):
     out = []
-    for pattern, _ in DROP_UNUSED:
+    for pattern, _ in drop_list(board):
         out += ['--drop-unused', pattern]
     return out
 
 
-def check_image(path, links):
+def check_image(path, links, board):
     """Reads the built tarball back and stops the build when something left out was still needed: a
     library a program in it needs through DT_NEEDED that is not there, a file still naming a library
-    DROP_UNUSED left out, or one of links ({path: file it is a hard link to}) not a hard link to it."""
+    drop_list(board) left out, or one of links ({path: file it is a hard link to}) not a hard link to it."""
     import tarfile
     sys.path.insert(0, HERE)
     import elfdeps
@@ -184,7 +213,7 @@ def check_image(path, links):
         for n in elfs[p].needed:
             if n not in elfdeps.MUSL_BUILTIN and not any(elfdeps.resolve(tree, d + '/' + n) for d in elfdeps.LIBDIRS):
                 problems.append('%s needs %s, which is not in the image' % (p, n))
-    gone = [so.encode() for _, sonames in DROP_UNUSED for so in sonames]
+    gone = [so.encode() for _, sonames in drop_list(board) for so in sonames]
     for p, (kind, data) in sorted(tree.items()):
         if kind != 'file' or p == 'lib/apk/db/installed':
             continue
@@ -499,7 +528,7 @@ def main(argv=None):
             '--overlay', overlay,
             # avahi announces only what the AirPlay and Spotify Connect receivers register, not SSH.
             '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
-            ] + drop_unused_args() + [
+            ] + drop_unused_args(a.board) + [
             '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'cannoli': 'techo5-cannoli',
                                           'brownie': 'techo5-brownie', 'laser': 'techo5-laser'}.get(a.board, 'techo5-dot'),
                                          a.release, commit), '-o', a.out]
@@ -541,7 +570,7 @@ def main(argv=None):
     if rc != 0:
         sys.exit('building the root filesystem failed')
     check_image(a.out, dict({'usr/local/bin/%s' % n: 'usr/local/bin/echod' for n in programs},
-                            **{'bin/busybox': 'bin/busybox.static'}))
+                            **{'bin/busybox': 'bin/busybox.static'}), a.board)
     print('rootfs for release %s -> %s' % (a.release, a.out))
 
 
@@ -694,7 +723,7 @@ def main_churro(a, argv=None):
                 '--link', '/bin/busybox=/bin/busybox.static',
                 '--overlay', overlay,
                 '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
-                ] + drop_unused_args() + [
+                ] + drop_unused_args(a.board) + [
                 '--release', '%s %s (%s)' % (cfg['release'], a.release, commit), '-o', out]
         for p in firmware:
             rel = os.path.relpath(p, j(inputs, 'firmware')).replace(os.sep, '/')
@@ -710,7 +739,7 @@ def main_churro(a, argv=None):
     if rc != 0:
         sys.exit('building the root filesystem failed')
     links = {'usr/local/bin/' + p: 'usr/local/bin/echod' for p in programs}
-    check_image(out, dict(links, **{'bin/busybox': 'bin/busybox.static'}))
+    check_image(out, dict(links, **{'bin/busybox': 'bin/busybox.static'}), a.board)
     check_has(out, extra_dests)
     print('rootfs (%s, arm64) for release %s -> %s' % (a.board, a.release, out))
 

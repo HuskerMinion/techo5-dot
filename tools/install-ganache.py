@@ -58,6 +58,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, Console, Fail, ask_keep_vendor_wake, ask_name,  # noqa: E402
                        ask_wifi, check_console_line, check_serial_access, check_ssh_identity,
                        convert_techo5_only, fail, interactive, new_api_key, note, repo_root,
@@ -537,7 +538,7 @@ def rescue_setup(a, serial, console, pub, name):
 
     wifi_key = None
     if a.wifi:
-        conf = dict(l.split('=', 1) for l in ask_wifi(a.wifi).strip().splitlines())
+        conf = dict(l.split('=', 1) for l in (a.wifi_copied or ask_wifi(a.wifi)).strip().splitlines())
         wifi_key = conf['psk']
         first = console.run('wifi-set --hex %s %s' % (shlex.quote(conf['ssid']), shlex.quote(conf['psk'])), 90) or ''
         ip = address(first)
@@ -603,6 +604,7 @@ def main():
     ap.add_argument('--work', default=os.path.join(repo_root(), 'ganache-work'), help='where the OTA and the built images go')
     ap.add_argument('--name', help='the name Home Assistant shows (default: asked, "Echo Dot")')
     ap.add_argument('--wifi', help="the Wi-Fi network's name; its passphrase is asked for (default: the one the rescue already has)")
+    ap.add_argument('--wifi-from', metavar='ADDRESS', help=WIFI_FROM_HELP)
     ap.add_argument('--key-file', help="a Home Assistant key to use (32 bytes of base64); default: the Dot's own, else a new one")
     ap.add_argument('--ssh-key', help='an SSH public key allowed in as root; its private key pushes the root filesystem')
     ap.add_argument('--identity', help='the private key for the push (default: --ssh-key without .pub)')
@@ -655,6 +657,7 @@ def main():
         if not a.identity or not os.path.isfile(a.identity):
             fail('the private key for the push was not found; give --identity')
         check_ssh_identity(a.identity, pub)
+        take_wifi_from(a)
         if a.key_file and os.path.exists(a.key_file):
             with open(a.key_file) as f:
                 if not valid_api_key(f.read().strip()):

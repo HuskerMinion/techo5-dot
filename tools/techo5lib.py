@@ -765,6 +765,107 @@ def ask_wifi(ssid):
     return wifi_conf(ssid, getpass.getpass("   Passphrase for '%s': " % ssid))
 
 
+WIFI_FROM_HELP = ('copy the Wi-Fi network from a TECHO5 device already on it, by its address, instead of typing the '
+                  'passphrase (needs SSH switched on there, with your key)')
+# Prints the running wpa_supplicant's file and which network it is on. The file holds the Wi-Fi key, so
+# what this answers is never printed, logged or kept.
+WIFI_FROM_SCRIPT = """for p in $(pidof wpa_supplicant); do
+  f=$(tr '\\0' '\\n' < /proc/$p/cmdline | grep -A1 '^-c$' | tail -n 1); [ -n "$f" ] && break
+done
+[ -s "$f" ] || f=/data/techo5-linux/wpa_supplicant.conf
+d=$(sed -n 's/^ctrl_interface=//p' "$f" | sed 's/^DIR=//; s/ .*//' | head -n 1)
+wpa_cli -p "${d:-/run/wpa}" -i wlan0 status 2>/dev/null | grep '^ssid='
+echo ==conf
+cat "$f"
+"""
+
+
+def wpa_text(s):
+    """The bytes behind wpa_supplicant's printed form of a name: \\xNN, \\\\, \\", \\e, \\n, \\r and \\t."""
+    plain = {b'n': b'\n', b'r': b'\r', b't': b'\t', b'e': b'\x1b'}
+    return re.sub(rb'\\(x[0-9a-fA-F]{2}|.)',
+                  lambda m: bytes([int(m.group(1)[1:], 16)]) if len(m.group(1)) == 3 else plain.get(m.group(1), m.group(1)),
+                  s.encode('utf-8', 'surrogateescape'), flags=re.S)
+
+
+def parse_wifi_from(text):
+    """(name in bytes, wifi.conf's lines) of the network a device is on, from WIFI_FROM_SCRIPT's answer.
+    The lines are None when the device has no key a Dot could use, and the name is None when it can't be told
+    which of several networks it is on."""
+    status, _, conf = text.replace('\r', '').partition('==conf\n')
+    on = next((wpa_text(l[5:]) for l in status.split('\n') if l.startswith('ssid=')), None)
+    nets = []
+    for block in re.findall(r'^[ \t]*network=\{[ \t]*\n(.*?)^[ \t]*\}', conf, re.M | re.S):
+        kv = dict(re.findall(r'^[ \t]*(\w+)=(.*?)[ \t]*$', block, re.M))
+        ssid = kv.get('ssid', '')
+        if ssid.startswith('P"') and ssid.endswith('"'):
+            name = wpa_text(ssid[2:-1])
+        elif ssid.startswith('"') and ssid.endswith('"') and len(ssid) > 1:
+            name = ssid[1:-1].encode('utf-8', 'surrogateescape')
+        elif re.fullmatch(r'(?:[0-9a-fA-F]{2}){1,32}', ssid):
+            name = bytes.fromhex(ssid)
+        else:
+            continue
+        nets.append((name, kv.get('psk', '')))
+    if on is None and len(nets) == 1:
+        on = nets[0][0]
+    if on is None:
+        return None, None
+    for name, psk in nets:
+        if name != on:
+            continue
+        if re.fullmatch('[0-9a-fA-F]{64}', psk):
+            return on, 'ssid=%s\npsk=%s\n' % (on.hex(), psk.lower())
+        if len(psk) > 2 and psk[0] == psk[-1] == '"' and 8 <= len(psk) - 2 <= 63:
+            key = hashlib.pbkdf2_hmac('sha1', psk[1:-1].encode('utf-8', 'surrogateescape'), on, 4096, 32)
+            return on, 'ssid=%s\npsk=%s\n' % (on.hex(), key.hex())
+    return on, None
+
+
+def take_wifi_from(a, name='wifi', **others):
+    """--wifi-from: read the network and its key from a device in the house, before anything touches the unit.
+    Sets a.wifi_copied to wifi.conf's lines (None: ask for the passphrase as always) and a's network name.
+    name is where this installer keeps its --wifi; others maps switches that can't go with it to their values."""
+    a.wifi_copied = None
+    host = a.wifi_from
+    if not host:
+        return
+    given = {'--wifi': getattr(a, name), '--wifi-passphrase-file': getattr(a, 'wifi_passphrase_file', None)}
+    given.update(others)
+    clash = sorted(sw for sw, v in given.items() if v)
+    if clash:
+        fail('--wifi-from takes the network from another device, so it cannot be used with %s' % ', '.join(clash))
+    if not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z.:_%-]*', host):
+        fail('--wifi-from takes the address of a TECHO5 device, such as 198.51.100.7')
+    cmd = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new']
+    key = os.path.expanduser(getattr(a, 'identity', None) or re.sub(r'\.pub$', '', getattr(a, 'ssh_key', None) or ''))
+    if key and os.path.isfile(key) and key != os.path.expanduser(getattr(a, 'ssh_key', None) or ''):
+        cmd += ['-i', key]
+    try:
+        r = subprocess.run(cmd + ['-l', 'root', host, 'sh -s'], input=WIFI_FROM_SCRIPT.encode(), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=40)
+    except FileNotFoundError:
+        fail('--wifi-from needs ssh on this computer')
+    except subprocess.TimeoutExpired:
+        fail('%s did not answer over SSH' % host)
+    if r.returncode:
+        # Only ssh's own words: they never hold what the device answered.
+        why = r.stderr.decode('utf-8', 'replace').strip().split('\n')[-1]
+        fail('could not read the Wi-Fi network from %s: %s\n   Is SSH switched on there, with your key?' % (host, why))
+    ssid, conf = parse_wifi_from(r.stdout.decode('utf-8', 'surrogateescape'))
+    if ssid is None:
+        fail('%s does not say which Wi-Fi network it is on; give --wifi with its name' % host)
+    shown = ssid.decode('utf-8', 'replace')
+    if conf is None:
+        if not sys.stdin.isatty():
+            fail("%s has no Wi-Fi key to copy for '%s'; give --wifi with its name" % (host, shown))
+        note("%s has no Wi-Fi key to copy for '%s'; the passphrase is asked for instead" % (host, shown))
+    else:
+        note("Wi-Fi network '%s' and its key copied from %s" % (shown, host))
+    setattr(a, name, shown)
+    a.wifi_copied = conf
+
+
 # ------------------------------------------------------------------------------------------ serial ports
 
 class ConsoleGone(OSError):

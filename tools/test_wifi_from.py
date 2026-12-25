@@ -1,0 +1,102 @@
+"""Offline tests for --wifi-from: which network and key are read from a device's wpa_supplicant, and that the key is
+never printed."""
+import argparse
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import techo5lib as t5  # noqa: E402
+
+KEY = '0123456789abcdef' * 4
+HOME = b'Home net'
+
+
+def answer(status, *nets):
+    return status + '==conf\nctrl_interface=/run/wpa\nupdate_config=0\n' + ''.join(
+        'network={\n%s}\n' % ''.join('\t%s\n' % l for l in n) for n in nets)
+
+
+class Parse(unittest.TestCase):
+    want = 'ssid=%s\npsk=%s\n' % (HOME.hex(), KEY)
+
+    def test_hex_and_quoted_names(self):
+        for ssid in (HOME.hex(), '"Home net"', 'P"Home\\x20net"'):
+            text = answer('ssid=Home net\n', ['ssid=' + ssid, 'scan_ssid=1', 'psk=' + KEY])
+            self.assertEqual(t5.parse_wifi_from(text), (HOME, self.want))
+
+    def test_the_network_it_is_on(self):
+        nets = (['ssid="Other"', 'psk=' + 'f' * 64], ['ssid="Home net"', 'psk=' + KEY])
+        self.assertEqual(t5.parse_wifi_from(answer('ssid=Home net\n', *nets)), (HOME, self.want))
+        self.assertEqual(t5.parse_wifi_from(answer('', *nets)), (None, None))
+        self.assertEqual(t5.parse_wifi_from(answer('', nets[1])), (HOME, self.want))
+
+    def test_a_name_beyond_ascii(self):
+        name = 'Café "5"\\'.encode()
+        status = 'ssid=Caf\\xc3\\xa9 \\"5\\"\\\\\n'
+        self.assertEqual(t5.parse_wifi_from(answer(status, ['ssid=' + name.hex(), 'psk=' + KEY]))[0], name)
+        self.assertIsNotNone(t5.parse_wifi_from(answer(status, ['ssid=' + name.hex(), 'psk=' + KEY]))[1])
+
+    def test_a_passphrase_becomes_the_key(self):
+        got = t5.parse_wifi_from(answer('', ['ssid="Home net"', 'psk="correct horse"']))
+        self.assertEqual(got[1], t5.wifi_conf('Home net', 'correct horse'))
+
+    def test_no_key_to_copy(self):
+        for extra in (['key_mgmt=NONE'], ['key_mgmt=SAE', 'sae_password="secret pass"']):
+            self.assertEqual(t5.parse_wifi_from(answer('', ['ssid="Home net"'] + extra)), (HOME, None))
+
+
+class Take(unittest.TestCase):
+    def take(self, out=b'', rc=0, err=b'', tty=True, **a):
+        ns = argparse.Namespace(**{**dict(wifi_from='198.51.100.7', wifi=None, wifi_passphrase_file=None, ssh_key=None), **a})
+        said = io.StringIO()
+        done = subprocess.CompletedProcess([], rc, out, err)
+        with mock.patch.object(t5.subprocess, 'run', return_value=done) as run, contextlib.redirect_stdout(said), \
+                mock.patch.object(t5.sys.stdin, 'isatty', return_value=tty, create=True):
+            try:
+                t5.take_wifi_from(ns, **({'--no-wifi': True} if a.get('no_wifi') else {}))
+            except (t5.Fail, SystemExit) as e:
+                return ns, said.getvalue() + str(e), run, True
+        return ns, said.getvalue(), run, False
+
+    def test_copies_and_never_prints_the_key(self):
+        ns, said, run, failed = self.take(answer('ssid=Home net\n', ['ssid="Home net"', 'psk=' + KEY]).encode())
+        self.assertFalse(failed)
+        self.assertEqual((ns.wifi, ns.wifi_copied), ('Home net', Parse.want))
+        self.assertIn('Home net', said)
+        self.assertNotIn(KEY, said)
+        self.assertNotIn(KEY, repr(run.call_args))
+
+    def test_off_does_nothing(self):
+        ns, _, run, failed = self.take(wifi_from=None)
+        self.assertFalse(failed or run.called)
+        self.assertIsNone(ns.wifi_copied)
+
+    def test_refused(self):
+        for a in (dict(wifi='x'), dict(wifi_passphrase_file='x'), dict(no_wifi=True), dict(wifi_from='-oProxyCommand=x'),
+                  dict(wifi_from='a b')):
+            _, _, run, failed = self.take(**a)
+            self.assertTrue(failed, a)
+            self.assertFalse(run.called, a)
+
+    def test_ssh_error_shows_ssh_words_only(self):
+        _, said, _, failed = self.take(KEY.encode(), 255, b'Permission denied (publickey).\n')
+        self.assertTrue(failed)
+        self.assertIn('Permission denied', said)
+        self.assertNotIn(KEY, said)
+
+    def test_no_key_asks_or_fails(self):
+        out = answer('', ['ssid="Home net"', 'key_mgmt=SAE', 'sae_password="secret pass"']).encode()
+        ns, said, _, failed = self.take(out)
+        self.assertFalse(failed)
+        self.assertEqual((ns.wifi, ns.wifi_copied), ('Home net', None))
+        self.assertNotIn('secret pass', said)
+        self.assertTrue(self.take(out, tty=False)[3])
+
+
+if __name__ == '__main__':
+    unittest.main()

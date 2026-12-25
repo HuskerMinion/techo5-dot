@@ -109,6 +109,7 @@ and the rest are in [Setting it up](https://github.com/HuskerMinion/techo5/blob/
 
 | Option | What it does |
 | --- | --- |
+| `--wifi-from <address>` | Copies the Wi-Fi network and its key from a TECHO5 device already on it. That device needs SSH switched on, with your SSH key. |
 | `--name`, `--wifi`, `--wifi-passphrase-file`, `--force` | Answer its questions from a script. |
 | `--no-wifi` | Writes no network. Set one later over USB with `python3 tools/set-wifi.py --serial <serial> --ssid "My network"`. |
 | `--let-home-assistant-add` | Writes no key. The first Home Assistant to add the Dot sets one, within 30 minutes of its first start on the network. |

@@ -63,6 +63,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import techo5lib  # noqa: E402
+from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (ask_name, ask_wifi, check_serial_access, check_ssh_identity,  # noqa: E402
                        confirm, interactive, new_api_key, repo_root, run_main, valid_api_key,
                        wifi_conf, write_private)
@@ -3787,6 +3788,7 @@ def parse_args(argv=None):
                     help='folder where per-unit flash backups (<backups>/<serial>/) are kept')
     ap.add_argument('--name', help='device name in Home Assistant (default: asked, "Echo Pop")')
     ap.add_argument('--wifi', help='WPA2-PSK Wi-Fi SSID (needed whenever the read-only or rescue kernel runs)')
+    ap.add_argument('--wifi-from', metavar='ADDRESS', help=WIFI_FROM_HELP)
     ap.add_argument('--wifi-passphrase-file',
                     help='file holding the Wi-Fi passphrase (default: asked at the terminal)')
     ap.add_argument('--key-file',
@@ -3943,8 +3945,9 @@ def run(argv=None):
 
     pubkey = name = wpa_block = None
     if not a.dry_run:
+        take_wifi_from(a)
         if not a.wifi:
-            fail('--wifi is required: backup and read-only flash verification stream over RAM-only Wi-Fi SSH')
+            fail('--wifi or --wifi-from is required: backup and read-only flash verification stream over RAM-only Wi-Fi SSH')
         if not a.ssh_key:
             fail('--ssh-key is required')
         pubkey = read_pubkey(a.ssh_key)
@@ -3954,7 +3957,9 @@ def run(argv=None):
         if not a.identity or not os.path.isfile(a.identity):
             fail('SSH private key not found; pass --identity')
         check_ssh_identity(a.identity, pubkey)
-        if a.wifi_passphrase_file:
+        if a.wifi_copied:
+            wpa_block = wpa_network_block(a.wifi_copied)
+        elif a.wifi_passphrase_file:
             with open(os.path.expanduser(a.wifi_passphrase_file)) as pf:
                 pw = pf.read().rstrip('\r\n')
             wpa_block = wpa_network_block(wifi_conf(a.wifi, pw))

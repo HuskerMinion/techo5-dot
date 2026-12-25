@@ -48,6 +48,7 @@ Run it with nothing and it asks what it needs.
 | `--serial <serial>` | Picks the unit, by its `adb devices` serial |
 | `--name "Kitchen"` | The name in Home Assistant, for a unit that has none |
 | `--wifi "<network name>"` | Joins this network instead of the one Fire OS saved |
+| `--wifi-from <address>` | Copies the Wi-Fi network and its key from a TECHO5 device already on it, so you don't type the password. That device needs SSH switched on, with your SSH key |
 | `--wifi-passphrase-file <file>` | Reads the `--wifi` password from a file, for scripts |
 | `--ssh-key <file.pub>` | Lets this key log in once SSH is switched on |
 | `--key-file <file>` | Where a new Home Assistant key is kept |
@@ -75,7 +76,7 @@ python3 tools/install-dot.py --for-someone-else
 
 The backups and the install are the same. It asks for no Wi-Fi network, name or key, writes none, and clears
 any from an earlier install. The first start clears anything an earlier owner left. You can't combine it
-with `--name`, `--wifi`, `--wifi-passphrase-file`, `--key-file` or `--ssh-key`.
+with `--name`, `--wifi`, `--wifi-from`, `--wifi-passphrase-file`, `--key-file` or `--ssh-key`.
 
 For the new owner:
 

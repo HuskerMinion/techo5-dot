@@ -104,6 +104,9 @@ python3 tools/install-laser.py --firebreak ../firebreak --laser-os-builder ../la
     --rootfs ../techo5-laser-rootfs-<version>.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
 ```
 
+Already have a TECHO5 device on that Wi-Fi? Use `--wifi-from <its address>` instead of `--wifi`, and you don't
+type the password. That device needs SSH switched on, with your SSH key.
+
 It asks what to call the Echo in Home Assistant. Then follow it:
 
 1. When it says to, **disconnect the Echo's power**, wait 5 seconds and press Enter.

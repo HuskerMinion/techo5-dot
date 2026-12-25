@@ -7,10 +7,8 @@ This is one of the harder installs, because you connect USB wires to the board. 
 Echo first. Once the wires and the computer are ready, the installer does the work and asks you to
 power-cycle the Echo.
 
-**It runs on two units so far.** Both had stock Fire OS NS65751/8888 in slot A. The first one had 8349 in
-slot B. On a third one, slot B keeps restarting and I don't know why yet
-([#188](https://github.com/HuskerMinion/techo5-dot/issues/188)). Please open an issue and tell me what worked
-and what didn't.
+**It runs on three units so far.** All had stock Fire OS NS65751/8888 in slot A. The first one had 8349 in
+slot B. Please open an issue and tell me what worked and what didn't.
 
 **If something goes wrong, this can brick the Echo.** Use one you can live without, and don't pull the power
 or the USB cable while anything is being written.
@@ -40,6 +38,10 @@ says, under "Connect USB". On the first unit the wires went here:
 | TM1 | D+ |
 | TM2 | D− |
 | TM6 | GND |
+
+Keep the wires short, under a foot (30 cm). With about 6 feet of loose wire, one Echo's slot B kept
+restarting and the rescue system never appeared. Shorter wires fixed it
+([#188](https://github.com/HuskerMinion/techo5-dot/issues/188)).
 
 The board has no UART.
 
@@ -145,7 +147,8 @@ Not working yet:
 - The Zigbee/Thread radio.
 - Wake word direction.
 
-The [light sensor](laser-details.md#light-sensor) doesn't work on the first unit.
+The [light sensor](laser-details.md#light-sensor) doesn't work on the first unit, and gives no `Lux` reading on
+the second one either.
 
 ## Updates with Fire OS kept (in place)
 
@@ -191,7 +194,8 @@ Echo's `misc` partition earlier, [you can put it back](laser-details.md#put-your
 | `the access loader was not taken` | Check the three wires and the udev rule. Then run it again, and plug the power in only after it says it's listening. |
 | It stops before writing `misc` on a first install | Fire OS still starts. Run the installer again. |
 | The Echo doesn't start after `misc` was written | [Go back to Fire OS](#going-back-to-fire-os). That works even when the Echo won't start. |
-| `did not get an address on Wi-Fi` | Run it again with `--wifi` and your network's name. |
+| Slot B restarts every few seconds and the rescue never appears | Shorten the USB wires to under a foot, then run the installer again. |
+| `did not get an address on Wi-Fi` | Check that your router isn't blocking the Echo. TECHO5 uses the same MAC address as Fire OS, so an old block still counts. Then run it again with `--wifi` and your network's name. |
 | `did not report healthy in 5 minutes` | The Echo falls back to its rescue system by itself. Its USB console and the logs in `/data/techo5-linux/` say why. |
 | It doesn't react to the wake word | Press the microphone button. It may be muted. |
 

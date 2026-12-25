@@ -307,6 +307,7 @@ Your settings, Home Assistant key and Fire OS in slot A stay as they are.
 
 - The Macronix MX35LF4G24AD or Micron MT29F4G01ABAFD flash chip. With another chip, please open an issue with
   the name it prints.
+- No bad blocks on the flash. The installer refuses a Dot with even one, so that Dot stays on 4.9.
 - The TAS5805M amplifier and TLV320ADC5140 microphone converter.
 - Slot A holding a stock Fire OS build it knows, or a TECHO5 only layout. Without clock: 6562, 8149, 8338, 8344,
   8349 or 8888. With clock: 6448 or 8349.
@@ -320,6 +321,7 @@ Your settings, Home Assistant key and Fire OS in slot A stay as they are.
 | A TECHO5 only Dot starts from boot slot A | On the Dot, run `techo5-bootslot select b`, restart, wait five minutes and run the installer again. |
 | You want a TECHO5 only Dot's second slot back on 4.9 | Run with `--restore-two-slots`. |
 | Asks for `USB-ONLY` | The Dot has no room to keep a way back to 4.9. Going back would mean a full reinstall over USB, which hasn't been shown to work on a nearly full Dot. Free some space first. With `--yes` it needs `--accept-usb-only`. |
+| `storage not healthy` on a `--dry-run`, with a number other than 0 after `BAD` | The flash has bad blocks. Nothing was written, so you can restart and use the Dot as usual, whatever the `FREEZE` text says. It stays on 4.9. |
 | Not enough room | Remove add-ons or logs from the Dot and run it again. |
 | `Add --release dot-v...` | A newer release came out after you started. Add what it says. |
 | An earlier run stopped during the backup | Run with `--release-gate`, delete the unfinished folder under `backups`, and start again. |

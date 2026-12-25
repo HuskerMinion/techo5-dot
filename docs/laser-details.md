@@ -103,7 +103,9 @@ kept one of the two cores busy. That unit's kernel log shows the same timeouts u
 So TECHO5 checks the rate at every start. Where the line is stuck, it switches the sensor's driver off and
 logs a `light sensor:` line. That Echo then has no room brightness.
 
-I don't know whether this is the board or that one unit. If you have a `Lux` reading in Home Assistant, or
+The second unit has no `Lux` reading in Home Assistant either
+([#187](https://github.com/HuskerMinion/techo5-dot/issues/187)). I don't know yet whether its line is stuck
+too, or whether this is the board. If you have a `Lux` reading in Home Assistant, or
 don't, please tell me on the issue tracker. To look for yourself, run this twice, a few seconds apart:
 
 ```

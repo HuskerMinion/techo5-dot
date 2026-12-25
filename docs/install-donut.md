@@ -6,16 +6,18 @@ the bottom of the Dot, or in the Alexa app.
 Check that number. The 2019 refresh, C78MP8, is a different board with its
 [own guide](install-crumpet.md). The Dot 3rd gen with clock isn't supported.
 
-This one needs soldering: three wires to test pads under the base. It has been tested on two units.
+USB is on test pads under the base. You solder three wires to them, or print our pogo-pin adapter and skip
+the soldering. The install has been tested on two units.
 
 One warning first. Unlocking uses a bootloader exploit. It can brick the Dot, and so can a slip with the
-iron. Use one you can live without, and don't pull the power or the USB cable while anything is being
-written.
+iron or a pin that loses contact. Use one you can live without, and don't pull the power or the USB cable
+while anything is being written.
 
 ## What you'll need
 
 - The Dot and its own power adapter. The Dot gets power from the adapter only.
-- A USB cable you can cut up, that carries data. A soldering iron.
+- A USB cable you can cut up, that carries data.
+- A soldering iron, or the pogo-pin adapter (step 1).
 - A computer with Python 3, git and `adb`.
   [Getting started](https://github.com/HuskerMinion/techo5/blob/main/docs/getting-started.md#set-up-your-computer-once)
   shows how to set it up. On Linux, run `sudo usermod -aG dialout $USER`, log in again, and stop
@@ -25,7 +27,7 @@ written.
 
 On Windows, type `python` wherever this page says `python3`.
 
-## Step 1: Solder the USB wires
+## Step 1: Connect USB to the board
 
 Unplug the Dot. The test pads are under the base. Solder:
 
@@ -36,6 +38,14 @@ Unplug the Dot. The test pads are under the base. Solder:
 | Black (ground) | TM1 |
 
 **Leave the red 5 V wire off.**
+
+Or skip the soldering with our 3D-printable
+[pogo-pin USB adapter](https://makerworld.com/en/models/3908421-echo-dot-3rd-gen-2018-09-usb-pogo-pin-adapter).
+It fits both the 2018 and the 2019 Dot 3, and we've used it on both. It takes three P100-J pins. With the
+Dot's cover off, the Dot's own screws hold it. With the cover on, an M2x16 screw does.
+
+From the pin nearest the screw: black (ground) on TM3, white (D−) on TM4, green (D+) on TM5.
+The red wire stays off here too. Keep the pins still while anything is being written.
 
 ## Step 2: Unlock it
 
@@ -127,9 +137,9 @@ yet.
 
 | What you see | What to do |
 | --- | --- |
-| `no Echo Dot is connected over adb` | Check the three wires. In TWRP, `adb devices` should say `recovery`. |
+| `no Echo Dot is connected over adb` | Check the three wires or pins. In TWRP, `adb devices` should say `recovery`. |
 | `has its partitions where the Linux image does not look for them` | Nothing was written. Open an issue with that line. |
-| A backup copy `does not match the device` | Check the soldering and the cable, then run it again. |
+| A backup copy `does not match the device` | Check the soldering or the pins, and the cable, then run it again. |
 | `partition reads back ..., wanted ...` | Don't unplug. Your TWRP backup is at the path it prints. Ask in the issues. |
 | The installer says the Dot `is in rescue` | On its USB console, run `techo5-retry`. See [Power cuts during boot](dot-details.md#power-cuts-during-boot). |
 | Home Assistant doesn't find it | Add the ESPHome integration by hand: the Dot's address, port 6053 and the key. |

@@ -16,9 +16,12 @@ it again to start over.
 
 ## What you need
 
-- The Dot unlocked with [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer), with its
-  wires still on the board's USB test points, and the Dot's own power adapter. If the Dot doesn't show up over
+- The Dot unlocked with [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer), with USB
+  still connected to the board's test points, and the Dot's own power adapter. If the Dot doesn't show up over
   USB, try a USB 2.0 hub between it and the computer. That fixed it for one person.
+- For USB, solder wires to the test points, or use our 3D-printable
+  [pogo-pin USB adapter](https://makerworld.com/en/models/3908421-echo-dot-3rd-gen-2018-09-usb-pogo-pin-adapter).
+  See [The pogo-pin adapter](#the-pogo-pin-adapter).
 - The full backup that project makes. Keep it, because our installer copies only what it replaces.
 - The folder you unlocked it with. Its first run makes `crumpet-recovery.bin` there, the rescue system our
   installer starts in the Dot's memory. Its flash tools are used too.
@@ -29,6 +32,14 @@ it again to start over.
   name a Python with `--python`.
 - A TECHO5 release made for this Dot too. Older ones are refused before the Dot is touched.
 - 200 MB free for the copies.
+
+### The pogo-pin adapter
+
+It fits both the 2019 and the 2018 Dot 3, and we've used it on both. It takes three P100-J pins. With the Dot's
+cover off, the Dot's own screws hold it. With the cover on, an M2x16 screw does.
+
+From the pin nearest the screw: black (ground) on TM3, white (D−) on TM4, green (D+) on TM5.
+Leave the red 5 V wire off. Keep the pins still while anything is being written.
 
 ### Windows
 
@@ -79,8 +90,8 @@ erasing anything it shows what will go, and you type `ERASE`. **Don't unplug the
 At the end, unplug the Dot and plug it in again with no button held. The installer watches the first start on
 the USB console, which takes a few minutes.
 
-**Leave the USB wires on the board until TECHO5 has started once.** Slot B is marked as one that works, so the
-Dot doesn't go back to Fire OS by itself if TECHO5 doesn't start. This does, over those wires:
+**Leave the USB wires or the adapter on the board until TECHO5 has started once.** Slot B is marked as one
+that works, so the Dot doesn't go back to Fire OS by itself if TECHO5 doesn't start. This does, over USB:
 
 ```
 python3 tools/install-crumpet.py --mt8167 ~/echo-mt8167-installer --select a

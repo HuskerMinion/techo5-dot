@@ -148,7 +148,7 @@ Not tried yet: `update-boot.py`, rescue after five failed boots, and installing 
 What's different:
 
 - It keeps its stock kernel, which loads Amazon's Wi-Fi and Bluetooth drivers from the unit's system partition. The Bluetooth stack ships as modules, with complete source in every release.
-- It needs three wires soldered to test pads under the base.
+- USB is on test pads under the base. You solder three wires to them or use our [pogo-pin adapter](https://makerworld.com/en/models/3908421-echo-dot-3rd-gen-2018-09-usb-pogo-pin-adapter).
 - It uses our patched `wpa_supplicant`, because Alpine's 2.11 can't finish a Wi-Fi handshake with this driver.
 
 Install: [docs/install-donut.md](docs/install-donut.md). Board: [docs/hardware-donut.md](docs/hardware-donut.md).
@@ -175,7 +175,7 @@ What doesn't yet:
 What's different:
 
 - It has 256 MB RAM instead of 512 MB, raw NAND under UBI instead of eMMC, and a 32-bit 4.4.22 kernel.
-- You unlock it over its USB test points with Devily0204's [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer).
+- You unlock it over its USB test points with Devily0204's [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer). Our [pogo-pin adapter](https://makerworld.com/en/models/3908421-echo-dot-3rd-gen-2018-09-usb-pogo-pin-adapter) saves you the soldering.
 - `tools/linux/build-crumpet-image.py` builds the boot image for `boot_b`. Fire OS stays in `boot_a` and `system_a`.
 
 Details are in [docs/install-crumpet.md](docs/install-crumpet.md) and [docs/hardware-crumpet.md](docs/hardware-crumpet.md).

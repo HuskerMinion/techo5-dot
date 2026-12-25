@@ -259,7 +259,7 @@ Install: [docs/install-ganache.md](docs/install-ganache.md).
 
 <img src="images/laser.png" alt="LASER" width="90" align="right">
 
-The 2020 model L4S3RE (`laser`): the Dot 4's MediaTek MT8512 with eMMC, two tweeters and a woofer, six microphones and 24 LEDs. Working on one unit, installed from stock Fire OS 6575.1 (NS65751/8888) in slot A, with slot B built from the 8349 update.
+The 2020 model L4S3RE (`laser`): the Dot 4's MediaTek MT8512 with eMMC, two tweeters and a woofer, six microphones and 24 LEDs. Working on two units, both installed from stock Fire OS 6575.1 (NS65751/8888) in slot A.
 
 What works:
 
@@ -267,12 +267,12 @@ What works:
 - The speaker with Fire OS's crossover, EQ, limiters and volume curve
 - Six microphones with an echo reference
 - The LED ring, buttons and Wi-Fi
-- Two root filesystem slots
+- Assist, Music Assistant, Spotify Connect and AirPlay, tried on one of the two
+- Two root filesystem slots. An update from the setup page worked on one unit, and a rollback on the other
 
 What doesn't yet:
 
 - Bluetooth, wake word direction, the 3.5 mm output and the Zigbee/Thread radio
-- Not yet tried: Assist after the wake word, and an update downloaded through Home Assistant. A/B update and rollback were tried with a root filesystem pushed by hand.
 - On the first unit, the light sensor's interrupt line is stuck, so it reports no room brightness.
 
 What's different: no rooting first, and Fire OS stays in slot A. `--select-a` goes back.

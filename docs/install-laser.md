@@ -7,8 +7,10 @@ This is one of the harder installs, because you connect USB wires to the board. 
 Echo first. Once the wires and the computer are ready, the installer does the work and asks you to
 power-cycle the Echo.
 
-**It has been tested on one unit so far.** That one had stock Fire OS NS65751/8888 in slot A and 8349 in
-slot B. Please open an issue and tell me what worked and what didn't.
+**It runs on two units so far.** Both had stock Fire OS NS65751/8888 in slot A. The first one had 8349 in
+slot B. On a third one, slot B keeps restarting and I don't know why yet
+([#188](https://github.com/HuskerMinion/techo5-dot/issues/188)). Please open an issue and tell me what worked
+and what didn't.
 
 **If something goes wrong, this can brick the Echo.** Use one you can live without, and don't pull the power
 or the USB cable while anything is being written.
@@ -134,6 +136,7 @@ Music, wake words and the rest are in [Setting it up](https://github.com/HuskerM
 ## What works
 
 The wake word, the speaker, all six microphones, the LED ring, the buttons and Wi-Fi work on the first unit.
+On the second one, Assist, Music Assistant, Spotify Connect and AirPlay work too.
 
 Not working yet:
 
@@ -142,8 +145,7 @@ Not working yet:
 - The Zigbee/Thread radio.
 - Wake word direction.
 
-The [light sensor](laser-details.md#light-sensor) doesn't work on the first unit. Assist after the wake word
-hasn't been tried yet.
+The [light sensor](laser-details.md#light-sensor) doesn't work on the first unit.
 
 ## Updates with Fire OS kept (in place)
 
@@ -155,7 +157,7 @@ If there's no room for a second copy, the running one is replaced at the next bo
 [steps for an interrupted update](dot4-details.md#when-an-update-is-interrupted). Use `techo5-laser-rootfs`
 where they say `techo5-brownie-rootfs`.
 
-An update downloaded by Home Assistant hasn't been tried on this Echo yet. With a version copied over by
+An update from the setup page worked on the second unit. On the first one, with a version copied over by
 hand, a good one started and was kept, and a broken one rolled back by itself.
 
 `update-boot.py` doesn't work on this Echo. To get a newer rescue system onto it, run `install-laser.py`

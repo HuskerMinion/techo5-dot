@@ -767,10 +767,13 @@ def ask_wifi(ssid):
 
 WIFI_FROM_HELP = ('copy the Wi-Fi network from a TECHO5 device already on it, by its address, instead of typing the '
                   'passphrase (needs SSH switched on there, with your key)')
-# Prints the running wpa_supplicant's file and which network it is on. The file holds the Wi-Fi key, so
+# Prints wlan0's wpa_supplicant file and which network it is on (the sign-in hotspot of a Dot 2 runs one of its
+# own on p2p0). The file holds the Wi-Fi key, so
 # what this answers is never printed, logged or kept.
 WIFI_FROM_SCRIPT = """for p in $(pidof wpa_supplicant); do
-  f=$(tr '\\0' '\\n' < /proc/$p/cmdline | grep -A1 '^-c$' | tail -n 1); [ -n "$f" ] && break
+  a=$(tr '\\0' '\\n' < /proc/$p/cmdline)
+  [ "$(echo "$a" | grep -A1 '^-i$' | tail -n 1)" = wlan0 ] || continue
+  f=$(echo "$a" | grep -A1 '^-c$' | tail -n 1); break
 done
 [ -s "$f" ] || f=/data/techo5-linux/wpa_supplicant.conf
 d=$(sed -n 's/^ctrl_interface=//p' "$f" | sed 's/^DIR=//; s/ .*//' | head -n 1)
@@ -793,10 +796,12 @@ def parse_wifi_from(text):
     The lines are None when the device has no key a Dot could use, and the name is None when it can't be told
     which of several networks it is on."""
     status, _, conf = text.replace('\r', '').partition('==conf\n')
-    on = next((wpa_text(l[5:]) for l in status.split('\n') if l.startswith('ssid=')), None)
+    on = next((wpa_text(l[5:]) for l in status.split('\n') if len(l) > 5 and l.startswith('ssid=')), None)
     nets = []
     for block in re.findall(r'^[ \t]*network=\{[ \t]*\n(.*?)^[ \t]*\}', conf, re.M | re.S):
         kv = dict(re.findall(r'^[ \t]*(\w+)=(.*?)[ \t]*$', block, re.M))
+        if kv.get('mode', '0') != '0':
+            continue  # a hotspot of its own, not a network it joins
         ssid = kv.get('ssid', '')
         if ssid.startswith('P"') and ssid.endswith('"'):
             name = wpa_text(ssid[2:-1])
@@ -806,10 +811,11 @@ def parse_wifi_from(text):
             name = bytes.fromhex(ssid)
         else:
             continue
-        nets.append((name, kv.get('psk', '')))
+        if 1 <= len(name) <= 32:
+            nets.append((name, kv.get('psk', '')))
     if on is None and len(nets) == 1:
         on = nets[0][0]
-    if on is None:
+    if on is None or not 1 <= len(on) <= 32:
         return None, None
     for name, psk in nets:
         if name != on:

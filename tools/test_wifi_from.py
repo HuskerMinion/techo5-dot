@@ -6,6 +6,7 @@ import io
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -48,6 +49,44 @@ class Parse(unittest.TestCase):
     def test_no_key_to_copy(self):
         for extra in (['key_mgmt=NONE'], ['key_mgmt=SAE', 'sae_password="secret pass"']):
             self.assertEqual(t5.parse_wifi_from(answer('', ['ssid="Home net"'] + extra)), (HOME, None))
+
+
+    def test_not_its_own_hotspot(self):
+        ap = ['ssid="TECHO5-0000"', 'mode=2', 'psk="hotspot pass"']
+        self.assertEqual(t5.parse_wifi_from(answer('', ap)), (None, None))
+        self.assertEqual(t5.parse_wifi_from(answer('', ap, ['ssid="Home net"', 'psk=' + KEY])), (HOME, self.want))
+
+    def test_a_name_is_1_to_32_bytes(self):
+        net = ['ssid="Home net"', 'psk=' + KEY]
+        self.assertEqual(t5.parse_wifi_from(answer('ssid=\n', net)), (HOME, self.want))
+        self.assertEqual(t5.parse_wifi_from(answer('', ['ssid=""', 'psk=' + KEY])), (None, None))
+        self.assertEqual(t5.parse_wifi_from(answer('', ['ssid="%s"' % ('x' * 33), 'psk=' + KEY])), (None, None))
+        self.assertEqual(t5.parse_wifi_from(answer('ssid=' + 'x' * 33 + '\n', net)), (None, None))
+
+
+class Script(unittest.TestCase):
+    """The shell part, on made-up processes: only wlan0's supplicant counts."""
+    def test_wlan0s_supplicant(self):
+        with tempfile.TemporaryDirectory() as d:
+            for pid, (iface, name) in {'1': ('p2p0', 'ap'), '2': ('wlan0', 'home')}.items():
+                os.mkdir(os.path.join(d, pid))
+                conf = os.path.join(d, name)
+                with open(conf, 'w') as f:
+                    f.write('ctrl_interface=/run/wpa\n# %s\n' % name)
+                with open(os.path.join(d, pid, 'cmdline'), 'w') as f:
+                    f.write('\0'.join(['wpa_supplicant', '-B', '-i', iface, '-c', conf, '']))
+            sh = 'pidof() { echo 1 2; }\nwpa_cli() { echo ssid=x; }\n' + t5.WIFI_FROM_SCRIPT.replace('/proc/', d + '/')
+            out = subprocess.run(['sh'], input=sh.encode(), stdout=subprocess.PIPE).stdout.decode()
+        self.assertIn('# home', out)
+        self.assertNotIn('# ap', out)
+
+
+class Rescue(unittest.TestCase):
+    def test_a_caller_without_the_switch(self):
+        # install-brownie618.py --usb-reinstall hands its own arguments to install-brownie.py's rescue_setup.
+        for p in ('install-brownie.py', 'install-ganache.py'):
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), p), encoding='utf-8') as f:
+                self.assertNotIn('a.wifi_copied', f.read(), p)
 
 
 class Take(unittest.TestCase):

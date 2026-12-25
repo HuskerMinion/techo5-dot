@@ -563,7 +563,7 @@ def rescue_setup(a, serial, console, pub, name, board=BROWNIE):
 
     wifi_key = None
     if a.wifi:
-        conf = dict(l.split('=', 1) for l in (a.wifi_copied or ask_wifi(a.wifi)).strip().splitlines())
+        conf = dict(l.split('=', 1) for l in (getattr(a, 'wifi_copied', None) or ask_wifi(a.wifi)).strip().splitlines())
         wifi_key = conf['psk']
         first = console.run('wifi-set --hex %s %s' % (shlex.quote(conf['ssid']), shlex.quote(conf['psk'])), 90) or ''
         ip = address(first)

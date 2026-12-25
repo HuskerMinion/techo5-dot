@@ -216,12 +216,13 @@ engine.
 
 This is optional. It moves a Dot that already runs TECHO5 to Linux 6.18, over Wi-Fi, with no USB wires. It
 uses the same installer as the Dot without a clock, `install-brownie618.py`. It asks the Dot which model it
-is. I haven't run this move on a Dot with clock yet.
+is. It worked on my own Dot with clock: to 6.18, back to 4.9, and to 6.18 again. Sound, the wake word, a
+Bluetooth speaker and the buttons work there. I haven't tried AirPlay or the USB rescue on it yet.
 
 You need:
 
 - dot-v1.0.114 or newer, installed with `install-ganache.py`. Fire OS kept or TECHO5 only.
-- A release whose 6.18 kernel covers this model.
+- dot-v1.0.116 or newer for the 6.18 files. The installer downloads them.
 - SSH turned on, and the private key you installed with.
 - A computer with Python 3, `ssh` and about 300 MB free.
 

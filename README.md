@@ -251,6 +251,8 @@ What's different:
 - Fire OS stays in slot A, and `--select-a` goes back. `--techo5-only` drops Fire OS for A/B rollback.
 - **Tape over the 12 V pad (TM91) before you connect USB.** It uses the same USB pads as the Dot 4.
 
+It can also move to Linux 6.18, over Wi-Fi, since dot-v1.0.116. That's optional: [Linux 6.18](docs/install-ganache.md#linux-618).
+
 Install: [docs/install-ganache.md](docs/install-ganache.md).
 
 ### Echo 4th gen

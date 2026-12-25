@@ -1458,6 +1458,40 @@ class EndToEndMockedFlows(unittest.TestCase):
         self.assertIn(ic._OUTCOME[0], ic.RESULTS)
         self.assertEqual(ic._OUTCOME[0], 'macronix-flash')
 
+    def _flash_boot_install(self):
+        return self._base_args() + [
+            '--ro-fit', self.ro_fit, '--boot-fit', self.boot_fit, '--rootfs', self.rootfs,
+            '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+            '--ssh-key', self.ssh_pub, '--name', 'Office Pop', '--force', '--flash-boot',
+        ]
+
+    def test_a_macronix_chip_after_staging_says_what_was_written_and_the_way_back(self):
+        self.flash_maker = 'Macronix'
+        with self._patched_env() as (flashed, _, pushed, _):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.main(self._flash_boot_install())
+        self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'uboot_b', 'misc'])
+        self.assertEqual(pushed, [])
+        self.assertNotIn('Nothing was written', str(ctx.exception))
+        self.assertIn('--select-a --flash-boot', str(ctx.exception))
+        self.assertEqual(ic._OUTCOME[0], 'macronix-flash-staged')
+        self.assertNotIn('nothing written', ic.RESULTS[ic._OUTCOME[0]])
+
+    def test_any_stop_after_staging_names_the_way_back_and_none_before_it_does(self):
+        for err in (techo5lib.Fail('the chip check broke'), TypeError('pyserial'), KeyboardInterrupt()):
+            with self._patched_env(), mock.patch.object(ic, 'check_flash_maker', side_effect=err), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                with self.assertRaises(type(err)):
+                    ic.main(self._flash_boot_install())
+            self.assertIn('--select-a --flash-boot', out.getvalue(), err)
+        with self._patched_env() as (flashed, _, _, _), \
+                mock.patch.object(ic, 'stage_ro_kernel_in_slot_b', side_effect=techo5lib.Fail('refused')), \
+                mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            with self.assertRaises(techo5lib.Fail):
+                ic.main(self._flash_boot_install())
+        self.assertEqual(flashed, [])
+        self.assertNotIn('--select-a --flash-boot', out.getvalue())
+
     def test_a_macronix_chip_does_not_stop_the_way_back(self):
         self.flash_maker = 'Macronix'
         with self._patched_env() as (flashed, _, _, _):

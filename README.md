@@ -53,7 +53,7 @@ I plan to support it for a long time. Keep your backups.
 | [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on several units | [install-ganache.md](docs/install-ganache.md) |
 | [Echo 4th gen](#echo-4th-gen) (2020) | L4S3RE | `laser` | Working on one unit | [install-laser.md](docs/install-laser.md) |
 | [Echo Dot 5th gen](#echo-dot-5th-gen) (2022) | C2N6L4 | `cannoli` | In daily use on several units across board revisions | [install-cannoli.md](docs/install-cannoli.md) |
-| [Echo Pop](#echo-pop) (2023) | C2H4R9 | `churro` | Working on one unit; factory 2023 units only | [install-churro.md](docs/install-churro.md) |
+| [Echo Pop](#echo-pop) (2023) | C2H4R9 | `churro` | Working on a few units; one that Fire OS has updated needs `--flash-boot` | [install-churro.md](docs/install-churro.md) |
 
 The Echo Dot 3rd gen with clock is a different board and isn't supported.
 
@@ -305,19 +305,19 @@ Install: [docs/install-cannoli.md](docs/install-cannoli.md). Board: [docs/hardwa
 
 <img src="images/churro.png" alt="CHURRO" width="90" align="right">
 
-The 2023 model C2H4R9 (`churro`). Inside, it is close to the Echo Dot 5th gen. Working on one unit.
+The 2023 model C2H4R9 (`churro`). Inside, it is close to the Echo Dot 5th gen. Working on a few units.
 
 What works:
 
 - Our own Linux 6.18 (arm64) kernel from flash, with every driver included and nothing adopted from Fire OS: Wi-Fi, Bluetooth, microphones, speaker amplifier, LED bar and buttons
 - A/B root filesystem slots that roll back on their own
 - Music over AirPlay, since dot-v1.0.114 (tried on one unit)
+- Units updated by Fire OS (6562 through 8888), with the installer's `--flash-boot` ([techo5-dot#143](https://github.com/HuskerMinion/techo5-dot/pull/143), tried on three units)
 
 What doesn't yet:
 
 - Spotify Connect is in dot-v1.0.114, but not tried on a Pop yet.
-- Only factory 2023 units are supported.
-- Units updated by Fire OS (6562 through 8888) aren't supported yet. Our loader runs on them but can't start TECHO5 from there, so the installer stops before writing anything ([techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141)).
+- Units with a Macronix flash chip aren't supported yet.
 
 What's different: no rooting first. Slot A's Fire OS boot chain is never written, so `--select-a` or `--restore` returns to stock.
 

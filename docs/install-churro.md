@@ -8,9 +8,9 @@ This page is for the 2023 Echo Pop 1st gen: model **C2H4R9**, also called `churr
 
 | Your Pop | Can TECHO5 go on it? |
 | --- | --- |
-| A factory 2023 Pop that Amazon hasn't updated | Yes. This is the only route that has been run on a real Pop. |
-| A Pop that Fire OS has updated (6562 through 8888) | Not yet. The installer stops and writes nothing. |
-| A Pop with a Macronix flash chip | Not yet. The installer stops and writes nothing. |
+| A factory 2023 Pop that Amazon hasn't updated | Yes. |
+| A Pop that Fire OS has updated (6562 through 8888) | Yes, with one more option. Read [If Fire OS has updated your Pop](#if-fire-os-has-updated-your-pop) first. |
+| A Pop with a Macronix flash chip | Not yet. The installer stops before it installs TECHO5. |
 | A Pop that's already unlocked or rooted | There are [untested routes](churro-details.md#untested-routes), for the factory boot chain only. |
 
 You can't tell from the outside. A Pop that has been online with Alexa may well have updated. If yours is
@@ -31,7 +31,7 @@ If something goes wrong, flashing can brick the Pop. So use one you can live wit
 - The install erases `userdata` and `system_b`. Fire OS's data there is **not** in the backup.
 - The rest of Fire OS in slot A is never written, so you can [go back](churro-details.md#going-back-to-fire-os)
   to starting it.
-- TECHO5 has been tried on one Pop with a Toshiba flash chip.
+- It has been tried on one factory Pop, and by three people on updated ones.
 
 ## What you'll need
 
@@ -177,7 +177,7 @@ kernel and takes a backup. The last line tells you where you stand:
 | The `result:` line says | What it means |
 | --- | --- |
 | `backup finished; nothing was written to flash` | Your Pop can be installed, unless it has a Macronix flash chip. Unplug it and go on. |
-| `(newer boot chain); nothing written` | Fire OS has updated this Pop. TECHO5 can't go on it yet. Unplug it, plug it back in, and it starts Fire OS. |
+| `(newer boot chain), so it needs --flash-boot; nothing written` | Fire OS has updated this Pop. Go to [If Fire OS has updated your Pop](#if-fire-os-has-updated-your-pop). If you'd rather stop here, unplug it and plug it back in, and it starts Fire OS. |
 | Anything else | See [If something goes wrong](#if-something-goes-wrong). |
 
 The backup is in `backups/<serial>/`. Keep it, and keep it private.
@@ -211,6 +211,36 @@ When it's done, it prints the Pop's address and where the Home Assistant key is.
 
 Hang on to the `backups` and `churro-work` folders. The backup and the Pop's keys are in them. You need them
 to go back.
+
+### If Fire OS has updated your Pop
+
+An updated Pop can't start the read-only kernel from memory. With `--flash-boot`, the installer writes that
+kernel to slot B and starts it from there. So on these Pops, slot B is written **before** the backup is made.
+
+That means:
+
+- The backup doesn't have Fire OS's own slot B. It can't be put back later.
+- Fire OS in slot A isn't touched, and you can start it again.
+- If your Pop has a Macronix flash chip, the installer only finds out after that first write. It then stops
+  and tells you how to start Fire OS again.
+- Nobody has tried losing power during a write. Keep it plugged in.
+
+If that's fine with you, run the command from step 5 with `--flash-boot` at the end. Run it in a normal
+terminal, because it needs you at the prompts. You'll plug the power in twice instead of three times.
+
+If it stops partway, or you want Fire OS back:
+
+```
+python3 tools/install-churro.py \
+    --firebreak ../firebreak \
+    --laser-os-builder ../laser-os-builder \
+    --echo64 ../echo64 \
+    --select-a --flash-boot
+```
+
+It asks you to type `SELECT_A`. The Pop then starts Fire OS from slot A.
+
+rqffael worked out this route, with help from Ordexon, balbo97 and Flambeau-Phoenix. Thank you!
 
 ## Step 6: Add it to Home Assistant
 
@@ -258,7 +288,7 @@ the Pop, and it flashes nothing on one.
 | `did not answer over SSH in flash rescue` | Keep USB connected, or add `--host <address>`. |
 | `userdata could not be mounted in rescue` | Run it again with `--wipe-userdata`. It erases `userdata` and `system_b`. |
 | `Amazon's own and locked` | This Pop can't be installed. Nothing was written. |
-| `Macronix flash chip` | Not supported yet. Nothing was written. Please say so on an issue. |
+| `Macronix flash chip` | Not supported yet. The message says whether anything was written, and how to start Fire OS again if it was. Please say so on an issue. |
 | The Pop sits in fastboot after the install | TECHO5's kernel didn't start. See [Going back and repairs](churro-details.md#if-techo5-doesnt-start). |
 | You were installing from a rooted Fire OS and it stopped | **Leave the Pop powered. Don't restart it.** Follow [this](churro-details.md#if-path-b-stops). |
 

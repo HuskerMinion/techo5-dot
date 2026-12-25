@@ -26,7 +26,8 @@ adb; (c) any other Pop takes the USB route above, and if the upload ends in the 
 instead of TECHO5's loader, that fastboot is read again: unlocked goes on as (a), locked is (d) and
 stops with nothing written. --dry-run prints the state and the path and stops. Paths (a) and (b) have
 not been run on a unit yet; they write only on the factory boot chain with a stock uboot_a and slot A
-selected and running, and stop after the backup on the newer boot chain. su and `adb root` are tried
+selected and running, and stop after the backup on the newer boot chain. On (c) the newer boot chain
+needs --flash-boot, which starts the read-only kernel from slot B instead of from memory. su and `adb root` are tried
 only with --adb-root.
 
 Slot A's boot chain (mtd0..mtd6, uboot_a, tee1, boot_a, system_a, scp_a, mcupm_a) is never written.
@@ -112,9 +113,11 @@ HOSTNAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 # read-only backup, after which slot B's loader is built from the unit's own backed-up uboot_a.img.
 # Units Fire OS has updated (6562..8888, U-Boot 2019.04-g0a0a16d, the newer BL2 with fdt_check_range) run it
 # too (techo5-dot#141, seen by its marker, MARKED_BUILDS), but its boot settings do not take there and
-# starting a kernel from it resets the Pop. So the installer stops then, with nothing written ('newer-chain',
-# RamLoader.load(detect=True)), and never writes to the newer boot chain (slot_b_loader_for_unlocked).
-# UBOOT_BUILDS['8349'] has no pinned loader hashes: its loaders have not started TECHO5 on a unit.
+# starting a kernel from it resets the Pop. So without --flash-boot the installer stops then, with nothing
+# written ('newer-chain', RamLoader.load(detect=True)). With it, slot B is made to start the read-only kernel
+# from flash (stage_ro_kernel_in_slot_b), which the newer BL2 does on the units tried (techo5-dot#143).
+# Paths (a) and (b) never write to the newer boot chain (slot_b_loader_for_unlocked).
+# UBOOT_BUILDS['8349'] has no pinned loader hashes.
 OTA_NAME = 'update-kindle-churro-NS6575_user_8349_0013323246980.bin'
 OTA_URL = ('https://d1s31zyz7dcc2d.cloudfront.net/2026/10/27/'
            '80efe80e-8e0b-4378-9d68-9fe17ff61f68/' + OTA_NAME)
@@ -821,9 +824,8 @@ def refuse_unsupported_chain(bdir):
         if name.startswith('brhgptlk_'):
             bl2s[name] = pathlib.Path(os.path.join(bdir, name + '.img')).read_bytes()
     if any(NEWER_BL2_MARK in raw for raw in bl2s.values()):
-        fail('this Pop has the newer boot chain. TECHO5 does not write to it yet: whether its BL2 starts '
-             'TECHO5\'s slot-B loader from flash has not been tried, and a refused loader may leave no way '
-             'back through USB. Nothing was written (backup kept); %s' % DOCS_HINT)
+        fail('this Pop has the newer boot chain, and going on through its own fastboot or a rooted Fire OS has '
+             'not been tried there. Nothing was written (backup kept); %s' % DOCS_HINT)
     bl2 = bl2s['brhgptlk_0']
     if bl2s['brhgptlk_1'] != bl2:
         fail('the two BL2 copies (brhgptlk_0, brhgptlk_1) differ, so which BL2 runs is not known; nothing '
@@ -1250,10 +1252,10 @@ class RamLoader:
                 # not set the boot variables: the newer boot chain. fastboot boot is never tried there.
                 set_outcome('newer-chain')
                 fail("TECHO5's RAM loader is running on this Pop's U-Boot (it answers %s), but its boot settings "
-                     "did not take, as on the newer boot chain. Booting TECHO5 from it is not supported yet: on "
-                     "this U-Boot, starting a kernel from the loader resets the Pop inside U-Boot, so the "
-                     "installer stops before trying. Nothing was written and nothing was booted; after a power "
-                     "cycle the Pop starts Fire OS; %s" % (expected_version, DOCS_HINT))
+                     "did not take, as on the newer boot chain: Fire OS has updated this Pop. Starting a kernel "
+                     "from the loader would reset it, so the installer stops before trying. Nothing was written "
+                     "and nothing was booted; after a power cycle the Pop starts Fire OS. For a Pop like this, "
+                     "add --flash-boot to a full install, --backup-only or --select-a; read what it does first; %s" % (expected_version, DOCS_HINT))
             if state != 'access-loader':
                 return state
         self.verify_session(expected_version)
@@ -1334,6 +1336,7 @@ def stage_ro_kernel_in_slot_b(loader, ro_fit, slot_b_uboot):
     if cur_slot not in ('a', '_a'):
         fail("refusing to stage slot B: current-slot is %r, expected 'a' or '_a' (nothing was written)" % cur_slot)
     staged_meta = {}
+    _STAGED[0] = True
     for vol, src in (('boot_b', ro_fit), ('uboot_b', slot_b_uboot), ('misc', build_misc_image('b'))):
         staged_meta[vol] = loader.flash(vol, src)
     loader.reboot()
@@ -1401,9 +1404,10 @@ RESULTS = {
     'techo5-uboot': "stop: the Pop is in TECHO5's own slot-B U-Boot; nothing written",
     'ambiguous': 'stop: the fastboot lock answers disagree; nothing written',
     'not-churro': 'stop: the device is not an Echo Pop; nothing written',
-    'newer-chain': ("stop: TECHO5's RAM loader runs on this U-Boot but booting TECHO5 from it is not supported yet "
-                    '(newer boot chain); nothing written'),
+    'newer-chain': 'stop: Fire OS has updated this Pop (newer boot chain), so it needs --flash-boot; nothing written',
     'macronix-flash': 'stop: this Pop has a Macronix flash chip, which is not supported yet; nothing written',
+    'macronix-flash-staged': ('stop: this Pop has a Macronix flash chip, which is not supported yet; slot B was '
+                              'written by --flash-boot'),
     'untested-a': "stop: path (a) (the Pop's own fastboot) is not yet tested on a real unit; nothing written",
     'untested-b': 'stop: path (b) (rooted Fire OS) is not yet tested on a real unit; nothing written',
     'dry-run-a': "dry run finished; path (a) (the Pop's own fastboot) would be taken, behind --untested-route",
@@ -1415,6 +1419,11 @@ RESULTS = {
     'other': 'other error (not shareable; ask on the issue)',
 }
 _OUTCOME = [None]
+# True from the first --flash-boot write to slot B until misc is back on slot A: a run that stops in between
+# must say how to start Fire OS again (main).
+_STAGED = [False]
+STAGED_HINT = ('slot B was written, so the Pop may not start Fire OS by itself. To start Fire OS again, run the '
+               'installer with --select-a --flash-boot')
 
 
 def set_outcome(key):
@@ -2449,9 +2458,16 @@ printf '%s\n' "$klog" | sed -n 's/.*spi-nand [^ ]*: \([A-Za-z]*\) SPI NAND was f
 
 
 def check_flash_maker(side):
-    """Stop an install on a Pop with Macronix flash, before any write: a kernel without patch 0028 loses
-    writes to the second plane of Macronix's two-plane chips, and no kernel of ours has run on one."""
+    """Stop an install on a Pop with Macronix flash, before any write (with --flash-boot, slot B has already
+    been staged by then): a kernel without patch 0028 loses writes to the second plane of Macronix's two-plane
+    chips, and no kernel of ours has run on one."""
     maker = side.run(FLASH_MAKER_SH, 'reading the flash chip maker', 20).strip()
+    if maker.lower() == 'macronix' and _STAGED[0]:
+        set_outcome('macronix-flash-staged')
+        fail('this Pop has a Macronix flash chip. TECHO5 has not been tested on one, and writes to it may be '
+             'lost. TECHO5 was not installed, but --flash-boot has already written boot_b, uboot_b and misc. '
+             'Run the installer with --select-a --flash-boot to start Fire OS again. Please say so on the '
+             'techo5-dot issue')
     if maker.lower() == 'macronix':
         set_outcome('macronix-flash')
         fail('this Pop has a Macronix flash chip. TECHO5 has not been tested on one, and writes to it may be '
@@ -3971,18 +3987,19 @@ def main(argv=None):
     """run(), then the one shareable 'result:' line for the outcome, also when it fails (--check-pop has its
     own shareable output and no result line)."""
     _OUTCOME[0] = None
+    _STAGED[0] = False
     argv_list = list(argv) if argv is not None else sys.argv[1:]
     if '--check-pop' in argv_list:
         return run(argv)
     try:
         run(argv)
-    except techo5lib.Fail:
-        print('result: ' + RESULTS[_OUTCOME[0] or 'other'], flush=True)
-        raise
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except Exception:
-        print('result: ' + RESULTS['other'], flush=True)
+    except BaseException as e:
+        if _STAGED[0] and '--select-a --flash-boot' not in str(e):
+            note(STAGED_HINT)
+        if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            raise
+        key = (_OUTCOME[0] or 'other') if isinstance(e, techo5lib.Fail) else 'other'
+        print('result: ' + RESULTS[key], flush=True)
         raise
     print('result: ' + RESULTS[_OUTCOME[0] or 'finished'], flush=True)
 
@@ -4133,7 +4150,7 @@ def run(argv=None):
                 install_lines += [
                     '--flash-boot stages the read-only kernel, uboot_b, and the slot-B misc record',
                     'before the backup, so the backup records those staged images, not stock',
-                    'Fire OS slot B; slot A stays stock and --select-a still boots Fire OS.',
+                    'Fire OS slot B; slot A stays stock, and --select-a --flash-boot starts Fire OS again.',
                 ]
             confirm(a.force, install_lines, word='ERASE')
         elif a.restore:
@@ -4290,6 +4307,7 @@ def run(argv=None):
             ret_loader.allow_no_bis = True
             ret_loader.load(access_8349, ver_8349, detect=True)
             ret_loader.flash('misc', build_misc_image('a'))
+            _STAGED[0] = False
             ret_loader.reboot()
             step('backup complete in %s (boot_b and uboot_b were staged; misc is back on slot A for Fire OS)'
                  % mask_serial(bdir, serial))

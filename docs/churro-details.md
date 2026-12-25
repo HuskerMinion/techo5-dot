@@ -42,29 +42,41 @@ locked fastboot is (d). An unlocked one is path (a). That rarely happens.
 
 An updated Pop has U-Boot `2019.04-g0a0a16d` and a newer BL2. The installer loads TECHO5's RAM loader on it,
 and the loader **does run**. But its boot settings don't take, and starting a kernel from it resets the Pop
-inside U-Boot. So the installer stops before it tries, with nothing written and nothing booted. After a power
-cycle the Pop starts Fire OS.
+inside U-Boot. So without `--flash-boot` the installer stops before it tries, with nothing written and nothing
+booted. After a power cycle the Pop starts Fire OS.
 
 rqffael worked this out in [techo5-dot#141](https://github.com/HuskerMinion/techo5-dot/issues/141) by changing
 the loader's version string. The installer now gives its loader that kind of marker,
 `U-Boot 2019.04-t...`, so it can tell when its own loader is answering.
 
-**The installer never writes to the newer boot chain.** We haven't tried whether its BL2 starts TECHO5's
-slot-B loader from flash, and a refused loader may leave no way back over USB. On an unlocked or rooted Pop
-with this boot chain you can still take a backup with `--backup-only`. Every other mode stops before any
-write or wipe, including `--select-a`, `--restore` and `--update-kernel`.
+rqffael also wrote `--flash-boot` ([#143](https://github.com/HuskerMinion/techo5-dot/pull/143)), which starts the
+read-only kernel from slot B. In order, a full install:
 
-rqffael has an open pull request for these Pops,
-[#143](https://github.com/HuskerMinion/techo5-dot/pull/143). It isn't merged, so the installer here doesn't do
-what it describes.
+1. checks that the Pop says it's on slot A, then writes the read-only kernel to `boot_b`, TECHO5's loader to
+   `uboot_b`, and last `misc`, which selects slot B;
+2. starts that kernel, makes the backup, and checks that the backup's slot B is what it just wrote. It puts a
+   file named `STAGED` in the backup;
+3. writes `misc` back to slot A, then `boot_b`, `tee2` and `uboot_b`, and last `misc` for slot B. So a power
+   cut in the middle should leave the Pop on Fire OS, but nobody has tried that;
+4. starts TECHO5's rescue from flash, reads everything back, and installs both root filesystems.
+
+It works with a full install, `--backup-only` and `--select-a`. `--backup-only --flash-boot` writes slot B too,
+and sets the Pop back to slot A at the end. On an updated Pop, `--restore` and `--update-kernel` don't work,
+and neither does the wipe with `--restore --wipe-userdata`.
+
+It has been run on three updated Pops. One had a Micron flash chip.
+
+An unlocked or rooted updated Pop goes through its own fastboot or adb, and `--flash-boot` isn't for those. You
+can take a backup there with `--backup-only`. Every other mode stops before any write or wipe.
 
 ## The flash chip
 
-TECHO5 is tested on a Pop with a Toshiba flash chip. Some Pops may have a Macronix one. That isn't supported
+TECHO5 is tested on a Pop with a Toshiba flash chip, and has been run on one with a Micron chip. Some Pops may have a Macronix one. That isn't supported
 yet, because writes to it may be lost.
 
 On paths (a) and (c) the installer reads the maker after the backup and stops a new install on a Macronix
-chip, with nothing written. `--backup-only`, `--update-kernel`, `--select-a` and `--restore` don't check.
+chip, with nothing written. With `--flash-boot` slot B has already been written by then, so it stops and tells
+you how to start Fire OS again. `--backup-only`, `--update-kernel`, `--select-a` and `--restore` don't check.
 Path (b) can't read it, so it doesn't check either. If the kernel doesn't name the maker, the install warns
 and goes on.
 
@@ -220,7 +232,8 @@ that's the case.
 If `boot_b` fails, the Pop stops in fastboot (`1949:0690`, `getvar t5` = `2cnf`). It doesn't go back to
 Fire OS by itself.
 
-On the factory boot chain, BL2's USB window still opens at every power-on. Power-cycle the Pop with nothing
+BL2's USB window still opens at every power-on. On an updated Pop, run `--select-a --flash-boot`. On a factory
+one, power-cycle the Pop with nothing
 on fastboot or adb, and run `--update-kernel`, `--select-a` or `--restore` from below. The installer doesn't
 write through that stopped fastboot.
 
@@ -233,6 +246,9 @@ python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../l
     --echo64 ../echo64 --ro-fit boot-churro-flash.fit --wifi "My network" \
     --ssh-key ~/.ssh/id_ed25519.pub --select-a
 ```
+
+On a Pop that Fire OS has updated, add `--flash-boot`. It then needs no Wi-Fi, SSH key or `--ro-fit`. The rest of
+this section is for factory Pops only.
 
 To also put back `tee2`, `boot_b` and `uboot_b` from your backup:
 

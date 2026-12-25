@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Move an Echo Dot 4th gen (brownie, MT8512, SPI NAND, UBI) from TECHO5 on Linux 4.9 to TECHO5 on Linux 6.18.
+It takes both models, the plain one and the one with clock (ganache), and asks the unit which it is. Where this file names
+install-brownie.py or docs/install-brownie.md, the model with clock uses install-ganache.py and docs/install-ganache.md.
 
     python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5 --dry-run
     python3 tools/install-brownie618.py --host 198.51.100.7 --ssh-key ~/.ssh/techo5
@@ -19,8 +21,9 @@ root with that key; or a unit techo5-only converted, started from boot slot B; o
 Keep the Dot plugged in from the first question to the end: a power cut in the middle of a write is the one
 thing this cannot guard against (the steps that need USB if they tear are named in docs/install-brownie.md).
 
-ONLY ONE FLASH CHIP IS SUPPORTED: the Macronix MX35LF4G24AD SPI NAND, the one Linux 6.18 is proven on. The
-installer reads the chip's identity from the unit and refuses any other chip, and a chip it cannot identify.
+TWO FLASH CHIPS ARE SUPPORTED, the SPI NANDs Linux 6.18 is proven to write: the Macronix MX35LF4G24AD and the Micron
+MT29F4G01ABAFD. The installer reads the chip's identity from the unit and refuses any other chip, and a chip it cannot
+identify.
 
 What it does, each step checked before the next, stopping at the first thing not right (design section 5.3):
 
@@ -55,6 +58,7 @@ run that never reached "go". If 6.18 does not come up, the rescue text printed a
 docs/install-brownie.md, "Dot 4 on Linux 6.18") says how to get back to 4.9.
 """
 import argparse
+import collections
 import contextlib
 import datetime
 import hashlib
@@ -88,13 +92,16 @@ PINS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'brownie618
 PIN_KINDS = ('uboot', 'fit', 'rootfs')
 
 DOC_LINK = 'docs/install-brownie.md#dot-4-on-linux-618'
+GANACHE_DOC_LINK = 'docs/install-ganache.md#linux-618'
+GANACHE_USB_NOTE = '''  * This Dot has USB pads (docs/install-ganache.md). There, install-ganache.py --select-a starts Fire OS again if you
+    kept it (not after TECHO5 only). That has not been tried on a torn 6.18 move, so ask in an issue first.
+'''
 
-# The only flash chip Linux 6.18 is proven on (an 8 hour soak). Its JEDEC id is C2 35 03.
-SUPPORTED_CHIP = 'MX35LF4G24AD'
-# Amazon's 4.9 nandx driver reports the matched chip's id in sysfs as nand_ids: the id bytes packed low byte
-# first (NAND_PACK_ID) and printed as hex, so the MX35LF4G24AD's C2 35 03 reads 335c2. The file is always there
-# on 4.9, so it is the only source: a missing, empty, malformed or extra value means refuse.
-NAND_IDS_SUPPORTED = '335c2'
+# The flash chips Linux 6.18 is proven to write, by the id Amazon's 4.9 nandx driver reports in sysfs as nand_ids: the
+# id bytes packed low byte first (NAND_PACK_ID) and printed as hex, so the MX35LF4G24AD's C2 35 03 reads 335c2 and the
+# MT29F4G01ABAFD's 2C 34 reads 342c. The file is always there on 4.9, so it is the only source: a missing, empty,
+# malformed, extra or unlisted value means refuse. The chip does not say which model a Dot 4 is.
+PROVEN_CHIPS = {'335c2': 'MX35LF4G24AD', '342c': 'MT29F4G01ABAFD'}
 CHIP_PROBE = 'for f in $(find /sys/devices -name nand_ids 2>/dev/null); do echo "NAND_IDS $(cat "$f" 2>/dev/null)"; done; echo PROBE_END'
 
 UBOOT_SLOT_LIMIT = 0xF8000           # 4 LEBs of 253,952 B
@@ -146,6 +153,61 @@ STOCK_A = {
              'boot_a': ('ac72f7403c0c8a90e2fd6aa40433ff751decee29d1b58b0193de1df066583876', 11161600),
              'system_a': ('1409a414b7f04dbe2c67eb2395a9c460ccd3a7eb4c31a582127741785aca5e0d', 124944384)},
 }
+
+# --- The model with clock (ganache). The same values for its own images: the loader is install-ganache.py's "techo5b", the
+# 6.18 loader is that one with UBOOT_618_PATCH (same offset and bytes), and slot A is its Fire OS. 8349 is from the OTA file. FTVDB has no
+# file of 6448 (NS6572): read from a unit, with Amazon's signatures on the boot image and on the system's hash table checked.
+GANACHE_STANDARD_UBOOT_B_SHA256 = '2b5b49bb20fa9202e0f131a4dfd73afd78b5024123d3fbbb580c6e4b4c72998d'
+GANACHE_UBOOT_618_SHA256 = 'e94a1074a81dc5e3cb7ab7e4d35f5598fc19990ed8c13f8f65f67763161bacea'
+GANACHE_UBOOT_PAYLOAD = (0xCC, 967160)
+GANACHE_UBOOT_HASH_AT = 0xEC34C
+GANACHE_STOCK_A = {
+    '6448': {'uboot_a': ('bc79ebbe5df04b32994e8e388ebc8e53c2cd4bc415d21bd38b6e92b81848a164', 970752),
+             'boot_a': ('d8ce980fe1454a6e75cfb7460e7cd50f9e4162b5d1de2a1df47832e5976cc78a', 10797056),
+             'system_a': ('4e11f66bb2ed96995563fad05a5a9732e845db4d54b0aafccfab1767abe155c5', 124944384)},
+    '8349': {'uboot_a': ('bc79ebbe5df04b32994e8e388ebc8e53c2cd4bc415d21bd38b6e92b81848a164', 970752),
+             'boot_a': ('58c01955a014c6d06a9aa80772b5023fca729920cffe85a7c177b7020329427e', 10805248),
+             'system_a': ('d25104f528ef0cbfafa12e50ee4c8df3d181244908f3a9748b8347205acb2d45', 124944384)},
+}
+# The first 4.9 release with the clock model's restart hold (t5_dsphold).
+GANACHE_RELEASE_MIN = (1, 0, 114)
+# Which model a unit is: its device type id (dotimage.py's, read off units; 4.9 only) or its device tree. The clock model is
+# looked for first, as the daemon and boot.sh do: its 6.18 tree also lists amazon,brownie. A unit that says neither is
+# refused, never taken for the plain one.
+GANACHE_TYPE_ID = 'A2H4LV5GIZ1JFT'
+BROWNIE_TYPE_ID = 'A2U21SRK4QGSE1'
+GANACHE_TREE = ('amazon,ganache', 'amzn,ganache-')       # 6.18's own name, and the prefix both trees use
+BROWNIE_TREE = ('amazon,brownie', 'amzn,brownie-')
+GANACHE_CONF = '/configurations/ganache-mt8512-nand-recovery'
+MODEL_PROBE = ('echo "TYPE $(cat /proc/idme/device_type_id 2>/dev/null | tr -d \'\\000 \\r\\n\')"; '
+               'cat /proc/device-tree/compatible 2>/dev/null | tr \'\\000\' \'\\n\'; echo; echo MODEL_END')
+# Only the clock model is asked this: the light ring's driver, the readout's name and frame file, and the restart hold.
+CLOCK_PROBE = ('b=/sys/bus/i2c/devices; r=$(basename "$(readlink $b/0-0031/driver)"); n=$(cat $b/0-0030/name 2>/dev/null); '
+               'f=noframe; [ -f $b/0-0030/frame ] && f=frame; h=nohold; grep -q "^t5_dsphold " /proc/modules && h=held; '
+               'echo CLOCK ${r:-none} ${n:-none} $f $h')
+
+Model = collections.namedtuple('Model', 'clock std_uboot uboot_618 payload hash_at stock_a release_min usb_installer')
+
+
+def models():
+    """The per-model table, built when asked so that it follows the globals above."""
+    return {'brownie': Model(False, STANDARD_UBOOT_B_SHA256, UBOOT_618_SHA256, UBOOT_PAYLOAD, UBOOT_HASH_AT, STOCK_A,
+                             GATE_RELEASE_MIN, 'install-brownie.py'),
+            'ganache': Model(True, GANACHE_STANDARD_UBOOT_B_SHA256, GANACHE_UBOOT_618_SHA256, GANACHE_UBOOT_PAYLOAD,
+                             GANACHE_UBOOT_HASH_AT, GANACHE_STOCK_A, GATE_RELEASE_MIN and max(GATE_RELEASE_MIN, GANACHE_RELEASE_MIN),
+                             'install-ganache.py')}
+
+
+def model_of(text):
+    """'ganache' or 'brownie' from MODEL_PROBE's answer, or None when neither its type id nor its device tree names one."""
+    lines = [ln.strip() for ln in text.replace('\r', '').splitlines()]
+    if 'MODEL_END' not in lines:
+        return None
+    for model, type_id, (name, prefix) in (('ganache', GANACHE_TYPE_ID, GANACHE_TREE), ('brownie', BROWNIE_TYPE_ID, BROWNIE_TREE)):
+        if 'TYPE ' + type_id in lines or any(ln == name or ln.startswith(prefix) for ln in lines):
+            return model
+    return None
+
 
 # Volumes: the three the move may write, and the set it backs up. misc is read and verified, never written.
 MOVE_VOLS = ('uboot_b', 'system_b', 'boot_b')
@@ -512,21 +574,22 @@ def tree_credit(logical):
     return min(logical // 2, OLD_TREE_CREDIT_MAX)
 
 
-def make_uboot_618(raw):
-    """The 6.18 loader out of `raw`, which starts with either loader of a Dot 4 on TECHO5; None when it is neither."""
+def make_uboot_618(raw, model='brownie'):
+    """The 6.18 loader out of `raw`, which starts with either loader of this model on TECHO5; None when it is neither."""
+    m = models()[model]
     raw = raw[:align(fit_length(raw[:8]) or 0)]
-    if sha256_bytes(raw) == UBOOT_618_SHA256:
+    if sha256_bytes(raw) == m.uboot_618:
         return raw
-    if sha256_bytes(raw) != STANDARD_UBOOT_B_SHA256:
+    if sha256_bytes(raw) != m.std_uboot:
         return None
     at, old, new = UBOOT_618_PATCH
     old, new, b = bytes.fromhex(old), bytes.fromhex(new), bytearray(raw)
     if b[at:at + len(old)] != old:
         fail('the 4.9 loader does not have the expected bytes; no 6.18 loader was made')
     b[at:at + len(new)] = new
-    start, size = UBOOT_PAYLOAD
-    b[UBOOT_HASH_AT:UBOOT_HASH_AT + 32] = hashlib.sha256(bytes(b[start:start + size])).digest()
-    if sha256_bytes(bytes(b)) != UBOOT_618_SHA256:
+    start, size = m.payload
+    b[m.hash_at:m.hash_at + 32] = hashlib.sha256(bytes(b[start:start + size])).digest()
+    if sha256_bytes(bytes(b)) != m.uboot_618:
         fail('the 6.18 loader made from this Dot\'s own does not come out as the known one; nothing was changed')
     return bytes(b)
 
@@ -568,19 +631,20 @@ def check_settings_tar(raw):
 # ------------------------------------------------------------------------------------- the flash chip gate
 
 def chip_verdict(text):
-    """(ok, message): passes only when the probe shows exactly one nand_ids file and it reads exactly 335c2."""
+    """(ok, message, id): passes only when the probe shows exactly one nand_ids file and it reads a proven chip's id."""
     if not text.rstrip().endswith('PROBE_END'):
-        return False, 'could not read the flash chip identity from the unit. Nothing was changed.'
+        return False, 'could not read the flash chip identity from the unit. Nothing was changed.', None
     vals = [ln[len('NAND_IDS '):] for ln in text.splitlines() if ln.startswith('NAND_IDS')]
-    if vals == [NAND_IDS_SUPPORTED]:
-        return True, 'flash chip %s' % SUPPORTED_CHIP
+    proven = ' and the '.join(PROVEN_CHIPS.values())
+    if len(vals) == 1 and vals[0] in PROVEN_CHIPS:
+        return True, 'flash chip %s' % PROVEN_CHIPS[vals[0]], vals[0]
     if len(vals) == 1 and re.fullmatch(r'[0-9a-f]{3,12}', vals[0]):
         return False, ('this Dot 4 has a different flash chip (id %s). Linux 6.18 is proven only on the %s, so this '
                        'unit stays on 4.9 until 6.18 has been tested on its chip. Nothing was changed.'
-                       % (vals[0], SUPPORTED_CHIP))
+                       % (vals[0], proven)), None
     return False, ('could not tell which flash chip this Dot 4 has (its nand_ids read %r). Linux 6.18 is '
                    'proven only on the %s, so a unit whose chip cannot be identified stays on 4.9. Nothing was '
-                   'changed.' % (vals, SUPPORTED_CHIP))
+                   'changed.' % (vals, proven)), None
 
 
 # ------------------------------------------------------------------------------------- the unit
@@ -912,12 +976,13 @@ class ReturnFront:
 
     def uboot_pinned_ok(self):
         """uboot_b already holds the pinned 6.18 loader (D3, 9.1b step 4): its own length, its hash against the pin."""
-        a = self.a
-        pins = dict(load_pins(PINS_FILE))
-        pins.update(load_pins(a.pins) if a.pins else {})
+        a, pins = self.a, {}
+        if not self.spec().clock:          # a pins file's uboot line is the plain Dot 4's loader, never the clock model's
+            pins = dict(load_pins(PINS_FILE))
+            pins.update(load_pins(a.pins) if a.pins else {})
         if a.expect_uboot_sha256:
             pins['uboot'] = a.expect_uboot_sha256.lower()
-        pins.setdefault('uboot', UBOOT_618_SHA256)
+        pins.setdefault('uboot', self.spec().uboot_618)
         v = self.vols['uboot_b']
         ul = self.image_length(v)
         return ul is not None and ul <= UBOOT_SLOT_LIMIT and self.remote_sha(v['dev'], ul) == pins['uboot']
@@ -1103,13 +1168,13 @@ class ReturnFront:
         if self.wallclock() >= end:
             fail('the signed manifest of %s expired on %s. Check this computer\'s clock, or try again later' % (manifest.get('version'), t))
 
-    @staticmethod
-    def signed_49(manifest):
+    def signed_49(self, manifest):
         """The Dot 4's 4.9 entry of a signed manifest, once the release is new enough and the entry is whole (the ramdisk's rules)."""
         v = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)', str(manifest.get('version')))
-        if not v or tuple(int(x) for x in v.groups()) < tuple(GATE_RELEASE_MIN):
+        floor = self.spec().release_min
+        if not v or tuple(int(x) for x in v.groups()) < tuple(floor):
             fail('release %s is older than the first 4.9 release that can finish the way back (%s)'
-                 % (manifest.get('version'), '.'.join(str(x) for x in GATE_RELEASE_MIN)))
+                 % (manifest.get('version'), '.'.join(str(x) for x in floor)))
         e = (manifest.get('rootfs') or {}).get(ROOTFS_KEY_49) or {}
         if not re.fullmatch(r'[0-9a-f]{64}', str(e.get('sha256'))) or \
                 not all(isinstance(e.get(k), int) and e[k] > 0 for k in ('size', 'tree_flash_bytes')):
@@ -1508,9 +1573,9 @@ class UsbTransport:
     sequence (USB_WRITE_SET, tested against that file's own lines), the push with --only and the wait for a healthy boot. The point
     of the split: main() runs the push right after the console is up, with no hook, and the cleanup of list L has to run between."""
 
-    def __init__(self):
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'install-brownie.py')
-        spec = importlib.util.spec_from_file_location('install_brownie_std', path)
+    def __init__(self, script='install-brownie.py'):          # install-ganache.py for the model with clock
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), script)
+        spec = importlib.util.spec_from_file_location(script[:-3].replace('-', '_') + '_std', path)
         self.ib = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.ib)
         self.loader = None
@@ -1592,12 +1657,12 @@ class UsbRoute:
 
     def usb_transport(self):
         if getattr(self, 'usb', None) is None:
-            self.usb = UsbTransport()
+            self.usb = UsbTransport(self.spec().usb_installer)
         return self.usb
 
     def usb_chip(self):
         probe = self.sh(CHIP_PROBE, 'reading the flash chip identity').replace('\r', '')
-        ok, msg = chip_verdict(probe)
+        ok, msg, _ = chip_verdict(probe)
         if ok:
             return note(msg)
         if self.running == '618' and 'NAND_IDS' not in probe:
@@ -1607,8 +1672,9 @@ class UsbRoute:
                 text = rt_file(rep)
             except OSError:
                 text = ''
-            if re.search(r'chip %s\b' % NAND_IDS_SUPPORTED, text):
-                return note('flash chip %s (6.18 cannot read it; the move recorded it in %s)' % (SUPPORTED_CHIP, rep))
+            m = re.search(r'chip ([0-9a-f]+)\b', text)
+            if m and m.group(1) in PROVEN_CHIPS:
+                return note('flash chip %s (6.18 cannot read it; the move recorded it in %s)' % (PROVEN_CHIPS[m.group(1)], rep))
         fail(msg)
 
     def usb_proof(self, avail, when):
@@ -1642,6 +1708,10 @@ class UsbRoute:
                 fail('--usb-reinstall does not go with %s' % name)
         if a.s49_new_bound is None:
             fail('--s49-new-bound is needed: it is the tree_flash_bytes of the 4.9 release\'s signed manifest')
+        un = self.kernel()
+        if un is None:
+            fail('the unit does not answer over SSH at %s' % a.host)
+        self.read_model()                           # which installer's USB side to use
         usb = self.usb_transport()
         pub = name = None
         if not self.dry:
@@ -1654,9 +1724,6 @@ class UsbRoute:
             pub = usb.public_key(a.ssh_pub or a.ssh_key + '.pub')
             usb.check_key(a.ssh_key, pub)
         self.say('the USB reinstall: read-only checks first%s' % (' (dry run)' if self.dry else ''))
-        un = self.kernel()
-        if un is None:
-            fail('the unit does not answer over SSH at %s' % a.host)
         if un.startswith('4.9.'):
             return self.usb_resume(usb)             # a run that was cut or stopped after the flash
         self.connect_checks()
@@ -1912,6 +1979,9 @@ class Install(ReturnFront, UsbRoute):
         self.last_out = ''
         self.lock_path = LOCK
         self.usb = None             # the USB transport of --usb-reinstall (tests give a fake)
+        self.model = 'brownie'      # which Dot 4: read from the unit (read_model); until then the plain one's lower floor
+        self.chip_id = None         # the flash chip's nand_ids, as read
+        self.release_manifest = None    # the manifest the move's files came with
         self.rstate = None          # the return gate's state (--way-back)
         self.rgate = None
         self.misc0 = None
@@ -1921,6 +1991,25 @@ class Install(ReturnFront, UsbRoute):
     # --- plumbing
     def say(self, what):
         step(what)
+
+    def spec(self):
+        return models()[self.model]
+
+    def read_model(self):
+        rc, out = self.read_rc(MODEL_PROBE)
+        model = model_of(out.decode('utf-8', 'replace')) if rc == 0 else None
+        if model is None:
+            fail('could not tell which Dot 4 this is (neither its device type id nor its device tree names a Dot 4 or a Dot 4 '
+                 'with clock). Nothing was changed')
+        self.model = model
+
+    def guide_text(self, text):
+        """A rescue text, naming this model's guide; the two about a move or a return that stopped also name its USB pads."""
+        if not self.spec().clock:
+            return text
+        out = text.replace(DOC_LINK, GANACHE_DOC_LINK)
+        at = out.find('  Full steps: ')
+        return out[:at] + GANACHE_USB_NOTE + out[at:] if text in (RESCUE, RETURN_RESCUE) and at >= 0 else out
 
     def sh(self, cmd, what, data=None, shield=False):
         rc, out = self.unit.exec(cmd, data=data, shield=shield, timeout=self.timeout)
@@ -2084,7 +2173,8 @@ class Install(ReturnFront, UsbRoute):
             return seen[key]
         if self.exists(MARKER_OLD):
             return self.techo5_a_check()
-        for build, pins in STOCK_A.items():
+        stock = self.spec().stock_a
+        for build, pins in stock.items():
             if all(matches(n, *pins[n]) for n in ('uboot_a', 'boot_a', 'system_a')):
                 self.info['fireos_build'] = build
                 note('slot A is stock Fire OS build %s' % build)
@@ -2093,7 +2183,7 @@ class Install(ReturnFront, UsbRoute):
             return self.techo5_a_check()
         fail('slot A is not the stock Fire OS of a build this installer knows (known builds: %s), so nothing is written. If '
              'your Fire OS is stock but another build, please report it with the build number from Settings; this moves units with a '
-             'stock slot A only' % ', '.join(sorted(STOCK_A)))
+             'stock slot A only' % ', '.join(sorted(stock)))
 
     def techo5_a_check(self):
         """Slot A of a techo5-only unit (U13): TECHO5's 4.9 loader, a 4.9 boot image that differs from boot_b's in the ramdisk at most
@@ -2101,7 +2191,8 @@ class Install(ReturnFront, UsbRoute):
         v = self.vols
         n = self.image_length(v['uboot_a'])
         # or the 6.18 loader, which starts 4.9 as well: a way back keeps it in uboot_b, and techo5-only then copies it
-        if n is None or self.remote_sha(v['uboot_a']['dev'], n) not in (STANDARD_UBOOT_B_SHA256, UBOOT_618_SHA256) or not self.ff_tail(v['uboot_a'], n):
+        m = self.spec()
+        if n is None or self.remote_sha(v['uboot_a']['dev'], n) not in (m.std_uboot, m.uboot_618) or not self.ff_tail(v['uboot_a'], n):
             fail('slot A does not hold TECHO5\'s own loader (uboot_a); nothing was written')
         fits = {}
         for name in ('boot_a', 'boot_b'):
@@ -2323,6 +2414,7 @@ class Install(ReturnFront, UsbRoute):
         if not isinstance(img.get('min_kernel_abi'), int) or img['min_kernel_abi'] < 1:
             fail('release %s does not say which kernel its Dot 4 system needs. Nothing was changed' % rel.version)
         old = self.signed_49(rel.manifest)
+        self.release_manifest = rel.manifest
         a.kernel_fit, a.rootfs = rel.asset(KERNEL_ASSET % rel.version), rel.rootfs(ROOTFS_KEY)
         a.rootfs_release, a.min_kernel_abi = rel.version, img['min_kernel_abi']
         a.t49_bytes, a.s49_new_bound = a.t49_bytes or old['size'], a.s49_new_bound or old['tree_flash_bytes']
@@ -2333,18 +2425,35 @@ class Install(ReturnFront, UsbRoute):
         unreadable."""
         v = self.discover().get('uboot_b') or fail('the unit has no uboot_b')
         if not self.marked(v):
-            self.uboot = make_uboot_618(self.head(v, v['data']))
+            self.uboot = make_uboot_618(self.head(v, v['data']), self.model)
         root = os.path.join(self.a.backups, self.unit_id)
         for name in sorted(os.listdir(root)) if os.path.isdir(root) else ():
             p = os.path.join(root, name, 'uboot_b.img')
             if self.uboot is None or not self.uboot:
                 if os.path.isfile(p):
                     with open(p, 'rb') as f:
-                        self.uboot = make_uboot_618(f.read())
+                        self.uboot = make_uboot_618(f.read(), self.model)
         if not self.uboot:
             fail('uboot_b holds neither the 4.9 loader TECHO5 installs nor the 6.18 one; nothing was changed')
         check_fit(self.uboot, 'uboot_b image', UBOOT_SLOT_LIMIT)
         note('the 6.18 loader was made from this Dot\'s own')
+
+    def check_model_inputs(self):
+        """What the model, once read, asks of the files: a loader given by hand is this model's, and for the model with clock
+        the kernel FIT has its configuration and the release is new enough."""
+        if self.a.uboot:
+            sha, m = sha256_bytes(self.uboot), self.spec()
+            others = [h for o in models().values() if o.clock != m.clock for h in (o.std_uboot, o.uboot_618)]
+            if sha in others or (m.clock and sha != m.uboot_618):
+                fail('the --uboot file is not this model\'s 6.18 loader; nothing was changed. Leave --uboot out and it is made '
+                     'from the Dot\'s own')
+        if not self.spec().clock:
+            return
+        if (GANACHE_CONF, 'fdt') not in (fdt_props(self.fit) or {}):
+            fail('this kernel FIT has no %s configuration, so it does not start the Dot with clock. Use a newer release; '
+                 'nothing was changed' % GANACHE_CONF.rsplit('/', 1)[1])
+        if self.from_release:
+            self.signed_49(self.release_manifest)
 
     def same_files(self):
         if sha256_bytes(self.image) != self.intent['image_sha256'] or sha256_bytes(self.uboot) != self.intent['uboot_sha256'] or \
@@ -2435,6 +2544,7 @@ class Install(ReturnFront, UsbRoute):
         rc, out = self.sh_rc('[ -d %s ] && grep -q " /store " /proc/mounts && echo STORE_OK || echo NO_STORE' % shlex.quote(STORE))
         if rc != 0 or out.decode().strip() != 'STORE_OK':
             fail('%s is not there (4.9 in its rescue?); not creating it' % STORE)
+        self.read_model()
 
     def stale_members(self, kind):
         """Members of list L (10.7a) on the unit. standard: all of L; returned-49: all except W. The gate is ours."""
@@ -2473,9 +2583,10 @@ class Install(ReturnFront, UsbRoute):
                  'for a move; nothing was changed')
         t = (self.rd(RELEASE_FILE) or '').strip()
         m = re.fullmatch(r'techo5-brownie v(\d+)\.(\d+)\.(\d+) \([0-9a-f]+\)', t)     # build-dot-rootfs.py writes it
-        if not m or tuple(int(x) for x in m.groups()) < tuple(GATE_RELEASE_MIN):
-            fail('the unit\'s 4.9 release (%r) is older than the first release that honors the update lock and the gate '
-                 '(%s); update the unit first' % (t, '.'.join(str(x) for x in GATE_RELEASE_MIN)))
+        floor = self.spec().release_min
+        if not m or tuple(int(x) for x in m.groups()) < tuple(floor):
+            fail('the unit\'s 4.9 release (%r) is older than the first release this Dot can move from '
+                 '(%s); update the unit first' % (t, '.'.join(str(x) for x in floor)))
 
     def chips_ok(self):
         """The 6.18 kernel drives the TI amplifier and microphone converter only. Units with other chips (MAX98396, AK5704,
@@ -2485,6 +2596,33 @@ class Install(ReturnFront, UsbRoute):
             fail('this Dot 4 does not have the audio chips the 6.18 system supports (it needs the TAS5805M amplifier and the '
                  'TLV320ADC5140 microphone converter; the unit answered %r). It stays on 4.9; nothing was changed'
                  % out.decode('utf-8', 'replace').strip())
+        if self.spec().clock:
+            self.clock_ok()
+
+    def clock_parts(self):
+        """CLOCK_PROBE's four words: ring driver, readout name, frame file, restart hold."""
+        rc, out = self.read_rc(CLOCK_PROBE)
+        p = out.decode('utf-8', 'replace').split()
+        return p[1:] if rc == 0 and len(p) == 5 and p[0] == 'CLOCK' else ['none', 'none', 'noframe', 'nohold']
+
+    def clock_ok(self):
+        """The model with clock: the ring and the readout the 6.18 system drives, and the restart hold loaded on 4.9."""
+        ring, readout, frame, hold = self.clock_parts()
+        if ring != 'lp50xx':
+            fail('this Dot 4 does not have the light ring the 6.18 system drives (an LP5036 at 0-0031; its driver reads %r). '
+                 'It stays on 4.9; nothing was changed' % ring)
+        if (readout, frame) != ('lp5036-frame', 'frame'):
+            fail('the clock readout the 6.18 system drives was not found (an lp5036-frame device with a frame file at 0-0030; '
+                 'the unit answered %r, %r). It stays on 4.9; nothing was changed' % (readout, frame))
+        if hold != 'held':
+            fail('the restart fix (t5_dsphold) is not loaded, so the Dot must not be restarted yet. Update to dot-v1.0.114 or '
+                 'newer, unplug the Dot for 10 seconds, give it five minutes and run this again; nothing was changed')
+
+    def restart_ok(self):
+        """Asked right before a restart of 4.9: the model with clock restarts only with the hold loaded."""
+        if self.spec().clock and self.clock_parts()[3] != 'held':
+            fail('the restart fix (t5_dsphold) is not loaded on the Dot, so it was not restarted. Unplug it for 10 seconds, give '
+                 'it five minutes and run this again')
 
     def config_ok(self):
         """The stored Wi-Fi modules, firmware, the DSP firmware and the SSH config a 4.9 boot needs (design 2.3)."""
@@ -2508,7 +2646,7 @@ class Install(ReturnFront, UsbRoute):
             fail('system_b does not hold the rescue payload (a SquashFS with a 0xff tail); refusing')
         # the loader: the pinned 4.9 one in standard, the pinned 6.18 one in returned-49
         sha = self.remote_sha(v['uboot_b']['dev'], ul)
-        if kind == 'standard' and sha != STANDARD_UBOOT_B_SHA256:
+        if kind == 'standard' and sha != self.spec().std_uboot:
             fail('uboot_b is not the standard 4.9 loader (techo5b); refusing')
         if kind == 'returned-49' and sha != sha256_bytes(self.uboot):
             fail('uboot_b is not the pinned 6.18 loader; a unit that went back keeps it (D3), so this is not that state')
@@ -2677,7 +2815,7 @@ class Install(ReturnFront, UsbRoute):
         if self.running != '49':
             fail('the unit runs 6.18; run the installer on a unit that runs 4.9 (or resume with the gate on the unit)')
         probe = self.sh(CHIP_PROBE, 'reading the flash chip identity').replace('\r', '')
-        ok, msg = chip_verdict(probe)
+        ok, msg, self.chip_id = chip_verdict(probe)
         if not ok:
             fail(msg)
         note(msg)
@@ -2817,7 +2955,7 @@ class Install(ReturnFront, UsbRoute):
         self.info['wb_ok'], self.info['wb_need'], self.info['wb_avail'] = ok, need12, check_avail
         self.low_space = not ok
         note('space report: userdata %d KiB, available %d KiB, used49 %d KiB (du), chip %s' %
-             (self.info['total'] // 1024, avail // 1024, s49 // 1024, NAND_IDS_SUPPORTED))
+             (self.info['total'] // 1024, avail // 1024, s49 // 1024, self.chip_id))
         if not ok:
             note('the way back to 4.9 needs %d MiB free on /data after this move and the unit has %d MiB: the unit cannot keep '
                  'the 4.9 way-back files (design 12.3)' % (need12 // MIB, check_avail // MIB))
@@ -2905,7 +3043,7 @@ class Install(ReturnFront, UsbRoute):
         add('move-record.json', json.dumps(rec, indent=1, sort_keys=True).encode())
         add('space-report.txt', ('userdata %d KiB, available %d KiB, used49 %d KiB (du), chip %s\n' %
                                  (self.info['total'] // 1024, self.info['avail'] // 1024, self.info['s49'] // 1024,
-                                  NAND_IDS_SUPPORTED)).encode())
+                                  self.chip_id)).encode())
         self.write_new('SHA256SUMS', ''.join('%s  %s\n' % (h, n) for n, h in sorted(sums.items())).encode())
         for dirpath, _, files in os.walk(self.bdir):
             for f in files:
@@ -3272,6 +3410,7 @@ class Install(ReturnFront, UsbRoute):
                 self.full_sha(self.vols['uboot_b']) == self.target['uboot_b']:
             note('the unit already rebooted into 4.9 under the 6.18 loader; waiting for its boot to commit')
         else:
+            self.restart_ok()
             self.restart(('go',))
             self.wait_boot(old, '4.9.', 'reboot under the 6.18 loader')
         self.running = '49'
@@ -3320,6 +3459,7 @@ class Install(ReturnFront, UsbRoute):
     def step7(self):
         old = self.journal[7][1].replace('boot_id=', '')
         self.verify_misc('before the reboot')
+        self.restart_ok()
         self.restart(('go',))
         self.boot_id_new = self.wait_boot(old, '6.', 'reboot into 6.18')
         self.running = '618'
@@ -3338,7 +3478,7 @@ class Install(ReturnFront, UsbRoute):
         self.say('checking 6.18')
         ok = self.check_loop()
         if not ok:
-            print('\n6.18 came up but a check failed.' + RESCUE, file=sys.stderr)
+            print('\n6.18 came up but a check failed.' + self.guide_text(RESCUE), file=sys.stderr)
             fail('the unit is on 6.18 but did not pass every check (above); do not power-cycle it in a loop')
         root = WAYBACK if self.kind == 'standard' else WAYBACK_NEXT
         if self.parse_wayback(root) != {f: sha256_bytes(self.wb[f]) for f in WAYBACK_FILES}:
@@ -3650,6 +3790,7 @@ class Install(ReturnFront, UsbRoute):
             fail('give --kernel-fit and --rootfs (with their pins and --rootfs-release) together, or none of them')
         if all(given) or self.a.release:
             self.load_inputs()           # the in-flight prefix check needs the files the move wrote
+            self.check_model_inputs()
             if not self.a.uboot:
                 self.unit_loader()
             for key, data in (('uboot_sha256', self.uboot), ('fit_sha256', self.fit), ('image_sha256', self.image)):
@@ -3755,16 +3896,16 @@ class Install(ReturnFront, UsbRoute):
                 self.auto_release()
             if self.wrote:
                 if isinstance(e, Freeze):
-                    print(FREEZE_RESCUE, file=sys.stderr)
+                    print(self.guide_text(FREEZE_RESCUE), file=sys.stderr)
                 elif self.a.abort:
                     pass
                 elif self.a.way_back:
-                    print(RETURN_RESCUE, file=sys.stderr)
+                    print(self.guide_text(RETURN_RESCUE), file=sys.stderr)
                 elif self.a.usb_reinstall:
-                    print(USB_FAILURE, file=sys.stderr)
+                    print(self.guide_text(USB_FAILURE), file=sys.stderr)
                 else:
                     print('\nboot_b (the kernel) %s.' % ('WAS started' if self.boot_b_started else 'was NOT written'), file=sys.stderr)
-                    print(RESCUE, file=sys.stderr)
+                    print(self.guide_text(RESCUE), file=sys.stderr)
             raise
 
     def run(self):
@@ -3788,6 +3929,7 @@ class Install(ReturnFront, UsbRoute):
             print(self.BANNER)
         self.load_inputs()
         self.connect_checks()
+        self.check_model_inputs()
         self.unit_id = self.unit_identity()
         if not a.uboot:
             self.unit_loader()
@@ -3863,6 +4005,7 @@ class Install(ReturnFront, UsbRoute):
         if slot != ['EMPTY', 'PLAIN'] and slot[1:] != ['MOUNT'] and not marker:
             fail('slot b is in use for something else; nothing was changed')
         self.health()
+        self.restart_ok()
         if self.dry:
             note('dry run: the second slot can be put back, with one restart')
             return True

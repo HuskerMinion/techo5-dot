@@ -621,7 +621,7 @@ class MoveFromRelease(Release):
         real = inst.make_uboot_618
         self.addCleanup(lambda: setattr(inst, 'make_uboot_618', real))
         # the made-up loaders are not related the way the real ones are (Images.loader has a pair that is)
-        inst.make_uboot_618 = lambda raw: T.UBOOT618 if raw[:4096] in (T.UBOOT49, T.UBOOT618) else None
+        inst.make_uboot_618 = lambda raw, model='brownie': T.UBOOT618 if raw[:4096] in (T.UBOOT49, T.UBOOT618) else None
 
     def move(self, u, **kw):
         argv = ['--host', T.HOST, '--backups', self.backups, '--work', self.tmp, '--yes', '--wait-seconds', '30', '--healthy-seconds', '30']
@@ -1411,6 +1411,8 @@ class UsbRealBuild(Modes):
     """UsbTransport.build through install-brownie.py's own build(), with the options this installer's parser gives. Only the
     download, the loaders and the image builder are stood in for: a fake build hid an option that was never set."""
 
+    installer = 'install-brownie.py'
+
     def build(self, *extra):
         tar = os.path.join(self.tmp, 'rootfs.tar.gz')
         with tarfile.open(tar, 'w:gz') as t:
@@ -1418,8 +1420,9 @@ class UsbRealBuild(Modes):
             m.size = 4
             t.addfile(m, io.BytesIO(b'wpa!'))
         a = inst.parse_args(['--host', '198.51.100.7', '--usb-reinstall', '--rootfs-tar', tar, '--work', os.path.join(self.tmp, 'w'), *extra])
-        usb = RealUsb()
+        usb = RealUsb(self.installer)
         ib, runs = usb.ib, []
+        self.assertEqual(os.path.basename(ib.__file__), self.installer)
 
         def run(cmd, **kw):
             runs.append(cmd)
@@ -1443,6 +1446,10 @@ class UsbRealBuild(Modes):
             with open(payload[0][payload[0].index('--wpa-supplicant') + 1], 'rb') as f:
                 self.assertEqual(f.read(), b'wpa!')
             self.assertEqual(a.rootfs, extra[1] if extra else None)       # the caller's own options stay as they were
+
+
+class UsbRealBuildGanache(UsbRealBuild):
+    installer = 'install-ganache.py'
 
 
 class UsbHappy(UsbBase):
@@ -2138,6 +2145,113 @@ class MovePathDamagedLine(Modes):
                     '[    3.2] ubi0 error: ubi_io_read: error -74 (ECC error)\n')
         self.refused(u, 'FREEZE', exc=Freeze)
         self.assertEqual(self.vol_writes(u), ['uboot_b', 'system_b'])
+
+
+# --- the model with clock (ganache)
+
+
+class GRUnit(RUnit, T.GanacheUnit):
+    """The clock model with the return phase machine."""
+
+
+class GanacheModes(Modes, T.GanacheBase):
+    def moved(self, mode=None):
+        u = GRUnit()
+        u.avail_kb = 400000
+        self.quiet(u)
+        self.done_state(u)
+        u.avail_kb = 90000
+        if mode:
+            u.fs[inst.RETURN_MODE] = ('mode=%s\ntxn=x\n' % mode).encode()
+        return u
+
+    def test_move_way_back_and_choose_618_again(self):
+        u = self.moved()
+        i = self.make(u, way_back=True, hook_seconds=3)
+        i.a.expect_uboot_sha256 = None          # args() always pins one; the model's own hash is what must be used
+        with contextlib.redirect_stdout(io.StringIO()):
+            i.go()
+        self.assertEqual(u.running, '49')
+        self.assertEqual(bytes(u.vols['boot_b'][:len(T.BOOT49)]), T.BOOT49)
+        self.assertEqual(bytes(u.vols['uboot_b'][:len(T.GUBOOT618)]), T.GUBOOT618)
+        self.quiet(u, choose_618=True)
+        self.done_state(u)
+
+    def usb_unit(self):
+        u = self.moved('usb-only')
+        u.avail_kb = 120000
+        u.drop(S + '/slots/a')
+        u.drop(inst.WAYBACK)
+        u.writes.clear()
+        u.misc_writes = 0
+        return u
+
+    def reinstall(self, u):
+        made = []
+        test = self
+
+        class Fake(FakeUsb):
+            def __init__(self, script='install-brownie.py'):
+                made.append(script)
+                super().__init__(u, test.tmp)
+                test.fake = self
+        inst.UsbTransport = Fake          # Modes puts the real one back
+        i = self.make(u, usb_reinstall=True, rootfs_tar='x.tar.gz', ssh_key='/nonexistent-key')
+        with contextlib.redirect_stdout(io.StringIO()):
+            i.go()
+        return made
+
+    def test_usb_reinstall_uses_the_clock_models_installer(self):
+        u = self.usb_unit()
+        self.assertEqual(self.reinstall(u), ['install-ganache.py'])
+        self.assertEqual([x for x in self.fake.log if x.startswith('flash:')], ['flash:' + p for p, _ in inst.USB_WRITE_SET])
+
+    def test_usb_reinstall_takes_the_micron_chip_from_the_record_when_6_18_cannot_read_it(self):
+        u = self.usb_unit()
+        u.chip = 'PROBE_END\n'
+        self.assertEqual(self.reinstall(u), ['install-ganache.py'])
+
+    def test_the_write_set_is_install_ganaches_own(self):
+        src = T.rt(os.path.join(T.HERE, 'install-ganache.py'))
+        seen = re.findall(r"loader\.flash\('(\w+)', images\['(\w+)'\]\)", src)
+        self.assertEqual(tuple(seen[1:]), inst.USB_WRITE_SET)
+
+
+class GanacheRelease(Release, T.GanacheBase):
+    def setUp(self):
+        super().setUp()
+        real = inst.make_uboot_618
+        self.addCleanup(lambda: setattr(inst, 'make_uboot_618', real))
+        self.put_input('fit', T.GFIT)
+        inst.make_uboot_618 = lambda raw, model='brownie': T.GUBOOT618 if (model, raw[:4096]) in (
+            ('ganache', T.GUBOOT49), ('ganache', T.GUBOOT618)) else None
+
+    move, refuse = MoveFromRelease.move, MoveFromRelease.refuse
+
+    def test_move_from_a_release(self):
+        self.version = 'v1.0.114'
+        u = T.GanacheUnit()
+        self.move(u)
+        self.done_state(u)
+
+    def test_an_older_release_is_refused_before_anything_is_written(self):
+        self.version = 'v1.0.113'
+        for kw in ({}, {'release': 'dot-v1.0.113'}):
+            u = T.GanacheUnit()
+            self.refuse(u, '1.0.114', **kw)
+            self.assertEqual(u.writes, [])
+
+    def test_the_downloaded_4_9_has_the_same_floor(self):
+        i = inst.Install(inst.parse_args(['--host', T.HOST]), T.GanacheUnit())
+        entry = {'sha256': '0' * 64, 'size': 1, 'tree_flash_bytes': 1}
+        manifest = {'version': 'v1.0.113', 'rootfs': {inst.ROOTFS_KEY_49: entry}}
+        inst.GATE_RELEASE_MIN = (1, 0, 113)
+        i.model = 'ganache'
+        with self.assertRaises(Fail):
+            i.signed_49(manifest)
+        self.assertEqual(i.signed_49(dict(manifest, version='v1.0.114')), entry)
+        i.model = 'brownie'
+        self.assertEqual(i.signed_49(manifest), entry)
 
 
 class Containment(unittest.TestCase):

@@ -22,7 +22,7 @@ The Echo Input (cupcake) is the Dot 3's board and runs this same root filesystem
 (build-cannoli-bt-modules.sh, with their load-order) and ubiblock (through which boot.sh adopts the unit's
 speaker tuning from system_a); no wmtup. Its Wi-Fi and Bluetooth driver and
 firmware are the unit's own and stay out: the slot-B ramdisk, built from the unit's backup, adopts them
-into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's when built, else Alpine's.
+into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's.
 --board churro builds the Echo Pop's (MT8519, arm64) for TECHO5's own Linux 6.18 kernel: an aarch64 Alpine
 base and packages (fetch-churro-inputs.py, in inputs-churro/), echod built for arm64 with -tags
 dot,cannoli,churro, its boot scripts (rootfs-churro, over the Dot 2's) and the MT7663 Wi-Fi/Bluetooth firmware
@@ -186,10 +186,23 @@ DROP_NO_EXT4 = (
 )
 NO_EXT4_BOARDS = ('cannoli', 'brownie')
 
+# Left out of the armv7 images: spandsp and what only it needs. Alpine's bluealsa uses it to hide lost packets
+# in mSBC, wideband speech on Bluetooth calls; build-bluealsa.sh's has no mSBC, as the Dots run A2DP only. The
+# arm64 images carry Alpine's bluealsa, so they keep these.
+DROP_NO_MSBC = (
+    ('usr/lib/libspandsp.so*', ('libspandsp.so',)),
+    ('usr/lib/libtiff.so*', ('libtiff.so',)),
+    ('usr/lib/libjpeg.so*', ('libjpeg.so',)),
+    ('usr/lib/libwebp.so*', ('libwebp.so',)),
+    ('usr/lib/libsharpyuv.so*', ('libsharpyuv.so',)),
+    ('usr/lib/libzstd.so*', ('libzstd.so',)),
+)
+
 
 def drop_list(board):
     """What the board's image leaves out."""
-    return DROP_UNUSED + (DROP_NO_EXT4 if board in NO_EXT4_BOARDS else ())
+    return (DROP_UNUSED + (DROP_NO_EXT4 if board in NO_EXT4_BOARDS else ())
+            + (() if board in ARM64_BOARDS else DROP_NO_MSBC))
 
 
 def drop_unused_args(board):
@@ -465,10 +478,7 @@ def main(argv=None):
         print('no %s: the image has no Bluetooth stack for the 2019 Echo Dot 3 '
               '(tools/linux/build-crumpet-bt-modules.sh builds it)' % a.crumpet_bt_modules)
         crumpet_modules = []
-    bluealsa = [] if cannoli and not os.path.exists(a.bluealsa) else [a.bluealsa]
-    if not bluealsa:
-        print("no %s: Alpine's bluez-alsa 4.3.1 goes in (build-bluealsa.sh has the AAC fix)" % a.bluealsa)
-    needs = [a.daemon, busybox] + bluealsa + ([a.wpa_supplicant] + modules + crumpet_modules if donut or cannoli else [a.wmtup])
+    needs = [a.daemon, busybox, a.bluealsa] + ([a.wpa_supplicant] + modules + crumpet_modules if donut or cannoli else [a.wmtup])
     for f in needs:
         if not os.path.exists(f):
             sys.exit('missing %s (docs/building.md says how to fetch or build it)' % f)
@@ -532,8 +542,7 @@ def main(argv=None):
             '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'cannoli': 'techo5-cannoli',
                                           'brownie': 'techo5-brownie', 'laser': 'techo5-laser'}.get(a.board, 'techo5-dot'),
                                          a.release, commit), '-o', a.out]
-    for b in bluealsa:
-        cmd += ['--add', b + '=/usr/bin/bluealsa']
+    cmd += ['--add', a.bluealsa + '=/usr/bin/bluealsa']
     if donut or cannoli:
         cmd += ['--add', a.wpa_supplicant + '=/sbin/wpa_supplicant']
         for m in modules:

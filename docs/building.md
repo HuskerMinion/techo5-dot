@@ -84,7 +84,8 @@ The root filesystems carry no `btbridge` or `ubiblock` of their own: echod is bo
 Echo Pop) and `/usr/local/bin/ubiblock` (the Echo Dot 5th gen) hard links to `/usr/local/bin/echod`, stopping when
 the daemon does not carry them. It also leaves out what the packages bring that nothing on the board uses
 (`DROP_UNUSED`: `eapol_test`, `btmon`, `apk`, `mke2fs`, the GObject introspection files and a few libraries no program
-loads; and `e2fsck` on the Echo Dot 5th gen and Echo Dot 4th gen, whose userdata is UBIFS), makes
+loads; `e2fsck` on the Echo Dot 5th gen and Echo Dot 4th gen, whose userdata is UBIFS; and spandsp with its image
+libraries on the armv7 boards), makes
 `/bin/busybox` a hard link to the static busybox, and reads the tarball back to check that every library a program
 needs is in it (`tools/linux/elfdeps.py`).
 
@@ -126,7 +127,8 @@ A release carries it too (`release-dot.ps1 -KernelRadar61`).
 ## 5. bluez-alsa (Linux)
 
 Alpine's `bluealsa` crashes at start-up on the Dot. [tools/linux/build-bluealsa.sh](../tools/linux/build-bluealsa.sh)
-builds 4.3.1 the way Alpine does, plus the upstream fix, from checksummed downloads:
+builds 4.3.1 the way Alpine does, plus the upstream fix, from checksummed downloads. It leaves out mSBC
+(wideband speech on Bluetooth calls, which the Dot doesn't use), so it doesn't need spandsp:
 
 ```
 bash tools/linux/build-bluealsa.sh        # -> build/bluealsa/bluealsa
@@ -439,7 +441,7 @@ python3 tools/linux/push-cannoli-rootfs.py --host <address> build/techo5-cannoli
 The push copies the tarball over SSH to a unit running slot-B Linux (rescue or a slot). It unpacks it
 into the slot that isn't running, on trial, and makes that slot the next to boot. Then power on holding
 Volume-Up. Without the patched wpa_supplicant (`build-wpa-supplicant.sh`) the build stops: Alpine's
-does not join on this driver. bluez-alsa is `build-bluealsa.sh`'s when built, else Alpine's.
+does not join on this driver. bluez-alsa is `build-bluealsa.sh`'s.
 
 Nothing of the unit's own is in the tarball. The Wi-Fi and Bluetooth driver and firmware are in the
 slot-B ramdisk, built from the unit's backup. On every slot boot the ramdisk copies whatever differs

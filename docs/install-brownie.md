@@ -229,6 +229,11 @@ the Dot, writes 6.18 and restarts it twice. **Keep the `backups` folder.** You n
 python3 tools/install-brownie618.py --host <address> --ssh-key ~/.ssh/id_ed25519 --way-back
 ```
 
+To move to 6.18 again later, run the install command with `--choose-618`. It asks for `CHOOSE-6.18`.
+
+An update from Home Assistant never changes the kernel. The CPU temperature and the light sensor need the one from
+dot-v1.0.116. If you moved to 6.18 before that, go back to 4.9 and then to 6.18 again to get it.
+
 If it stops, read what it says and run the same command again. **If it says `FREEZE`, don't unplug the Dot
 and don't try again.** Open an issue with what it printed, without your Wi-Fi name, keys or addresses. If 6.18
 doesn't start, don't keep unplugging the Dot. See

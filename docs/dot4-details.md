@@ -17,7 +17,7 @@ differ, it says so. Everything else is the same for both.
 - [When an update is interrupted](#when-an-update-is-interrupted)
 - [TECHO5 only](#techo5-only)
 - [The clock](#the-clock), model with clock
-- [Linux 6.18: the reference](#linux-618-the-reference), model without clock
+- [Linux 6.18: the reference](#linux-618-the-reference)
 
 ## How it's laid out
 
@@ -298,18 +298,18 @@ LED chip stays dark. With SSH on, `echod tools clock show 12:34` writes to it by
 
 ## Linux 6.18: the reference
 
-Model without clock only. Start with [the short version](install-brownie.md#dot-4-on-linux-618), which has
-the warnings.
+Start with the short version, which has the warnings: [without clock](install-brownie.md#dot-4-on-linux-618) or
+[with clock](install-ganache.md#linux-618).
 
 Your settings, Home Assistant key and Fire OS in slot A stay as they are.
 
 ### What the Dot needs
 
-- The Macronix MX35LF4G24AD flash chip. It's the only one 6.18 is proven on. With another chip, please open an
-  issue with the name it prints.
+- The Macronix MX35LF4G24AD or Micron MT29F4G01ABAFD flash chip. With another chip, please open an issue with
+  the name it prints.
 - The TAS5805M amplifier and TLV320ADC5140 microphone converter.
-- Slot A holding a stock Fire OS build it knows (6562, 8149, 8338, 8344, 8349 or 8888), or a TECHO5 only
-  layout.
+- Slot A holding a stock Fire OS build it knows, or a TECHO5 only layout. Without clock: 6562, 8149, 8338, 8344,
+  8349 or 8888. With clock: 6448 or 8349.
 - A healthy, settled start. If the Dot was just updated or restarted, give it five minutes.
 
 ### When it says something else

@@ -243,11 +243,13 @@ python3 tools/install-brownie618.py --host <address> --ssh-key ~/.ssh/id_ed25519
 ```
 
 If that ends without an error, run it again without `--dry-run`. It asks you to type `INSTALL`, backs up
-the Dot, writes 6.18 and restarts it. **Keep the `backups` folder.** You need it to go back to 4.9:
+the Dot, writes 6.18 and restarts it twice. **Keep the `backups` folder.** You need it to go back to 4.9:
 
 ```
 python3 tools/install-brownie618.py --host <address> --ssh-key ~/.ssh/id_ed25519 --way-back
 ```
+
+To move to 6.18 again later, run the install command with `--choose-618`. It asks for `CHOOSE-6.18`.
 
 If it stops, read what it says and run the same command again. **If it says `FREEZE`, don't unplug the Dot
 and don't try again.** Open an issue with what it printed, without your Wi-Fi name, keys or addresses. If

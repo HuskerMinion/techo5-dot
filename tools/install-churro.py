@@ -1328,10 +1328,10 @@ def stage_ro_kernel_in_slot_b(loader, ro_fit, slot_b_uboot):
 
     `fastboot boot` of an unsigned FIT resets g0a0a16d units after 5.0 s, so slot B is made
     bootable instead: BL2 loads uboot_b, which runs `ubi read boot_b; bootm`. Slot A is not touched.
-    Refuses to stage unless the unit reports current-slot == 'a'. Returns {vol: (size, sha256)}."""
+    Refuses to stage unless the unit reports current-slot as 'a' or '_a'. Returns {vol: (size, sha256)}."""
     cur_slot = loader.var('current-slot')
-    if cur_slot != 'a':
-        fail("refusing to stage slot B: current-slot is %r, expected 'a' (nothing was written)" % cur_slot)
+    if cur_slot not in ('a', '_a'):
+        fail("refusing to stage slot B: current-slot is %r, expected 'a' or '_a' (nothing was written)" % cur_slot)
     staged_meta = {}
     for vol, src in (('boot_b', ro_fit), ('uboot_b', slot_b_uboot), ('misc', build_misc_image('b'))):
         staged_meta[vol] = loader.flash(vol, src)
@@ -2439,15 +2439,15 @@ def misc_drift_outside_record(backed_up_path, current_path, bdir, serial, allow=
 
 
 def back_up_unit_ro(host, identity, known_hosts, serial, backups_root, require_existing_stock=False,
-                    allow_misc_drift=False, current_misc_out=None):
+                    allow_misc_drift=False, current_misc_out=None, staged_meta=None):
     """Mandatory read-only backup of mtd0..mtd6 and 13 Pop UBI volumes into <backups>/<serial>/ (0700).
     Never overwrites partial/existing originals; refuses pre-write drift on protected slot-A/raw partitions."""
     return back_up_unit(_SshSide(host, identity, known_hosts, serial), serial, backups_root,
-                        require_existing_stock, allow_misc_drift, current_misc_out)
+                        require_existing_stock, allow_misc_drift, current_misc_out, staged_meta=staged_meta)
 
 
 def back_up_unit(side, serial, backups_root, require_existing_stock=False, allow_misc_drift=False,
-                 current_misc_out=None):
+                 current_misc_out=None, staged_meta=None):
     """The backup itself, the same for the read-only RAM kernel (SSH) and a rooted Fire OS (adb).
     When misc differs from an existing backup, a fresh copy of it is always taken for the comparison,
     and its path is appended to current_misc_out (when given) if misc drifted outside its record."""
@@ -2546,6 +2546,21 @@ def back_up_unit(side, serial, backups_root, require_existing_stock=False, allow
         sums[fname] = side.pull(dev, sz, dest, name)
 
     side.precheck('RO post-backup ECC check')
+    if staged_meta is not None:
+        for vol, (vsize, vsha) in staged_meta.items():
+            bfile = os.path.join(bdir, vol + '.img')
+            if not os.path.isfile(bfile) or os.path.getsize(bfile) < vsize:
+                fail('backed-up %s.img is missing or shorter than staged %s (%d bytes)'
+                     % (vol, vol, vsize))
+            with open(bfile, 'rb') as bf:
+                got_sha = sha(bf.read(vsize))
+            if got_sha != vsha:
+                fail('backed-up %s.img (%s) does not match staged %s (%s)'
+                     % (vol, got_sha[:16], vol, vsha[:16]))
+        write_private_exclusive(
+            bdir, 'STAGED',
+            b'boot_b, uboot_b, and misc are staged --flash-boot images, not stock slot B\n',
+        )
     sums_lines = ''.join('%s  %s\n' % (sums[k], k) for k in sorted(sums))
     write_private_exclusive(bdir, 'SHA256SUMS', sums_lines)
     note('backup complete and verified (%d images; excludes userdata and system_b)' % len(sums))
@@ -4112,16 +4127,16 @@ def run(argv=None):
                 ],
                 word='STAGE',
             )
-        elif a.select_a and a.flash_boot:
-            confirm(
-                a.force,
-                [
-                    '--select-a --flash-boot writes slot-A misc via the RAM access loader so the next',
-                    'power-on boots stock Fire OS. Slot A itself is untouched; boot_b and uboot_b remain',
-                    'in slot B.',
-                ],
-                word='SELECT_A',
-            )
+    elif select_a_flash and not a.dry_run:
+        confirm(
+            a.force,
+            [
+                '--select-a --flash-boot writes slot-A misc via the RAM access loader so the next',
+                'power-on boots stock Fire OS. Slot A itself is untouched; boot_b and uboot_b remain',
+                'in slot B.',
+            ],
+            word='SELECT_A',
+        )
 
     ensure_private_dir(a.work)
     img_dir = os.path.join(a.work, 'img')
@@ -4187,11 +4202,21 @@ def run(argv=None):
         if path != 'c':
             fail('--flash-boot is only valid on path (c) (the USB route); nothing was written')
         bdir_opt = os.path.join(a.backups, serial)
-        misc_base = None
-        misc_path = os.path.join(bdir_opt, 'misc.img')
-        if os.path.isfile(misc_path) and not os.path.islink(misc_path):
-            misc_base = pathlib.Path(misc_path).read_bytes()
-        loader.flash('misc', build_misc_image('a', misc_base))
+        misc_img = None
+        sums_opt = backup_complete(bdir_opt) if os.path.isdir(bdir_opt) else None
+        if sums_opt is not None:
+            misc_path = os.path.join(bdir_opt, 'misc.img')
+            try:
+                if os.path.isfile(misc_path) and not os.path.islink(misc_path):
+                    raw_misc = pathlib.Path(misc_path).read_bytes()
+                    if sha(raw_misc) == sums_opt.get('misc.img'):
+                        misc_img = build_misc_image('a', raw_misc)
+            except (OSError, techo5lib.Fail) as e:
+                note('verified backup misc.img could not be reused (%s); using built slot-A misc' % e)
+                misc_img = None
+        if misc_img is None:
+            misc_img = build_misc_image('a')
+        loader.flash('misc', misc_img)
         loader.reboot()
         step('slot A selected: power-cycle the Pop if needed and it boots stock Fire OS')
         set_outcome('finished')
@@ -4202,7 +4227,6 @@ def run(argv=None):
         verify_stock_restore_set(fit_mod, sig_mod, os.path.join(a.backups, serial), serial)
 
     bdir_pre = os.path.join(a.backups, serial)
-    had_existing_backup = False
     staged_meta = None
     if a.flash_boot:
         if path != 'c':
@@ -4213,41 +4237,22 @@ def run(argv=None):
                     fail('backup folder %s already exists but is incomplete or failed SHA256SUMS verification; '
                          'move it aside rather than overwriting partial originals (nothing was written)'
                          % mask_serial(bdir_pre, serial))
-                had_existing_backup = True
         note('staging the read-only kernel in slot B; slot A is not touched')
         staged_meta = stage_ro_kernel_in_slot_b(loader, a.ro_fit, techo5b_8349)
         note('slot B boots the read-only kernel from flash; waiting for it on USB (%s:%s)' % CONSOLE_POP)
     else:
         loader.boot_ram_fit(a.ro_fit)
-    ro_ip, ro_known = start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, ro_host_priv, ro_host_pub)
     current_misc = []
     try:
+        ro_ip, ro_known = start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, ro_host_priv, ro_host_pub)
         bdir, backup_sums, live_misc_rec = back_up_unit_ro(
             ro_ip, a.identity, ro_known, serial, a.backups, require_existing_stock=a.restore,
-            allow_misc_drift=True, current_misc_out=current_misc,
+            allow_misc_drift=True, current_misc_out=current_misc, staged_meta=staged_meta,
         )
     except techo5lib.Fail as e:
         if a.flash_boot:
             fail('%s (slot B was staged; run --select-a --flash-boot to return misc to slot A)' % e)
         raise
-
-    if a.flash_boot and not had_existing_backup:
-        for vol, (vsize, vsha) in staged_meta.items():
-            bfile = os.path.join(bdir, vol + '.img')
-            if not os.path.isfile(bfile) or os.path.getsize(bfile) < vsize:
-                fail('backed-up %s.img is missing or shorter than staged %s (%d bytes); slot B was staged'
-                     % (vol, vol, vsize))
-            with open(bfile, 'rb') as bf:
-                got_sha = sha(bf.read(vsize))
-            if got_sha != vsha:
-                fail('backed-up %s.img (%s) does not match staged %s (%s); slot B was staged'
-                     % (vol, got_sha[:16], vol, vsha[:16]))
-        staged_path = os.path.join(bdir, 'STAGED')
-        if not os.path.lexists(staged_path):
-            write_private_exclusive(
-                bdir, 'STAGED',
-                b'boot_b, uboot_b, and misc are staged --flash-boot images, not stock slot B\n',
-            )
 
     if a.backup_only:
         if a.flash_boot:
@@ -4349,12 +4354,24 @@ def run(argv=None):
         t5conf_path = write_private_exclusive(priv_dir, 'tee2-t5conf.img', t5conf_img)
         misc_b = build_misc_image('b', unit_misc)
         misc_rec = misc_b[0x360:0x368].hex()
-        flash_plan = [
-            ('boot_b', a.boot_fit),
-            ('tee2', t5conf_path),
-            ('uboot_b', unit_techo5b),
-            ('misc', misc_b),
-        ]
+        if a.flash_boot:
+            # Staging left misc selecting slot B; flip misc back to slot A before rewriting
+            # slot B so power loss mid-write leaves the Pop booting untouched stock slot A.
+            misc_a = build_misc_image('a', unit_misc)
+            flash_plan = [
+                ('misc', misc_a),
+                ('boot_b', a.boot_fit),
+                ('tee2', t5conf_path),
+                ('uboot_b', unit_techo5b),
+                ('misc', misc_b),
+            ]
+        else:
+            flash_plan = [
+                ('boot_b', a.boot_fit),
+                ('tee2', t5conf_path),
+                ('uboot_b', unit_techo5b),
+                ('misc', misc_b),
+            ]
 
     rescue_ip = rescue_known = None
     try:

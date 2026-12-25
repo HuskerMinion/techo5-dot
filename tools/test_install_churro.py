@@ -1535,14 +1535,17 @@ class EndToEndMockedFlows(unittest.TestCase):
         ro_bytes = pathlib.Path(self.ro_fit).read_bytes()
         boot_bytes = pathlib.Path(self.boot_fit).read_bytes()
         self.assertEqual([v for v, _, _ in flashed],
-                         ['boot_b', 'uboot_b', 'misc', 'boot_b', 'tee2', 'uboot_b', 'misc'])
+                         ['boot_b', 'uboot_b', 'misc', 'misc', 'boot_b', 'tee2', 'uboot_b', 'misc'])
         self.assertEqual(flashed[0][2], ic.sha(ro_bytes))
-        self.assertEqual(flashed[3][2], ic.sha(boot_bytes))
+        self.assertEqual(flashed[3][2], ic.sha(ic.build_misc_image('a')))
+        self.assertEqual(flashed[4][2], ic.sha(boot_bytes))
+        self.assertEqual(flashed[7][2], ic.sha(ic.build_misc_image('b')))
         self.assertEqual(verified, [])
         self.assertEqual(len(self.verified_flash), 1)
         self.assertEqual(self.verified_flash[0][0], TEST_IP)
         self.assertEqual(self.verified_flash[0][2], ic.MISC_RECORD_B.hex())
         self.assertEqual(sorted(self.verified_flash[0][3]), ['boot_b', 'misc', 'tee2', 'uboot_b'])
+        self.assertEqual(self.verified_flash[0][3]['misc'][1], flashed[7][2])
         self.assertEqual(self.rebooted, ['reboot', 'reboot'])
         self.assertEqual(pushed, [('slot_a_and_b', TEST_IP, 'Office Pop')])
 
@@ -1555,10 +1558,63 @@ class EndToEndMockedFlows(unittest.TestCase):
                         '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
                         flag, '--flash-boot', '--force',
                     ])
+        # --select-a --flash-boot requires typed SELECT_A confirmation without --force.
         with self._patched_env() as (flashed, _, _, _):
+            with mock.patch.object(techo5lib, 'interactive', return_value=True), \
+                    mock.patch('builtins.input', return_value='no') as m_in:
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    ic.main(self._base_args() + ['--select-a', '--flash-boot'])
+            self.assertIn('stopped', str(ctx.exception))
+            self.assertIn('SELECT_A', m_in.call_args[0][0])
+            self.assertEqual(flashed, [])
+        with self._patched_env() as (flashed, _, _, _):
+            with mock.patch.object(techo5lib, 'interactive', return_value=True), \
+                    mock.patch('builtins.input', return_value='SELECT_A') as m_in:
+                ic.main(self._base_args() + ['--select-a', '--flash-boot'])
+            self.assertIn('SELECT_A', m_in.call_args[0][0])
+        self.assertEqual([v for v, _, _ in flashed], ['misc'])
+        self.assertEqual(flashed[0][2], ic.sha(ic.build_misc_image('a')))
+
+    def test_select_a_flash_boot_verifies_backup_misc_before_reusing(self):
+        # Damaged misc.img in backup fails backup_complete() -> falls back to built slot-A misc.
+        with self._patched_env() as (flashed, _, _, _):
+            bdir = os.path.join(self.d, 'backups', SERIAL)
+            pathlib.Path(os.path.join(bdir, 'misc.img')).write_bytes(b'corrupted')
             ic.main(self._base_args() + ['--select-a', '--flash-boot', '--force'])
         self.assertEqual([v for v, _, _ in flashed], ['misc'])
         self.assertEqual(flashed[0][2], ic.sha(ic.build_misc_image('a')))
+
+        # Complete verified backup with custom bytes outside +0x360..+0x368 -> preserved on slot-A write.
+        with self._patched_env() as (flashed, _, _, _):
+            bdir = os.path.join(self.d, 'backups', SERIAL)
+            custom_misc = bytearray(ic.build_misc_image('b'))
+            custom_misc[0:16] = b'boot-recovery\x00\x00\x00'
+            custom_misc_bytes = bytes(custom_misc)
+            pathlib.Path(os.path.join(bdir, 'misc.img')).write_bytes(custom_misc_bytes)
+            sums_path = os.path.join(bdir, 'SHA256SUMS')
+            lines = []
+            for line in pathlib.Path(sums_path).read_text().splitlines():
+                h, name = line.split('  ', 1)
+                if name == 'misc.img':
+                    h = ic.sha(custom_misc_bytes)
+                lines.append('%s  %s\n' % (h, name))
+            pathlib.Path(sums_path).write_text(''.join(lines))
+            ic.main(self._base_args() + ['--select-a', '--flash-boot', '--force'])
+        self.assertEqual([v for v, _, _ in flashed], ['misc'])
+        self.assertEqual(flashed[0][2], ic.sha(ic.build_misc_image('a', custom_misc_bytes)))
+
+    def test_flash_boot_wifi_failure_after_staging_mentions_select_a_recovery(self):
+        with self._patched_env() as (flashed, _, _, _):
+            with mock.patch.object(ic, 'start_ro_bench_ssh',
+                                   side_effect=techo5lib.Fail('Wi-Fi lease timed out')):
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    ic.main(self._base_args() + [
+                        '--ro-fit', self.ro_fit, '--boot-fit', self.boot_fit, '--rootfs', self.rootfs,
+                        '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+                        '--ssh-key', self.ssh_pub, '--name', 'Office Pop', '--force', '--flash-boot',
+                    ])
+        self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'uboot_b', 'misc'])
+        self.assertIn('--select-a --flash-boot', str(ctx.exception))
 
     def test_flash_boot_backup_only_requires_confirmation_and_marks_staged(self):
         with self._patched_env() as (flashed, _, _, _):
@@ -1583,28 +1639,113 @@ class EndToEndMockedFlows(unittest.TestCase):
         bdir = os.path.join(self.d, 'backups', SERIAL)
         self.assertFalse(os.path.exists(os.path.join(bdir, 'STAGED')))
 
-        # Fresh backup created by --flash-boot: staged files are verified and STAGED marker is written.
+        # Fresh backup created by --flash-boot: staged_meta is passed to back_up_unit_ro and
+        # back_up_unit writes STAGED before SHA256SUMS (and refuses restore).
+        seen_staged = []
         with self._patched_env() as (flashed, _, _, _):
             shutil.rmtree(bdir)
-            ro_bytes = pathlib.Path(self.ro_fit).read_bytes()
-            tb_bytes = (pathlib.Path(self.d) / 'work' / 'out' / 'techo5b-8349.img').read_bytes() if (pathlib.Path(self.d) / 'work' / 'out' / 'techo5b-8349.img').exists() else None
             def fresh_backup(ro_ip, identity, ro_known, ser, backups_root, **kw):
+                seen_staged.append(kw.get('staged_meta'))
                 os.makedirs(bdir, exist_ok=True)
-                pathlib.Path(os.path.join(bdir, 'boot_b.img')).write_bytes(ro_bytes)
-                ub_src = pathlib.Path(os.path.join(self.d, 'work', 'out', 'techo5b-8349.img')).read_bytes()
-                pathlib.Path(os.path.join(bdir, 'uboot_b.img')).write_bytes(ub_src)
-                pathlib.Path(os.path.join(bdir, 'misc.img')).write_bytes(ic.build_misc_image('b'))
-                return bdir, {'uboot_a.img': '0'*64}, ic.MISC_RECORD_B.hex()
+                ic.write_private_exclusive(
+                    bdir, 'STAGED',
+                    b'boot_b, uboot_b, and misc are staged --flash-boot images, not stock slot B\n',
+                )
+                return bdir, {'uboot_a.img': '0' * 64}, ic.MISC_RECORD_B.hex()
             with mock.patch.object(ic, 'back_up_unit_ro', side_effect=fresh_backup):
                 ic.main(self._base_args() + [
                     '--ro-fit', self.ro_fit, '--wifi', 'TestNet',
                     '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
                     '--backup-only', '--flash-boot', '--force',
                 ])
+        self.assertEqual(len(seen_staged), 1)
+        self.assertEqual(sorted(seen_staged[0]), ['boot_b', 'misc', 'uboot_b'])
         self.assertTrue(os.path.isfile(os.path.join(bdir, 'STAGED')))
         with self.assertRaises(techo5lib.Fail) as ctx:
             ic.verify_stock_restore_set(mock.MagicMock(), mock.MagicMock(), bdir, SERIAL)
         self.assertIn('STAGED', str(ctx.exception))
+
+    def test_back_up_unit_writes_staged_before_sha256sums_and_never_marks_existing(self):
+        with tempfile.TemporaryDirectory() as td:
+            bdir = os.path.join(td, SERIAL)
+            vol_list = '\n'.join(
+                'ubi0_%d %s %d' % (i, v, ic.VOLMAX[v]) for i, v in enumerate(ic.BACKUP_UBI_VOLUMES)
+            )
+            mtd_list = '\n'.join('%s %s %d' % (m, n, sz) for m, n, sz in ic.RAW_MTD_PARTITIONS)
+            boot_b_bytes = b'ROFIT' + b'\xff' * (ic.VOLMAX['boot_b'] - 5)
+            uboot_b_bytes = b'TECHO5B' + b'\xff' * (ic.VOLMAX['uboot_b'] - 7)
+            misc_b_bytes = ic.build_misc_image('b')
+            staged_meta = {
+                'boot_b': (5, ic.sha(b'ROFIT')),
+                'uboot_b': (7, ic.sha(b'TECHO5B')),
+                'misc': (len(misc_b_bytes), ic.sha(misc_b_bytes)),
+            }
+
+            class FakeSide:
+                def __init__(self, bad_boot=False):
+                    self.bad_boot = bad_boot
+                def verify_serial(self):
+                    pass
+                def precheck(self, what):
+                    pass
+                def mtd_dev(self, m):
+                    return '/dev/' + m
+                def misc_record_script(self, dev):
+                    return 'misc_rec'
+                def run(self, script, what, timeout):
+                    if 'ubi0_*' in script:
+                        return vol_list
+                    if 'mtd$i/name' in script:
+                        return mtd_list
+                    if script == 'misc_rec':
+                        return ic.MISC_RECORD_B.hex()
+                    if 'sha256sum' in script:
+                        for _, name, _ in ic.RAW_MTD_PARTITIONS:
+                            if '/dev/' + name in script:
+                                return ic.sha(pathlib.Path(os.path.join(bdir, name + '.img')).read_bytes())
+                        for i, v in enumerate(ic.BACKUP_UBI_VOLUMES):
+                            if '/dev/ubi0_%d' % i in script:
+                                return ic.sha(pathlib.Path(os.path.join(bdir, v + '.img')).read_bytes())
+                        for m, name, _ in ic.RAW_MTD_PARTITIONS:
+                            if '/dev/' + m in script:
+                                return ic.sha(pathlib.Path(os.path.join(bdir, name + '.img')).read_bytes())
+                    raise AssertionError('unexpected run: ' + script)
+                def pull(self, dev, sz, dest, name):
+                    if name == 'boot_b':
+                        raw = (b'WRONG' + b'\xff' * (sz - 5)) if self.bad_boot else boot_b_bytes
+                    elif name == 'uboot_b':
+                        raw = uboot_b_bytes
+                    elif name == 'misc':
+                        raw = misc_b_bytes
+                    else:
+                        raw = b'\xaa' * sz
+                    pathlib.Path(dest).write_bytes(raw)
+                    return ic.sha(raw)
+
+            # 1. Staged hash mismatch fails before STAGED or SHA256SUMS is written.
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.back_up_unit(FakeSide(bad_boot=True), SERIAL, td, staged_meta=staged_meta)
+            self.assertIn('does not match staged boot_b', str(ctx.exception))
+            self.assertFalse(os.path.exists(os.path.join(bdir, 'SHA256SUMS')))
+            self.assertFalse(os.path.exists(os.path.join(bdir, 'STAGED')))
+            shutil.rmtree(bdir)
+
+            # 2. Clean staged backup writes STAGED strictly before SHA256SUMS.
+            written_files = []
+            orig_wpe = ic.write_private_exclusive
+            def track_wpe(parent, name, data):
+                written_files.append(name)
+                return orig_wpe(parent, name, data)
+            with mock.patch.object(ic, 'write_private_exclusive', side_effect=track_wpe):
+                ic.back_up_unit(FakeSide(), SERIAL, td, staged_meta=staged_meta)
+            self.assertEqual(written_files, ['STAGED', 'SHA256SUMS'])
+            self.assertTrue(os.path.isfile(os.path.join(bdir, 'STAGED')))
+            self.assertTrue(os.path.isfile(os.path.join(bdir, 'SHA256SUMS')))
+
+            # 3. Preexisting stock backup (no STAGED) is NOT marked STAGED on a later --flash-boot run.
+            os.remove(os.path.join(bdir, 'STAGED'))
+            ic.back_up_unit(FakeSide(), SERIAL, td, staged_meta=staged_meta)
+            self.assertFalse(os.path.exists(os.path.join(bdir, 'STAGED')))
 
     def test_flash_boot_refuses_non_a_slot_and_incomplete_backup_before_write(self):
         fake_loader = mock.MagicMock()
@@ -1613,6 +1754,16 @@ class EndToEndMockedFlows(unittest.TestCase):
             ic.stage_ro_kernel_in_slot_b(fake_loader, self.ro_fit, self.ro_fit)
         self.assertIn('current-slot', str(ctx.exception))
         fake_loader.flash.assert_not_called()
+
+        # Both 'a' and '_a' are accepted by stage_ro_kernel_in_slot_b (matching UnitFastboot._check_write).
+        for slot_val in ('a', '_a'):
+            ok_loader = mock.MagicMock()
+            ok_loader.var.return_value = slot_val
+            ok_loader.flash.side_effect = lambda vol, src: (1, '0' * 64)
+            meta = ic.stage_ro_kernel_in_slot_b(ok_loader, self.ro_fit, self.ro_fit)
+            self.assertEqual([c.args[0] for c in ok_loader.flash.call_args_list], ['boot_b', 'uboot_b', 'misc'])
+            self.assertEqual(sorted(meta), ['boot_b', 'misc', 'uboot_b'])
+            ok_loader.reboot.assert_called_once()
 
         with self._patched_env() as (flashed, _, _, _):
             bdir = os.path.join(self.d, 'backups', SERIAL)

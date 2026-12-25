@@ -147,8 +147,8 @@ Not working yet:
 - The Zigbee/Thread radio.
 - Wake word direction.
 
-The [light sensor](laser-details.md#light-sensor) doesn't work on the first unit, and gives no `Lux` reading on
-the second one either.
+The [light sensor](laser-details.md#light-sensor) doesn't work on the two units checked, so they have no `Lux`
+reading.
 
 ## Updates with Fire OS kept (in place)
 

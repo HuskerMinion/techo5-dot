@@ -322,7 +322,7 @@ Your settings, Home Assistant key and Fire OS in slot A stay as they are.
 | You want a TECHO5 only Dot's second slot back on 4.9 | Run with `--restore-two-slots`. |
 | Asks for `USB-ONLY` | The Dot has no room to keep a way back to 4.9. Going back would mean a full reinstall over USB, which hasn't been shown to work on a nearly full Dot. Free some space first. With `--yes` it needs `--accept-usb-only`. |
 | `storage not healthy` on a `--dry-run`, with a number other than 0 after `BAD` | The flash has bad blocks. Nothing was written, so you can restart and use the Dot as usual, whatever the `FREEZE` text says. It stays on 4.9. |
-| Not enough room | Remove add-ons or logs from the Dot and run it again. |
+| Not enough room | Remove add-ons or logs from the Dot and run it again. With Fire OS kept, its logs in `/data/acedropbox` and `/data/minerva/metrics` can go. Leave `/data/davs` alone, it holds Amazon's wake words for other languages. |
 | `Add --release dot-v...` | A newer release came out after you started. Add what it says. |
 | An earlier run stopped during the backup | Run with `--release-gate`, delete the unfinished folder under `backups`, and start again. |
 | Stale 6.18 records | Run again with `--reset-stale-618`. It removes them after the backup is checked. |

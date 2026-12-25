@@ -275,7 +275,7 @@ What works:
 What doesn't yet:
 
 - Bluetooth, wake word direction, the 3.5 mm output and the Zigbee/Thread radio
-- On the first unit, the light sensor's interrupt line is stuck, so it reports no room brightness. The second one gives no reading either.
+- The light sensor. Its interrupt line was stuck on both units checked, so there's no room brightness
 
 What's different: no rooting first, and Fire OS stays in slot A. `--select-a` goes back.
 

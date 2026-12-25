@@ -53,6 +53,7 @@ import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import wifi_conf as techo5_wifi_conf  # noqa: E402
+from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, IS_MACOS, LET_ADD_HELP, LET_ADD_MARKER, Console, adb_devices, ask,  # noqa: E402
                        ask_name, ask_wifi, check_let_add, check_serial_access, confirm, default_dir,
                        fail, hash_file, interactive, let_add_done, list_consoles, need, new_api_key, note,
@@ -159,6 +160,8 @@ def ask_network(a):
     if a.no_wifi:
         note('no Wi-Fi network will be written: tools/set-wifi.py sets one later, over the USB console')
         return None
+    if a.wifi_copied:
+        return a.wifi_copied
     ssid = a.wifi
     if not ssid:
         if not interactive():
@@ -939,6 +942,7 @@ def main():
     ap.add_argument('--name', help='the name Home Assistant shows (asked for when missing)')
     ap.add_argument('--wifi', metavar='NAME', help='the Wi-Fi network to join (the passphrase is asked for)')
     ap.add_argument('--wifi-passphrase-file', help='a file holding the --wifi passphrase, for running from a script')
+    ap.add_argument('--wifi-from', metavar='ADDRESS', help=WIFI_FROM_HELP)
     ap.add_argument('--no-wifi', action='store_true', help='write no network; tools/set-wifi.py sets one later over USB')
     ap.add_argument('--key-file', help='where the Home Assistant key is kept (default backups/<serial>/home-assistant.key)')
     ap.add_argument('--let-home-assistant-add', action='store_true', help=LET_ADD_HELP)
@@ -960,6 +964,7 @@ def main():
     a = ap.parse_args()
     if a.no_wifi and (a.wifi or a.wifi_passphrase_file):
         fail('--no-wifi and --wifi do not go together')
+    take_wifi_from(a, **{'--no-wifi': a.no_wifi})
     if sum((bool(a.select), a.restore, a.dry_run)) > 1:
         fail('--select, --restore and --dry-run do not go together')
     check_let_add(a, **{'--key-file': a.key_file})

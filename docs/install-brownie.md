@@ -133,6 +133,9 @@ python3 tools/install-brownie.py --firebreak ../firebreak --laser-os-builder ../
     --rootfs techo5-brownie-rootfs-<version>.tar.gz --wifi "My network" --ssh-key ~/.ssh/id_ed25519.pub
 ```
 
+Already have a TECHO5 device on that Wi-Fi? Use `--wifi-from <its address>` instead of `--wifi`, and you don't
+type the password. That device needs SSH switched on, with your SSH key.
+
 It asks what to call the Dot. If it says you're not in the `dialout` group or ModemManager is running, fix
 that first. Then you power-cycle the Dot twice:
 

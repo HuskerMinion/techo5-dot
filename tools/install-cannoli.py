@@ -56,6 +56,7 @@ import tarfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, Adb, Console, Fail, Fastboot, adb_devices, ask, ask_name, ask_wifi, check_gift, confirm,  # noqa: E402
                        default_dir, download_checked, fail, hash_file, interactive, need, new_api_key, note,
                        repo_root, run_main, step, valid_api_key, write_private)
@@ -972,6 +973,7 @@ def main():
     ap.add_argument('--key-file', help='where the Home Assistant key is kept (default backups/<serial>/home-assistant.key)')
     ap.add_argument('--wifi', '--wifi-ssid', dest='wifi_ssid', help="a Wi-Fi network instead of the one Fire OS saved")
     ap.add_argument('--wifi-passphrase-file', help='a file holding the --wifi passphrase')
+    ap.add_argument('--wifi-from', metavar='ADDRESS', help=WIFI_FROM_HELP)
     ap.add_argument('--ssh-key', help='an SSH public key allowed to log in as root')
     ap.add_argument('--wake-words', default='okay_nabu,hey_jarvis,hey_mycroft,alexa,' + ','.join(dot.EXTRA_MODELS))
     ap.add_argument('--for-someone-else', action='store_true',
@@ -986,8 +988,9 @@ def main():
     a = ap.parse_args()
     # --ssh-key is refused here too: the daemon's first run wipes the state directory's ssh/ the first time
     # it sees the marker, so a key written with it would be gone by the first SSH login.
-    check_gift(a, **{'--name': a.name, '--wifi': a.wifi_ssid, '--wifi-passphrase-file': a.wifi_passphrase_file,
-                     '--key-file': a.key_file, '--ssh-key': a.ssh_key})
+    check_gift(a, **{'--name': a.name, '--wifi': a.wifi_ssid, '--wifi-from': a.wifi_from,
+                     '--wifi-passphrase-file': a.wifi_passphrase_file, '--key-file': a.key_file, '--ssh-key': a.ssh_key})
+    take_wifi_from(a, 'wifi_ssid')
     if a.for_someone_else and a.rescue_only:
         fail("--for-someone-else needs the root filesystem: the rescue environment has no setup of its own")
     need(a.adb, 'install the Android platform tools (adb)')
@@ -1563,7 +1566,9 @@ def identity(a, adb, root):
                 fail('%s has no saved Wi-Fi network: pass --wifi, or --for-someone-else to leave the network to '
                      'Improv over Bluetooth' % a.serial)
             ssid = ask('Wi-Fi network name')
-        if a.wifi_passphrase_file:
+        if a.wifi_copied:
+            wifi_conf = a.wifi_copied
+        elif a.wifi_passphrase_file:
             with open(a.wifi_passphrase_file, encoding='utf-8-sig') as f:
                 wifi_conf = techo5_wifi_conf(ssid, f.read().rstrip('\r\n'))
         else:

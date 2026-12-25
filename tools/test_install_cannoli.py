@@ -1129,7 +1129,7 @@ class PushText(unittest.TestCase):
 class Gift(unittest.TestCase):
     def args(self, **kw):
         import argparse
-        d = dict(for_someone_else=False, wifi_ssid=None, wifi_passphrase_file=None, key_file=None, name=None,
+        d = dict(for_someone_else=False, wifi_ssid=None, wifi_copied=None, wifi_passphrase_file=None, key_file=None, name=None,
                  serial=SERIAL)
         d.update(kw)
         return argparse.Namespace(**d)

@@ -165,6 +165,9 @@ python3 tools/install-churro.py \
     --backup-only
 ```
 
+Already have a TECHO5 device on that Wi-Fi? Use `--wifi-from <its address>` instead of `--wifi`, and you don't
+type the password. That device needs SSH switched on, with your SSH key.
+
 Use your own Wi-Fi name. It asks for the passphrase. When it says to, press Enter and then plug the power in,
 without holding any button.
 

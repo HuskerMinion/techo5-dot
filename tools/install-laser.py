@@ -55,6 +55,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, Console, ask_name, check_serial_access,  # noqa: E402
                        check_ssh_identity, fail, note, repo_root, run_main, step, valid_api_key)
 
@@ -255,6 +256,7 @@ def main():
     ap.add_argument('--work', default=os.path.join(repo_root(), 'laser-work'), help='where the built images go')
     ap.add_argument('--name', help='the name Home Assistant shows (default: asked, "Echo")')
     ap.add_argument('--wifi', help="the Wi-Fi network's name; its passphrase is asked for (default: the one the rescue already has)")
+    ap.add_argument('--wifi-from', metavar='ADDRESS', help=WIFI_FROM_HELP)
     ap.add_argument('--key-file', help="a Home Assistant key to use (32 bytes of base64); default: the Echo's own, else a new one")
     ap.add_argument('--ssh-key', help='an SSH public key allowed in as root; its private key pushes the root filesystem')
     ap.add_argument('--identity', help='the private key for the push (default: --ssh-key without .pub)')
@@ -301,6 +303,7 @@ def main():
         if not a.identity or not os.path.isfile(a.identity):
             fail('the private key for the push was not found; give --identity')
         check_ssh_identity(a.identity, pub)
+        take_wifi_from(a)
         if a.key_file and os.path.exists(a.key_file):
             with open(a.key_file) as f:
                 if not valid_api_key(f.read().strip()):

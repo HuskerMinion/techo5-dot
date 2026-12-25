@@ -50,6 +50,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import wifi_conf as techo5_wifi_conf  # noqa: E402
+from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_DOT, CONSOLE_TECHO5, Adb, Console, ask, ask_name, ask_wifi, check_gift, check_serial_access,  # noqa: E402
                        console_hint, default_dir, download_checked, fail, head_is_android, interactive, md5,
                        need, new_api_key, note, pick_unit, repo_root, run_main, step, valid_api_key,
@@ -357,6 +358,7 @@ def main():
     ap.add_argument('--ssh-key', help='an SSH public key allowed to log in as root once SSH is switched on')
     ap.add_argument('--wifi', '--wifi-ssid', dest='wifi_ssid', help="a Wi-Fi network to join instead of the one Fire OS saved (asks for the passphrase)")
     ap.add_argument('--wifi-passphrase-file', help='a file holding the --wifi passphrase, for running from a script')
+    ap.add_argument('--wifi-from', metavar='ADDRESS', help=WIFI_FROM_HELP)
     ap.add_argument('--for-someone-else', action='store_true',
                     help='a gift install: no Wi-Fi, name or key is asked for or written; the Dot starts its own setup when next powered on')
     ap.add_argument('--dry-run', action='store_true', help='checks, backups, download and boot image; write nothing')
@@ -364,8 +366,9 @@ def main():
     ap.add_argument('--work', default=default_dir('TECHO5_WORK', 'build'))
     ap.add_argument('--adb', default='adb')
     a = ap.parse_args()
-    check_gift(a, **{'--name': a.name, '--wifi': a.wifi_ssid, '--wifi-passphrase-file': a.wifi_passphrase_file,
-                     '--key-file': a.key_file, '--ssh-key': a.ssh_key})
+    check_gift(a, **{'--name': a.name, '--wifi': a.wifi_ssid, '--wifi-from': a.wifi_from,
+                     '--wifi-passphrase-file': a.wifi_passphrase_file, '--key-file': a.key_file, '--ssh-key': a.ssh_key})
+    take_wifi_from(a, 'wifi_ssid')
     need(a.adb, 'install the Android platform tools (adb)')
     ssh_key = None
     if a.ssh_key:
@@ -488,7 +491,9 @@ def main():
             if not interactive():
                 fail('%s has no saved Wi-Fi network: pass --wifi (the passphrase is asked for, or read from --wifi-passphrase-file)' % a.serial)
             ssid = ask('Wi-Fi network name')
-        if a.wifi_passphrase_file:
+        if a.wifi_copied:
+            wifi_conf = a.wifi_copied
+        elif a.wifi_passphrase_file:
             # UTF-8, whatever this computer's code page, with a BOM (Notepad's) dropped. Only the line's
             # end goes: a passphrase may begin or end with spaces.
             with open(a.wifi_passphrase_file, encoding='utf-8-sig') as f:

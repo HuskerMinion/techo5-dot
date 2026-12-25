@@ -127,7 +127,7 @@ On a reinstall, an older copy of TECHO5 may have to go to make room. It asks fir
 yes ahead of time.
 
 `--for-someone-else` clears any name, key and Wi-Fi from an earlier install. You can't combine it with
-`--name`, `--wifi`, `--wifi-passphrase-file`, `--key-file`, `--ssh-key` or `--rescue-only`. An SSH key would
+`--name`, `--wifi`, `--wifi-from`, `--wifi-passphrase-file`, `--key-file`, `--ssh-key` or `--rescue-only`. An SSH key would
 be wiped at the first start anyway.
 
 If you add an SSH key by hand on a running Dot, run `sync` before you pull the power. Otherwise you can lose

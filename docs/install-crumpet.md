@@ -182,6 +182,21 @@ there's no older one to go back to.
 since most files are shared between the two versions. With both slots in use, about 12 MB is left to spare for
 the next update.
 
+### If an update is refused for lack of room
+
+This happens when the Dot has its copy of Amazon's wake word engine, about 17 MB. The update check asks for
+more room than it needs, so it says no and changes nothing. You can make room by removing that copy for a
+moment. Two people did this on their Dots to get v1.0.115.
+
+1. If you added Amazon wake words from another Echo, press **Save these wake words to this computer** on the
+   setup page. Removing the copy removes them too.
+2. In Home Assistant, pick a wake word that isn't Amazon's.
+3. Over SSH, run `rm -r /store/techo5/vendor-wake`.
+4. Install the update right away. Don't restart the Dot first, because it puts the copy back at every start.
+5. After the update, pick **Alexa (Amazon's engine)** again. The Dot takes a new copy from its own Fire OS.
+
+You may need to do this at the next update too.
+
 ## The ways back
 
 | What happened | What to do |

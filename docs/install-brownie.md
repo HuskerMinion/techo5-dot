@@ -23,6 +23,9 @@ anything is being written.
 - A USB cable you can cut up, or a pogo-pin adapter (step 1).
 - A PC running Linux.
   It has also been installed from an Apple Silicon Mac. See [macOS](dot4-details.md#macos).
+  On Windows 11, one person built the images in WSL and installed from Windows itself. See
+  [their report](https://github.com/HuskerMinion/techo5-dot/issues/192). The script posted there is a
+  cleaned-up version that hasn't been run on a Dot yet.
 - Home Assistant with the ESPHome integration. It's built in.
 
 ## Step 1: Connect USB to the board

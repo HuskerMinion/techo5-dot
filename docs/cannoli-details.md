@@ -196,9 +196,25 @@ because Fire OS keeps its own files there. The update card shows both numbers.
 Try these in order, and try the update again after each one:
 
 1. **Remove Fire OS's voice prompts.** In Home Assistant, open the Dot's device page and press
-   **Remove Fire OS voice prompts** under Diagnostic. TECHO5 doesn't use them. It frees up to about 20 MB and
-   can't be undone. Your wake words stay. The button is only there on versions newer than dot-v1.0.114, while
-   there are prompts to remove.
+   **Remove Fire OS voice prompts** under Diagnostic. Nothing is removed yet: **Update status** tells you what
+   goes and what stays. If you want to go ahead, press **Yes, remove voice prompts** within 10 minutes. If not,
+   do nothing, and the Dot stays as it is.
+
+   This frees up to about 20 MB. The prompts are Fire OS's spoken messages, and TECHO5 doesn't use them. Your
+   wake words and settings stay. The Dot can't put the prompts back, and neither does a restore to stock Fire OS.
+   To keep a copy, turn SSH on and run this first:
+
+   ```
+   ssh root@<address> "cd /data/davs/resources && tar -czf - earconspeech_*_preinstall" > fireos-prompts.tar.gz
+   ```
+
+   To put them back later:
+
+   ```
+   ssh root@<address> "tar -C /data/davs/resources -xzf -" < fireos-prompts.tar.gz
+   ```
+
+   The buttons are only there on versions newer than dot-v1.0.114, while there are prompts to remove.
 
 2. **Remove the old boot image.** If the message mentions `boot_b-prev.img`, run this. It frees about 12 MB,
    and the copy on your computer stays:

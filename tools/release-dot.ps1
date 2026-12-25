@@ -521,7 +521,9 @@ if ($IsLinux) {
     $env:GOOS = 'linux'; $env:GOARCH = 'arm'; $env:GOARM = '7'; $env:CGO_ENABLED = '0'
     try {
         Push-Location (Join-Path $Techo5 'echod')
-        & $Go build -trimpath -ldflags '-s -w' -o $execBuilt ./cmd/vendorwake-exec
+        # Built for size, with the flags TECHO5's tools/vendorwake/build-exec.sh uses (build.sh above runs it).
+        $execFlags = @(Get-Content (Join-Path $vwDir 'exec-flags.txt') -ErrorAction Stop | Where-Object { $_ })
+        & $Go build -trimpath -ldflags '-s -w' @execFlags -o $execBuilt ./cmd/vendorwake-exec
         if ($LASTEXITCODE -ne 0) { throw 'vendorwake-exec build failed' }
         Pop-Location
     } finally {

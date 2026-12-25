@@ -799,8 +799,8 @@ class Image(unittest.TestCase):
         with open(path, encoding='utf-8') as f:
             boot = f.read()
         self.assertIn('= tsl2572 ]', boot)
-        self.assertIn('echo 0.196560 > "$d/in_intensity0_integration_time"', boot)
-        self.assertIn('echo 8 > "$d/in_intensity0_calibscale"', boot)
+        self.assertIn('echo 0.690690 > "$d/in_intensity0_integration_time"', boot)
+        self.assertIn('echo 120 > "$d/in_intensity0_calibscale"', boot)
         self.assertLess(boot.index('in_intensity0_integration_time'), boot.index('$BB touch /run/techo5/ready'))
         # Run the block against a fake sysfs: only the tsl2572 gets the window.
         m = re.search(r'# --- Room light:.*?\ndone\n', boot, re.S)
@@ -814,9 +814,9 @@ class Image(unittest.TestCase):
             r = subprocess.run(['sh', '-c', 'BB=; say() { :; }\n' + block], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             with open(os.path.join(d, 'iio:device1', 'in_intensity0_integration_time')) as f:
-                self.assertEqual(f.read().strip(), '0.196560')
+                self.assertEqual(f.read().strip(), '0.690690')
             with open(os.path.join(d, 'iio:device1', 'in_intensity0_calibscale')) as f:
-                self.assertEqual(f.read().strip(), '8')
+                self.assertEqual(f.read().strip(), '120')
             self.assertFalse(os.path.exists(os.path.join(d, 'iio:device0', 'in_intensity0_integration_time')))
 
     def test_build_dot_rootfs_brownie618(self):

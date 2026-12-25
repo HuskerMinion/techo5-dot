@@ -69,6 +69,8 @@ The Dots and Echos that use `install-dot.py` need unlocking first. So do the 201
 
 Pick your device in the [table above](#supported-devices) and follow its guide. It takes you all the way to Home Assistant.
 
+Want to talk to Claude, ChatGPT, Gemini or a model of your own after that? See [Talking to an AI on your Echo](https://github.com/HuskerMinion/techo5/blob/main/docs/ai-quick-start.md).
+
 The Echo Dot 2nd gen, Echo 2nd gen, Echo Dot 3rd gen (2018) and Echo Input use the same installer, `install-dot.py`. They share their flags, recovery and boot image updates in [docs/dot-details.md](docs/dot-details.md). A community guide in German is at [chr-braun's guide for the Echo Dot 2](https://github.com/chr-braun/techo5-dot-de); where it and the English docs differ, the English docs are right.
 
 ### Coming from Fire OS 5

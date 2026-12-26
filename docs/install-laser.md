@@ -138,11 +138,11 @@ Music, wake words and the rest are in [Setting it up](https://github.com/HuskerM
 ## What works
 
 The wake word, the speaker, all six microphones, the LED ring, the buttons and Wi-Fi work on the first unit.
-On the second one, Assist, Music Assistant, Spotify Connect and AirPlay work too.
+On the second one, Assist, Music Assistant, Spotify Connect and AirPlay work too. Since dot-v1.0.117 a phone can
+play to it over Bluetooth. That was tried on one unit.
 
 Not working yet:
 
-- Bluetooth.
 - The 3.5 mm jack.
 - The Zigbee/Thread radio.
 - Wake word direction.

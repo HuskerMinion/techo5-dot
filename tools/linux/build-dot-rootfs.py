@@ -453,7 +453,7 @@ def main(argv=None):
             a.bt_modules = j(REPO, 'build', a.board + '-bt-modules')  # each kernel's own, never another board's
         order_file = j(a.bt_modules, 'load-order')
         if brownie and not os.path.exists(order_file):
-            print('no %s: the image has no Bluetooth stack (tools/linux/build-brownie-bt-modules.sh builds the Echo Dot 4th gen\'s)' % order_file)
+            print('no %s: the image has no Bluetooth stack (tools/linux/build-brownie-bt-modules.sh builds the one for the Echo Dot 4th gen and the Echo 4th gen)' % order_file)
             order, modules = [], []
         elif not os.path.exists(order_file):
             sys.exit('missing %s (tools/linux/build-cannoli-bt-modules.sh)' % order_file)
@@ -463,7 +463,7 @@ def main(argv=None):
             modules = [j(a.bt_modules, m + '.ko') for m in order] + [order_file]
         if a.board == 'brownie':
             # Built beside the Bluetooth modules, not in their load-order: boot.sh loads it by name, on the
-            # model with clock only. Never the Echo 4th gen's (laser), which has another kernel.
+            # model with clock only, so never in the Echo 4th gen's image (laser).
             dsphold = j(a.bt_modules, 't5_dsphold.ko')
             if os.path.exists(dsphold):
                 modules.append(dsphold)

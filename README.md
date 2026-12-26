@@ -271,11 +271,12 @@ What works:
 - The LED ring, buttons and Wi-Fi
 - Assist, Music Assistant, Spotify Connect and AirPlay, tried on one of them
 - Music from a phone over Bluetooth, since dot-v1.0.117, tried on one
+- The 3.5 mm jack as an output, since dot-v1.0.117, tried on one. The speaker goes quiet while something is plugged in
 - Two root filesystem slots. An update from the setup page worked on one unit, and a rollback on another
 
 What doesn't yet:
 
-- Wake word direction, the 3.5 mm output and the Zigbee/Thread radio
+- Wake word direction, the 3.5 mm jack as an input and the Zigbee/Thread radio
 - Playing to a Bluetooth speaker and the Bluetooth proxy are untested
 - The light sensor. Its interrupt line was stuck on both units checked, so there's no room brightness
 

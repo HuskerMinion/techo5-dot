@@ -120,14 +120,9 @@ On Windows the key is `%USERPROFILE%\.android\adbkey.pub` in Command Prompt, or
 `$env:USERPROFILE\.android\adbkey.pub` in PowerShell. If the file doesn't exist yet, run
 `adb devices` once.
 
-## Step 5: Join Wi-Fi once, if you like
+## Step 5: Check the connection
 
-In the Alexa app, do the Wi-Fi step for the Dot. You can skip the rest of the Alexa setup. The installer
-reads the saved network.
-
-Or skip this and let the installer ask. You can also name the network with `--wifi "<network name>"`.
-
-Then check:
+**Keep the Dot off Wi-Fi until TECHO5 is on it.** The installer asks for your network and password.
 
 ```
 adb devices

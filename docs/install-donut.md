@@ -75,6 +75,8 @@ first.
 
 ## Step 3: Install TECHO5
 
+**Keep the Dot off Wi-Fi until TECHO5 is on it.**
+
 Get the installer and do a dry run:
 
 ```
@@ -94,10 +96,9 @@ Then install:
 python3 tools/install-dot.py
 ```
 
-It asks what to call the Dot in Home Assistant. If Fire OS still has the Wi-Fi network you set in the Alexa
-app, it offers to use that one. Otherwise it asks for your network and password, so you don't need to set the
-Dot up in the Alexa app first. Installing on a Dot 3 with no saved network hasn't been tried yet. To choose the
-network yourself, add `--wifi "<network name>"`.
+It asks what to call the Dot in Home Assistant, and for your network and password. If Fire OS already has a
+network saved, it offers that one first. You can also name the network with
+`--wifi "<network name>"`.
 
 Keep the wires connected until it finishes. The first start can take several minutes. At the end it says the
 Dot is running TECHO5 Linux, healthy, and it prints the Home Assistant key.

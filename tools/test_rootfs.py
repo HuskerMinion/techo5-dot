@@ -519,14 +519,18 @@ class Image(unittest.TestCase):
         self.assertIn("'techo5-brownie-bt-modules-source.tar.xz'", names)
         self.assertIn('--board brownie --bt-modules $BrownieBtModules', rsrc)
         self.assertIn('if (Compare-Object $wantKo $koInBrownie) { throw', rsrc)
-        # The Echo 4th gen has another kernel: never these modules.
-        self.assertIn("--board laser --bt-modules (Join-Path $out 'no-bt-modules-for-laser')", rsrc)
+        # The Echo 4th gen takes the same Bluetooth modules, but not t5_dsphold; the build checks them against
+        # its kernel as well.
+        self.assertIn('--board laser --bt-modules $BrownieBtModules', rsrc)
+        self.assertIn('if (Compare-Object $wantKoLaser $koInLaser) { throw', rsrc)
+        self.assertNotIn('t5_dsphold', rsrc[rsrc.index('$wantKoLaser = '):rsrc.index('$koInLaser = ')])
         with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
             self.assertIn("a.bt_modules = j(REPO, 'build', a.board + '-bt-modules')", f.read())
         with open(os.path.join(HERE, 'linux', 'build-brownie-bt-modules.sh'), encoding='utf-8') as f:
             build = f.read()
         self.assertIn('= --source-tarball ]', build)
         self.assertIn('bluetooth\\nhci_vhci\\nrfcomm\\n', build)
+        self.assertIn('for img in "$BOOTIMG" "$CLOCKIMG" "$LASERIMG"; do', build)
 
     def test_release_ships_the_2019_dot_3s_bluetooth_with_its_source(self):
         # The 2019 Echo Dot 3rd gen runs the 2018 one's image on a 32-bit kernel, with modules of its own: they go

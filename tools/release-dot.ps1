@@ -45,8 +45,8 @@
                                       and their indexes (TECHO5 cmd/mkpack), so a unit fetches only the
                                       files that changed; the manifest names them with the tarballs
     echod-arm-laser                   the Echo 4th gen's daemon (-tags dot,cannoli,brownie,laser)
-    techo5-laser-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board laser),
-                                      without a Bluetooth stack yet
+    techo5-laser-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board laser), with
+                                      the Echo Dot 4th gen's Bluetooth modules (its kernel takes the same)
     echod-arm64-churro                the Echo Pop 1st gen's daemon (-tags dot,cannoli,churro, arm64)
     techo5-churro-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board churro, from
                                       the aarch64 inputs fetch-churro-inputs.py fetches)
@@ -666,14 +666,17 @@ if (-not $NoBrownie618) {
     $brownie618Names = @('echod-arm64-brownie', "techo5-brownie618-rootfs-$Version.sqfs", "techo5-boot-brownie618-$Version.fit", 'linux-6.18.56-techo5-mt8512-source.tar.xz')
 }
 $rootfsLaser = Join-Path $out "techo5-laser-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board laser --bt-modules (Join-Path $out 'no-bt-modules-for-laser') --daemon (Join-Path $out 'echod-arm-laser') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --out $rootfsLaser
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board laser --bt-modules $BrownieBtModules --daemon (Join-Path $out 'echod-arm-laser') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --out $rootfsLaser
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo 4th gen root filesystem failed' }
 $release = (& tar -xzOf $rootfsLaser ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-laser $([regex]::Escape($Version)) ") { throw "the Echo 4th gen root filesystem says '$release', not $Version" }
 $inLaser = @(& tar -tzf $rootfsLaser) -replace '^\./', ''
-# The Echo 4th gen: the Echo Dot 4th gen's platform and kernel, so likewise no Bluetooth stack yet.
-$btInLaser = @($inLaser | Where-Object { $_ -match '(^|/)(bluetooth|hci_vhci|rfcomm|cmac|btmtk[^/]*|ecdh_generic|ecc|t5_dsphold)\.ko$' -or $_ -match '^usr/lib/techo5/modules/load-order$' })
-if ($btInLaser.Count) { throw "$rootfsLaser carries the Echo Dot 4th gen's modules ($($btInLaser -join ', ')), but the Echo 4th gen ships none" }
+# The Echo Dot 4th gen's Bluetooth modules, which fit this kernel too (build-brownie-bt-modules.sh compares every
+# import with it), and no other: t5_dsphold is for the Echo Dot 4th gen with clock alone. Their source ships above.
+$wantKoLaser = @($brownieBt | ForEach-Object { "usr/lib/techo5/modules/$_.ko" })
+$koInLaser = @($inLaser | Where-Object { $_ -match '\.ko$' })
+if (Compare-Object $wantKoLaser $koInLaser) { throw "$rootfsLaser carries these kernel modules: $($koInLaser -join ', '), not $($wantKoLaser -join ', ')" }
+if ($inLaser -notcontains 'usr/lib/techo5/modules/load-order') { throw "$rootfsLaser has no usr/lib/techo5/modules/load-order: Bluetooth would not start" }
 foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot') {
     if ($inLaser -notcontains "usr/local/bin/$b") { throw "$rootfsLaser has no usr/local/bin/${b}" }
 }

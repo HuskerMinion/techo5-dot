@@ -3,11 +3,12 @@
 # stack, which it is built without (CONFIG_BT is off), and t5_dsphold. Linux, no root; run it in a container.
 #
 #   tools/linux/build-brownie-bt-modules.sh [--source-tarball OUT.tar.xz] --clock-boot <ganache boot.img> \
-#       <stock boot.img> <stock module>...
+#       --laser-boot <laser boot.img> <stock boot.img> <stock module>...
 #
 # --clock-boot is the stock boot.img of the Echo Dot 4th gen with clock (install-ganache.py takes it out of the
 # OTA: ganache-work/img/boot.img). It runs the same root filesystem on its own build of the kernel, so every
-# import is compared with that kernel too.
+# import is compared with that kernel too. --laser-boot is the Echo 4th gen's (install-laser.py:
+# laser-work/img/boot.img), whose image carries the Bluetooth modules as well.
 #
 # --source-tarball writes the complete corresponding source of the modules (the tree as built, its config, the
 # list of what came from mainline, these scripts) for the release: the modules are GPL-2.0.
@@ -66,6 +67,8 @@ if [ "${1:-}" = --source-tarball ]; then
 fi
 [ "${1:-}" = --clock-boot ] || { echo "give the clock model's kernel too: --clock-boot <ganache boot.img>" >&2; exit 1; }
 CLOCKIMG=$(realpath "${2:?--clock-boot needs a file}"); shift 2
+[ "${1:-}" = --laser-boot ] || { echo "give the Echo 4th gen's kernel too: --laser-boot <laser boot.img>" >&2; exit 1; }
+LASERIMG=$(realpath "${2:?--laser-boot needs a file}"); shift 2
 BOOTIMG=$(realpath "${1:?usage: $0 <stock boot.img> <stock module>...}"); shift
 [ $# -gt 0 ] || { echo "give at least one stock module" >&2; exit 1; }
 STOCK=(); for m in "$@"; do STOCK+=("$(realpath "$m")"); done
@@ -170,7 +173,7 @@ done
 
 # Every import from outside our modules: its CRC against the shipped kernels', and their vermagic in each.
 rc=0
-for img in "$BOOTIMG" "$CLOCKIMG"; do
+for img in "$BOOTIMG" "$CLOCKIMG" "$LASERIMG"; do
 echo "against $img:"
 python3 -I - "$KCRC" "$NEW" "$img" "$want" "${STOCK[@]}" <<'EOF' || rc=$?
 import importlib.util, os, subprocess, sys

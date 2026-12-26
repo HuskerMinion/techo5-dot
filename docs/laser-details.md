@@ -77,7 +77,8 @@ python3 tools/linux/build-dot-rootfs.py --board laser --daemon <echod-laser> --r
     --out build/techo5-laser-rootfs.tar.gz
 ```
 
-It has no Bluetooth stack, because none is built for this 4.9 kernel.
+For Bluetooth, add `--bt-modules build/brownie-bt-modules`. They are the Echo Dot 4th gen's
+[kernel modules](building.md#the-echo-dot-4th-gens-kernel-modules-linux), and this kernel takes them as they are.
 
 ## SSH
 
@@ -91,7 +92,8 @@ switch is off, TECHO5 stops a `dropbear` you start by hand.
 - The six microphones are on two TI TLV320ADC5140 converters. The echo reference carries one tweeter and the
   woofer.
 - The ring is 24 LEDs on two LP5036 chips.
-- Wi-Fi is a MediaTek MT7663. Its Bluetooth radio comes up, but Amazon's 4.9 kernel has no Bluetooth core.
+- Wi-Fi and Bluetooth are a MediaTek MT7663. Amazon's 4.9 kernel has no Bluetooth core, so it comes as the Echo
+  Dot 4th gen's modules. All 269 symbols they use have the same versions in this kernel (checked 2026-12-26).
 - The microphone array isn't measured yet, which is why there's no wake word direction.
 
 ## Light sensor

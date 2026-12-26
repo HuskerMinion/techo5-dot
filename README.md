@@ -270,11 +270,13 @@ What works:
 - Six microphones with an echo reference
 - The LED ring, buttons and Wi-Fi
 - Assist, Music Assistant, Spotify Connect and AirPlay, tried on one of them
+- Music from a phone over Bluetooth, since dot-v1.0.117, tried on one
 - Two root filesystem slots. An update from the setup page worked on one unit, and a rollback on another
 
 What doesn't yet:
 
-- Bluetooth, wake word direction, the 3.5 mm output and the Zigbee/Thread radio
+- Wake word direction, the 3.5 mm output and the Zigbee/Thread radio
+- Playing to a Bluetooth speaker and the Bluetooth proxy are untested
 - The light sensor. Its interrupt line was stuck on both units checked, so there's no room brightness
 
 What's different: no rooting first, and Fire OS stays in slot A. `--select-a` goes back.

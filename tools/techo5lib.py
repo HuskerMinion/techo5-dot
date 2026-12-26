@@ -157,12 +157,14 @@ def _passing(e):
     computer refuses, or a full disk."""
     if isinstance(e, urllib.error.HTTPError):
         return e.code in BUSY
-    if isinstance(e, urllib.error.URLError) and isinstance(e.reason, Exception):
-        e = e.reason
-    if isinstance(e, ssl.SSLCertVerificationError):
-        return False
-    return isinstance(e, (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError,
-                          socket.timeout, socket.gaierror, ssl.SSLError))
+    if isinstance(e, urllib.error.URLError):
+        # Raised before anything arrived, so an OSError in it is the network's: no name, no route, no
+        # answer. One with only words in it is an address that is wrong, and stays wrong.
+        return (isinstance(e.reason, (OSError, http.client.HTTPException))
+                and not isinstance(e.reason, ssl.SSLCertVerificationError))
+    # Out of the reading itself a bare OSError can be the disk's, so only the network's own count.
+    return (isinstance(e, (http.client.HTTPException, ConnectionError, TimeoutError, socket.timeout, ssl.SSLError))
+            and not isinstance(e, ssl.SSLCertVerificationError))
 
 
 def _get(url, take):
@@ -178,8 +180,10 @@ def _get(url, take):
         if wait is not None:
             note('%s did not come (%s); trying again in %d seconds' % (url, why, wait))
             time.sleep(wait)
-    fail('could not download %s after %d tries (%s). The download server is busy, or this computer has no '
-         'steady internet connection. Wait a few minutes, then run this again' % (url, len(DOWNLOAD_WAITS) + 1, why))
+    busy = Fail('could not download %s after %d tries (%s). The download server is busy, or this computer has no '
+                'steady internet connection. Wait a few minutes, then run this again' % (url, len(DOWNLOAD_WAITS) + 1, why))
+    busy.code = getattr(why, 'code', None)  # what the server answered, for a caller that has more to say about it
+    raise busy
 
 
 def _save(url, path):

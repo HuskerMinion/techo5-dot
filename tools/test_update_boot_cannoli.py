@@ -726,6 +726,13 @@ class Update(unittest.TestCase):
         self.assertEqual(sorted(ubc.cpio_entries(c_keep.finish())),
                          ['.PKGINFO', '.SIGN.RSA.key.rsa.pub', '.post-install', 'sbin/foo'])
 
+    def test_package_notes_gone_from_the_ramdisk_need_no_digest(self):
+        notes = ('PKGINFO', 'SIGN.RSA.key.rsa.pub', 'post-upgrade', 'trigger')
+        old = dict.fromkeys(notes + ('init', 'etc/PKGINFO', 'trigger-happy'), '100644:aa')
+        self.assertEqual(ubc.ramdisk_problems(old, {'init': '100644:aa'}),
+                         ['missing: etc/PKGINFO 100644:aa', 'missing: trigger-happy 100644:aa'])
+        self.assertEqual(ubc.ramdisk_problems({}, {'PKGINFO': '100644:aa'}), ['added: PKGINFO 100644:aa'])
+
     def test_replaced_library_with_same_soname_is_accepted_by_digest(self):
         base = {
             'init': (0o100755, b'old-init'),

@@ -701,6 +701,31 @@ class Update(unittest.TestCase):
         self.assertNotIn('usr/lib/libdbus-1.so.3.38.5', entries)
         self.assertIn('usr/lib/libother.so', entries)
 
+    def test_mkimage_add_tar_skips_apk_dotfiles_and_keeps_regular_dotfiles(self):
+        spec = importlib.util.spec_from_file_location('mkimage_test', os.path.join(HERE, 'linux', 'mkimage.py'))
+        mk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mk)
+
+        apk_tar = os.path.join(self.d, 'pkg.apk')
+        with tarfile.open(apk_tar, 'w:gz') as tf:
+            for name in ('.PKGINFO', './.SIGN.RSA.key.rsa.pub', '/.post-install', './', '.', './sbin/foo'):
+                info = tarfile.TarInfo(name)
+                if name in ('./', '.'):
+                    info.type = tarfile.DIRTYPE
+                    tf.addfile(info)
+                else:
+                    info.size, info.mode = 1, 0o644
+                    tf.addfile(info, io.BytesIO(b'x'))
+
+        c_skip = mk.Cpio()
+        c_skip.add_tar(apk_tar, skip_dotfiles=True)
+        self.assertEqual(list(ubc.cpio_entries(c_skip.finish())), ['sbin/foo'])
+
+        c_keep = mk.Cpio()
+        c_keep.add_tar(apk_tar, skip_dotfiles=False)
+        self.assertEqual(sorted(ubc.cpio_entries(c_keep.finish())),
+                         ['.PKGINFO', '.SIGN.RSA.key.rsa.pub', '.post-install', 'sbin/foo'])
+
     def test_replaced_library_with_same_soname_is_accepted_by_digest(self):
         base = {
             'init': (0o100755, b'old-init'),

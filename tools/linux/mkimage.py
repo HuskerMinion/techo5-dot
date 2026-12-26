@@ -103,6 +103,12 @@ class Cpio:
         return added
 
     def add_tar(self, path, skip_dotfiles=False, preserved=()):
+        def norm_name(raw):
+            while raw.startswith("./"):
+                raw = raw[2:]
+            raw = raw.strip("/")
+            return "" if raw == "." else raw
+
         with tarfile.open(path, "r:*") as tf:
             members = tf.getmembers()
             superseded = set()
@@ -113,7 +119,7 @@ class Cpio:
                     )
                 sym_map = {}
                 for m in members:
-                    nm = m.name.lstrip("./").strip("/")
+                    nm = norm_name(m.name)
                     if nm and m.issym():
                         sym_map[nm] = resolve(nm, m.linkname)
                 other_targets = set()
@@ -139,9 +145,11 @@ class Cpio:
                         cur = sym_map[cur]
                         hops += 1
             for m in members:
-                name = m.name.lstrip("./").strip("/")
+                name = norm_name(m.name)
                 if not name:
                     continue
+                # Check before anything strips a leading dot: lstrip("./") turned .PKGINFO into
+                # PKGINFO, so apk metadata leaked into the initramfs root (see mkrootfs.py).
                 if skip_dotfiles and name.startswith("."):
                     continue  # apk metadata: .PKGINFO, .SIGN.*, .post-install
                 if name in superseded:

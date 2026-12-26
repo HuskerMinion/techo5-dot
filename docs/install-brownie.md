@@ -61,6 +61,14 @@ the pins still while the installer runs, because a pad that loses contact can st
 **Keep D+ and D− twisted together** up to the last couple of inches. With about 6 inches left loose, a
 Dot wasn't seen at all.
 
+If `dmesg` says `device not accepting address` and `error -71`, the computer sees the Dot but the data is
+garbled. Shorten the untwisted part of D+ and D−, solder the cable's own wires instead of using a terminal
+block, and try without a hub.
+
+On a Raspberry Pi 3 or older, you can also slow USB down. Add `dwc_otg.speed=1` to the end of the one line in
+`/boot/firmware/cmdline.txt` and restart the Pi. That got a Dot 4 going for Stoney. Take it out when you're
+done, because it slows everything on the Pi's USB.
+
 ## Step 2: Set up your computer
 
 Install the tools:

@@ -43,6 +43,14 @@ Three things that save a lot of trouble:
 - Keep the D+ and D− wires twisted together, up to the last couple of inches.
 - If you use an adapter, make sure nothing presses the Dot's buttons and the pins can't move.
 
+If `dmesg` says `device not accepting address` and `error -71`, the computer sees the Dot but the data is
+garbled. Shorten the untwisted part of D+ and D−, solder the cable's own wires instead of using a terminal
+block, and try without a hub.
+
+On a Raspberry Pi 3 or older, you can also slow USB down. Add `dwc_otg.speed=1` to the end of the one line in
+`/boot/firmware/cmdline.txt` and restart the Pi. That got a Dot 4 going for Stoney. Take it out when you're
+done, because it slows everything on the Pi's USB.
+
 ## Step 2: Set up your computer
 
 Install the tools:

@@ -13,7 +13,8 @@
 #      searches (1900/udp, IPv4), so a music app looking for a player finds the Dot when it asks,
 #      rather than only after the Dot's next announcement.
 #      A plain (unencrypted) SIP line's calls come in through a rule the daemon puts first in INPUT for
-#      its server, to the line's port, while the line is open (TECHO5's feature/phone door.go).
+#      its server, to the line's port, while the line is open (TECHO5's feature/phone door.go). The Echo 4th
+#      gen's Zigbee and Thread radio (6638/tcp) stays closed here too: only the daemon lets anyone in to it.
 # Out: everything, as before.
 #
 # The kernel has iptables but not nftables, so the legacy tools are the ones that work.

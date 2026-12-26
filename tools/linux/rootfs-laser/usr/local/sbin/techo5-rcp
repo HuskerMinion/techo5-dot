@@ -1,0 +1,239 @@
+#!/bin/busybox.static sh
+# techo5-rcp check|run: the Echo 4th gen's (laser) Zigbee and Thread radio, a Qorvo GP712 on SPI, as a raw
+# Spinel stream (HDLC frames) on stdin and stdout.
+#
+#   check  0: this unit has all it needs and the driver is loaded. 3: files are missing. 4: the driver will
+#          not load. It changes nothing but loading the driver.
+#   run    loads the driver if needed, then becomes Fire OS's ot-rcp, which ends when its stdin closes or on
+#          SIGTERM. Exit codes before that as check's, and 1: something else failed, 5: the radio is in use.
+#
+# One plain sentence on stderr says why it did not work. Nothing but the stream is written to stdout.
+#
+# The driver (three modules) and ot-rcp with its libraries are Amazon's and never in a published rootfs. The
+# first run copies them from the unit's own system_a into the store, about 5.6 MB written once; after that
+# nothing is written and system_a is not needed. check never copies: before the first run it uses system_a.
+# system_a is mounted read-only without replaying its journal (noload), so it is never written.
+#
+# All mounts are made in a mount namespace of this script's own: the kernel takes them away with the last
+# process in it, however that ends, SIGKILL included, and the rest of the system never sees them.
+# The driver stays loaded until the next restart: taking Amazon's modules out has not been tried.
+BB=/bin/busybox.static
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+export PATH LC_ALL
+umask 022
+
+STORE=/store/techo5
+FILES=$STORE/radio
+RUN=/run/techo5
+SYSA=$RUN/rcp-system
+ROOT=$RUN/rcp-root
+HELPERS=/usr/local/lib/techo5/rcp
+GP=/dev/gp
+PROC_MODULES=/proc/modules
+GROUP=1992 # rcp-exec.c's RCP_ID
+
+# In load order, with the names they have in /proc/modules.
+MODULES="gp712_osal:OsalDriver_Laser gp712_osaloem:OsalOemDriver_GPxxx_Laser_DT gp712_mac:DrvMacKernel_GP712_QPF4230A_FEM_COEX_P1102_Laser"
+# What ot-rcp names itself, less Fire OS's power manager (libpwrsvc, libpwr_timer), which HELPERS stand in for.
+LIBS="libc++.so libdl.so libc.so libm.so liblog.so"
+
+fail() {
+	code=$1
+	shift
+	echo "techo5-rcp: $*" >&2
+	exit "$code"
+}
+
+# names <file>: every string in a binary, one a line.
+names() { $BB tr '\000' '\n' < "$1"; }
+
+# part <name>: the eMMC partition with that GPT name, as /dev/mmcblk0pN.
+part() {
+	for u in /sys/class/block/*/uevent; do
+		$BB grep -qx "PARTNAME=$1" "$u" 2>/dev/null || continue
+		u=${u%/uevent}
+		echo "/dev/${u##*/}"
+		return 0
+	done
+	return 1
+}
+
+# plain <file>...: each is a file with something in it, and no link.
+plain() {
+	for f in "$@"; do
+		[ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ] || return 1
+	done
+}
+
+# vermagic <module>: the kernel release it was built for, its vermagic's first word.
+vermagic() { names "$1" | $BB sed -n 's/^vermagic=\([^ ]*\).*/\1/p' | $BB head -n 1; }
+
+# fits <folder>: its modules are for this kernel. The kernel itself skips this word when it compares, as
+# it has a checksum for each symbol (CONFIG_MODVERSIONS), and refuses the module for the rest of it.
+fits() {
+	for m in $MODULES; do
+		[ "$(vermagic "$1/${m%%:*}.ko")" = "$($BB uname -r)" ] || return 1
+	done
+}
+
+# whole <system folder> <modules folder>: everything is there.
+whole() {
+	for m in $MODULES; do
+		plain "$2/${m%%:*}.ko" || return 1
+	done
+	for l in $LIBS; do
+		plain "$1/lib/$l" || return 1
+	done
+	plain "$1/bin/ot-rcp" "$1/bin/linker"
+}
+
+# loaded: the whole driver is in the kernel.
+loaded() {
+	for m in $MODULES; do
+		$BB grep -q "^${m#*:} " "$PROC_MODULES" || return 1
+	done
+}
+
+# missing <why>: there are no files. With a copy in the store that is for another kernel, that is why.
+missing() {
+	[ -z "$STALE" ] || fail 4 "the radio's driver in the store is for another kernel than this one, $($BB uname -r)"
+	fail 3 "$*"
+}
+
+# find_files: sets SYS and MODS to the store's copy, or to system_a's when there is none for this kernel.
+find_files() {
+	SYS=$FILES/system MODS=$FILES/modules FROM=store STALE=
+	if whole "$SYS" "$MODS"; then
+		{ loaded || fits "$MODS"; } && return 0
+		STALE=1
+	fi
+	FROM=system_a
+	blk=$(part system_a) || missing "this Echo has no Fire OS system to take the radio's files from"
+	[ -b "$blk" ] || $BB mdev -s
+	$BB mkdir -p "$SYSA"
+	$BB mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$blk" "$SYSA" 2>/dev/null ||
+		missing "this Echo's Fire OS system can't be read, and the radio's files are on it"
+	SYS=$SYSA/system
+	for MODS in "$SYSA/system/lib/modules" "$SYSA/system/vendor/lib/modules" "$SYSA/vendor/lib/modules" "$SYSA/lib/modules"; do
+		whole "$SYS" "$MODS" && return 0
+	done
+	missing "this Echo's Fire OS system doesn't have the radio's files"
+}
+
+# adopt: copies them into the store, all or nothing: the copy is made beside its place and renamed there.
+adopt() {
+	[ -d "$STORE" ] && [ ! -L "$STORE" ] || fail 1 "there is no TECHO5 store to keep the radio's files in"
+	new=$FILES.new
+	$BB rm -rf "$new"
+	$BB mkdir -p "$new/modules" "$new/system/bin" "$new/system/lib" || fail 1 "the radio's files can't be copied into the store"
+	want=$LIBS
+	for m in $MODULES; do set -- "$@" "$MODS/${m%%:*}.ko"; done
+	$BB cp "$@" "$new/modules/" && $BB cp "$SYS/bin/ot-rcp" "$SYS/bin/linker" "$new/system/bin/" || want=
+	# Every library one of them names, and what those name: a few more than are needed at most. Not what
+	# libc only takes in when it is there: libnetd_client (Fire OS's network) and its malloc debuggers.
+	while [ -n "$want" ]; do
+		more=
+		for l in $want; do
+			[ -e "$new/system/lib/$l" ] && continue
+			$BB cp "$SYS/lib/$l" "$new/system/lib/" || break 2
+			for n in $(names "$SYS/lib/$l" | $BB grep -x 'lib[A-Za-z0-9_+.-]*\.so'); do
+				case "$n" in libnetd_client.so | libc_m*) continue ;; esac
+				plain "$SYS/lib/$n" && more="$more $n"
+			done
+		done
+		want=$more
+	done
+	if ! whole "$new/system" "$new/modules" || [ -n "$want" ]; then
+		$BB rm -rf "$new"
+		fail 1 "the radio's files can't be copied into the store: it may be full"
+	fi
+	$BB chmod -R go-w "$new"
+	$BB chmod 755 "$new/system/bin/ot-rcp" "$new/system/bin/linker"
+	$BB sync
+	$BB rm -rf "$FILES"
+	$BB mv "$new" "$FILES" || fail 1 "the radio's files can't be put in the store"
+	$BB sync
+	echo "techo5-rcp: the radio's files are copied from this Echo's Fire OS" >&2
+	SYS=$FILES/system MODS=$FILES/modules
+}
+
+# load: the driver, in order, never by force.
+load() {
+	if ! loaded; then
+		fits "$MODS" || fail 4 "the radio's driver is for another kernel than this one, $($BB uname -r)"
+		for m in $MODULES; do
+			$BB grep -q "^${m#*:} " "$PROC_MODULES" && continue
+			err=$($BB insmod "$MODS/${m%%:*}.ko" 2>&1) ||
+				fail 4 "the radio's driver ${m%%:*}.ko did not load: $(echo "$err" | $BB tr '\n' ' ')"
+		done
+	fi
+	i=0
+	while [ ! -c "$GP" ]; do
+		[ $i -lt 10 ] || fail 4 "the radio's driver loaded but there is no $GP"
+		i=$((i + 1))
+		$BB mdev -s
+		$BB sleep 0.5
+	done
+}
+
+# prepare: the root ot-rcp is locked in: its files read-only, the radio, /dev/null and /dev/urandom, and
+# the stand-ins, on a small read-only tmpfs. Fire OS's linker reads /proc/self/exe and stops without it; a
+# link stands in for it, so no /proc is needed. The radio's node is this root's own, for ot-rcp's group.
+prepare() {
+	$BB mkdir -p "$ROOT" &&
+		$BB mount -t tmpfs -o nosuid,size=1m,mode=0755 tmpfs "$ROOT" &&
+		$BB mkdir -p "$ROOT/dev" "$ROOT/proc/self" "$ROOT/standin" "$ROOT/system" &&
+		$BB cp "$HELPERS/libpwrsvc.so" "$HELPERS/libpwr_timer.so" "$ROOT/standin/" &&
+		$BB ln -s /system/bin/ot-rcp "$ROOT/proc/self/exe" &&
+		$BB mknod -m 666 "$ROOT/dev/null" c 1 3 &&
+		$BB mknod -m 444 "$ROOT/dev/urandom" c 1 9 &&
+		$BB mknod -m 660 "$ROOT/dev/gp" c $(($($BB stat -c '0x%t' "$GP"))) $(($($BB stat -c '0x%T' "$GP"))) &&
+		$BB chown "0:$GROUP" "$ROOT/dev/gp" &&
+		$BB mount -o bind "$SYS" "$ROOT/system" &&
+		$BB mount -o remount,bind,ro,nosuid,nodev "$ROOT/system" &&
+		$BB mount -o remount,ro,nosuid "$ROOT"
+}
+
+case "$1:$2:$#" in
+check::1 | run::1)
+	[ "$($BB id -u)" = 0 ] || fail 1 "it has to be run as root"
+	$BB mkdir -p "$RUN" || fail 1 "$RUN can't be made"
+	# A mount namespace of its own, private: this same script again, in the same process.
+	exec $BB unshare -m $BB sh "$0" inside "$1"
+	;;
+inside:check:2 | inside:run:2) ;;
+*)
+	echo "usage: techo5-rcp check|run" >&2
+	exit 2
+	;;
+esac
+
+# The stream's stdout is kept aside: whatever a tool here prints goes to stderr.
+exec 3>&1 1>&2
+
+# One radio, one user. The lock is ot-rcp's as well (rcp-exec leaves it open), and goes when it ends. The
+# last one gets five seconds to be gone.
+if [ "$2" = run ]; then
+	exec 9>"$RUN/rcp.lock" || fail 1 "$RUN/rcp.lock can't be opened"
+	i=0
+	until $BB flock -n 9; do
+		[ $i -lt 10 ] || fail 5 "the radio is in use"
+		i=$((i + 1))
+		$BB sleep 0.5
+	done
+fi
+# And one at a time loading the driver and copying files.
+exec 8>"$RUN/rcp-setup.lock" || fail 1 "$RUN/rcp-setup.lock can't be opened"
+$BB flock 8
+
+find_files
+load
+[ "$2" = run ] || exit 0
+
+if [ "$FROM" = system_a ]; then
+	adopt
+	$BB umount "$SYSA"
+fi
+prepare || fail 1 "the radio's program can't be set up"
+exec "$HELPERS/rcp-exec" "$ROOT" 1>&3 3>&- 8>&-

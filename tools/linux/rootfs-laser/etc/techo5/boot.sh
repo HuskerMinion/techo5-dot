@@ -184,7 +184,7 @@ lock_store() {
 	[ ! -L $S ] && $BB chmod 700 $S 2>/dev/null
 	for p in /store $S $S/slots $S/slots/a $S/slots/b $S/firmware $S/firmware/* \
 		$S/modules $S/modules/* $S/audio-algorithms $S/audio-algorithms/* \
-		$S/vendor-wake $S/vendor-wake/* \
+		$S/vendor-wake $S/vendor-wake/* $S/radio \
 		$S/.techo5-store $S/active $S/tries $S/slots/*.state; do
 		[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod go-w "$p" 2>/dev/null
 	done

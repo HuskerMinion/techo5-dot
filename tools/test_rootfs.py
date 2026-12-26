@@ -599,6 +599,18 @@ class Image(unittest.TestCase):
                 self.assertEqual(boot.count(bpf), 1)
         self.assertGreaterEqual(seen, 7)
 
+    def test_only_the_echo_2_starts_bluetoothd_for_connections(self):
+        """The Dot 2nd gen and the Echo 2nd gen share a boot.sh; only the Echo 2nd gen's bluetoothd gets -E."""
+        import subprocess
+        with open(os.path.join(HERE, 'linux', 'rootfs', 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+            boot = f.read()
+        m = re.search(r'(?m)^BT_CONNECT=\n.*\nTECHO5_BT_CONNECT=.*techo5-bt', boot)
+        self.assertIsNotNone(m)
+        script = m.group(0).replace('/usr/local/sbin/techo5-bt', 'sh -c \'echo "[$TECHO5_BT_CONNECT]"\'')
+        for board, want in (('radar', '[1]'), ('biscuit', '[]')):
+            r = subprocess.run(['sh', '-c', 'BOARD=%s\n%s' % (board, script)], capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), want, board)
+
     def test_the_echo_2_is_told_apart_wherever_its_type_id_is(self):
         """The Echo 2nd gen's 3.18 kernel has the type id in /proc/idme and the device tree both, 6.1 only in the latter."""
         import subprocess

@@ -204,8 +204,8 @@ fi
 # keyboard), no PAN networking, no SIM access.
 # -E: the daemon's Bluetooth proxy lends Home Assistant connections through bluetoothd, to devices it
 # heard on its own raw HCI socket and bluetoothd never did, and Adapter1.ConnectDevice, which makes such
-# a device and connects it, is experimental. Only that board's boot.sh asks for it (TECHO5_BT_CONNECT,
-# the Echo Dot 5th gen); on the others the proxy makes no connections.
+# a device and connects it, is experimental. Only the boards whose proxy makes connections have their
+# boot.sh ask for it (TECHO5_BT_CONNECT).
 EXPERIMENTAL=
 [ -n "$TECHO5_BT_CONNECT" ] && EXPERIMENTAL=-E
 # The Pop's MT7663 (as TECHO5's BT_SC=off on the Show 8 2nd gen, the same chip): no Secure Connections, so

@@ -594,7 +594,11 @@ if $BB grep -q '^techo5-dns:' /etc/passwd; then
 fi
 
 # --- Bluetooth, in the background: the daemon does not wait for it (usr/local/sbin/techo5-bt).
-/usr/local/sbin/techo5-bt > /dev/null 2>&1 &
+# TECHO5_BT_CONNECT, on the Echo 2nd gen only: bluetoothd with -E, for the connections the daemon's Bluetooth
+# proxy lends Home Assistant there. The Dot 2nd gen's daemon lends none.
+BT_CONNECT=
+[ $BOARD = radar ] && BT_CONNECT=1
+TECHO5_BT_CONNECT=$BT_CONNECT /usr/local/sbin/techo5-bt > /dev/null 2>&1 &
 
 # --- Everything the daemon needs is there: let it start (techo5-run waits on this).
 $BB touch /run/techo5/ready

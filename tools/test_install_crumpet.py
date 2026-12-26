@@ -135,6 +135,11 @@ elif verb == 'write':
     if fault('write-fails'):
         sys.stderr.write('mtdtool: MEMERASE: Input/output error\n')
         sys.exit(1)
+    if fault('write-cut'):
+        # Cut off by USB or power: the first block erased, nothing written yet, the rest as it was.
+        data[:262144] = b'\xff' * 262144
+        open(dev, 'wb').write(data)
+        sys.exit(1)
     new = open(rest[1], 'rb').read()
     data[:len(new)] = new
     if fault('boot-byte'):
@@ -1000,8 +1005,15 @@ class BootSlotA(Bench):
         out, stopped = self.run_installer('--force', '--boot-slot', 'a')
         self.assertIsNone(stopped, out)
         self.assertEqual(self.built, [fire_os, fire_os])
-        self.assertIn('boot_a holds TECHO5', out)
+        self.assertIn('a slot A install was started', out)
         self.assertEqual(read(self.backup('boot_a.img')), fire_os)
+        # A slot A install from before there was a mark: told by our image in boot_a.
+        os.remove(self.backup('boot-slot-a'))
+        write(d.root + '/state', 'fastboot')
+        out, stopped = self.run_installer('--force', '--boot-slot', 'a')
+        self.assertIsNone(stopped, out)
+        self.assertIn('boot_a holds TECHO5', out)
+        self.assertEqual(self.built, [fire_os] * 3)
 
     def test_not_again_into_slot_b(self):
         d = self.dot()
@@ -1033,6 +1045,9 @@ class BootSlotA(Bench):
         commands = read(d.root + '/commands').decode()
         self.assertNotIn('mtd15', commands)
         self.assertLess(commands.index('restore /dev/ubi1_1'), commands.index(' write /dev/mtd/mtd13'))
+        self.assertIn('Done: Fire OS is back in slot A', out)
+        self.assertNotIn('slot B is as it was', out)
+        self.assertFalse(os.path.exists(self.backup('boot-slot-a')))
         # And TECHO5 goes on again after it.
         write(d.root + '/state', 'fastboot')
         self.assertIsNone(self.run_installer('--force', '--boot-slot', 'a')[1])
@@ -1047,6 +1062,72 @@ class BootSlotA(Bench):
         out, stopped = self.run_installer('--restore', '--force')
         self.assertIsNone(stopped, out)
         self.assertEqual(d.fingerprint(but=('boot_b',)), before)
+
+    def cut(self, d, *args):
+        """Runs it with the write to boot_a cut off partway, then without the fault."""
+        d.fault('write-cut')
+        out, stopped = self.run_installer(*args)
+        self.assertIsNotNone(stopped, out)
+        os.remove(d.root + '/faults/write-cut')
+        write(d.root + '/state', 'fastboot')
+        # Neither Fire OS's boot image nor ours.
+        damaged = read(d.part('boot_a'))
+        self.assertNotEqual(damaged[:8], b'ANDROID!')
+        self.assertFalse(ic.is_techo5_boot(damaged))
+
+    def test_an_install_cut_off_in_boot_a_and_again(self):
+        d = self.bad_b()
+        fire_os = read(d.part('boot_a'))
+        self.cut(d, '--force', '--boot-slot', 'a')
+        self.assertTrue(os.path.exists(self.backup('boot-slot-a')))
+        out, stopped = self.run_installer('--force', '--boot-slot', 'a')
+        self.assertIsNone(stopped, out)
+        self.assertIn('a slot A install was started', out)
+        # Both images made from Fire OS's boot_a, never from the damaged one.
+        self.assertEqual(self.built, [fire_os, fire_os])
+        self.assertEqual(read(d.part('boot_a')), OUR_BOOT.ljust(ic.BOOT_BYTES, b'\xff'))
+        self.assertEqual(read(self.backup('boot_a.img')), fire_os)
+
+    def test_an_install_cut_off_in_boot_a_then_restore(self):
+        d = self.bad_b()
+        before = d.fingerprint(but=('boot_b',))
+        self.cut(d, '--force', '--boot-slot', 'a')
+        out, stopped = self.run_installer('--restore', '--force')
+        self.assertIsNone(stopped, out)
+        self.assertEqual(d.fingerprint(but=('boot_b',)), before)
+        self.assertNotIn('mtd15', read(d.root + '/commands').decode())
+
+    def test_an_install_cut_off_in_boot_a_is_not_taken_for_slot_b(self):
+        d = self.dot()
+        self.cut(d, '--force', '--boot-slot', 'a')
+        now = d.fingerprint()
+        for args in (('--force',), ('--select', 'b'), ('--select', 'a')):
+            write(d.root + '/state', 'fastboot')
+            self.assertIn('slot A', self.run_installer(*args)[1])
+        self.assertEqual(d.fingerprint(), now)
+
+    def test_a_restore_cut_off_in_boot_a_and_again(self):
+        d = self.bad_b()
+        before = d.fingerprint(but=('boot_b',))
+        self.assertIsNone(self.run_installer('--force', '--boot-slot', 'a')[1])
+        write(d.root + '/state', 'fastboot')
+        self.cut(d, '--restore', '--force')
+        out, stopped = self.run_installer('--restore', '--force')
+        self.assertIsNone(stopped, out)
+        self.assertEqual(d.fingerprint(but=('boot_b',)), before)
+        self.assertIn('Done: Fire OS is back in slot A', out)
+        self.assertFalse(os.path.exists(self.backup('boot-slot-a')))
+
+    def test_a_mark_whose_copy_changed(self):
+        d = self.bad_b()
+        self.cut(d, '--force', '--boot-slot', 'a')
+        now = d.fingerprint(but=('boot_b',))
+        good = read(self.backup('boot_a.img'))
+        write(self.backup('boot_a.img'), good[:-1] + b'\0')
+        for args in (('--force', '--boot-slot', 'a'), ('--restore', '--force')):
+            write(d.root + '/state', 'fastboot')
+            self.assertIn('missing or not what it was', self.run_installer(*args)[1])
+        self.assertEqual(d.fingerprint(but=('boot_b',)), now)
 
     def test_not_with_select_or_restore(self):
         self.dot()

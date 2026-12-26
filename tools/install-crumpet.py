@@ -33,8 +33,10 @@ identity. boot_a, system_a and whatever else a step should have left alone are r
 --boot-slot a is for a Dot whose boot_b has a bad block, which neither the loader nor the tool that writes a boot
 slot goes round. The boot image goes in boot_a and slot A is selected, so Fire OS does not start on that Dot
 again. system_a stays, for the Wi-Fi and Bluetooth driver and firmware TECHO5 takes from it, and the root
-filesystem goes in system_b as ever; boot_b is neither read nor written. --restore finds TECHO5 in slot A and puts
-boot_a, system_b and misc back from the copies; --select has nothing to choose there.
+filesystem goes in system_b as ever; boot_b is neither read nor written. Before boot_a is written, a mark in
+backups/<serial>/ names the copy of Fire OS's boot_a; from then on an install and --restore both take that copy,
+whatever boot_a holds, so a write cut off by USB or power can be run again. --restore puts boot_a, system_b and misc
+back from the copies; --select has nothing to choose there.
 
 A Dot that has TECHO5 already is installed afresh: its settings, Wi-Fi and Home Assistant key are erased
 (the key is kept when backups/<serial>/home-assistant.key is there). There is no --for-someone-else yet: a
@@ -663,9 +665,42 @@ def checksum_says(path):
     return bool(want) and hash_file(path) == want[0]
 
 
+# Left in backups/<serial>/ before a slot A install writes boot_a: the copy of Fire OS's boot_a, and its sha256.
+SLOT_A_MARK = 'boot-slot-a'
+
+
+def slot_a_mark(folder):
+    """The copy of Fire OS's boot_a that a slot A install started from, checked, or None when none started here. Once the
+    mark is there, boot_a may hold TECHO5, Fire OS or a write that was cut off: the copy is what is taken."""
+    path = os.path.join(folder, SLOT_A_MARK)
+    try:
+        with open(path) as f:
+            name, digest = f.read().split()[:2]
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        fail('%s is not whole; nothing was written. It names the copy of Fire OS\'s boot_a a slot A install started from'
+             % path)
+    copy = os.path.join(folder, os.path.basename(name))
+    if not os.path.isfile(copy) or hash_file(copy) != digest:
+        fail("%s says a slot A install started from %s, and that copy is missing or not what it was; nothing was written. "
+             'The full backup of the unlock has boot_a too' % (path, name))
+    return copy
+
+
+def mark_slot_a(folder, copy):
+    """Says, before boot_a is written, which copy of Fire OS's boot_a this Dot's slot A install started from."""
+    path = os.path.join(folder, SLOT_A_MARK)
+    with open(path + '.new', 'w') as f:
+        f.write('%s %s\n' % (os.path.basename(copy), hash_file(copy)))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + '.new', path)
+
+
 def back_up(u, flash, folder, slot='b'):
-    """What will be replaced, and boot_a, which the new boot image is made from. Returns (the copy of Fire OS's boot_a,
-    whether boot_a holds TECHO5 now). With slot A, boot_b is not read: it has a bad block."""
+    """What will be replaced, and boot_a, which the new boot image is made from. Returns the copy of boot_a as it is now.
+    With slot A, boot_b is not read: it has a bad block."""
     os.makedirs(folder, exist_ok=True)
     if shutil.disk_usage(folder).free < 200 * 1000 * 1000:
         fail('%s needs 200 MB free for the copies' % folder)
@@ -691,11 +726,25 @@ def back_up(u, flash, folder, slot='b'):
         save_checksum(where[name], want)
     if 'system_b' not in names:
         note('system_b has no Fire OS in it: not copied')
-    with open(where['boot_a'], 'rb') as f:
-        ours = is_techo5_boot(f.read())
-    if not ours:
-        return where['boot_a'], False
-    # TECHO5 in slot A already: the boot image is made from Fire OS's boot_a, the copy from before it.
+    return where['boot_a']
+
+
+def fire_os_boot_a(folder, now):
+    """The copy of Fire OS's boot_a to make the boot image from, given the copy of boot_a as it is now, and whether a
+    slot A install was there before: the mark's copy once there is one, whatever boot_a holds."""
+    marked = slot_a_mark(folder)
+    if marked:
+        note("a slot A install was started on this Dot: the boot image is made from the copy of Fire OS's boot_a, %s"
+             % os.path.basename(marked))
+        return marked, True
+    with open(now, 'rb') as f:
+        data = f.read()
+    if not is_techo5_boot(data):
+        if data[:8] != b'ANDROID!':
+            fail("boot_a holds neither Fire OS nor TECHO5, and there is no mark of a slot A install in %s; nothing was "
+                 'written' % folder)
+        return now, False
+    # TECHO5 in slot A from before there was a mark: the copy of Fire OS's from before it.
     fire_os = copies_of_fire_os(folder, 'boot_a')[0].get('boot_a')
     if not fire_os:
         fail("boot_a holds TECHO5, and %s has no whole copy of Fire OS's boot_a to make the boot image from; nothing was "
@@ -925,6 +974,11 @@ def restore(u, flash, a, slot='b'):
     boot = 'boot_' + slot
     folder = os.path.join(a.backups, unit_id(u, flash)[0])
     copies, wrong = copies_of_fire_os(folder, boot)
+    marked = slot_a_mark(folder) if slot == 'a' else None
+    if marked:
+        # Whatever boot_a holds now, a write to it cut short included.
+        copies['boot_a'] = marked
+        wrong = [w for w in wrong if not w.startswith('boot_a')]
     if wrong:
         fail("%s has no whole copy of Fire OS's %s; nothing was written. The installer only makes one of a Dot that still "
              'has it. The full backup of the unlock has it too' % (folder, ' and '.join(wrong)))
@@ -967,7 +1021,13 @@ def restore(u, flash, a, slot='b'):
     if flash.flash_errors() != errors:
         fail("the Dot's flash reported errors on the way (dmesg on the Dot has them). It still starts Fire OS from slot A")
     u.sh('rm -rf %s; sync' % TMP)
-    print('\nDone: slot B is as it was before TECHO5. Unplug the Dot and plug it in again, with no button held: it starts Fire OS.')
+    if slot == 'b':
+        print('\nDone: slot B is as it was before TECHO5. Unplug the Dot and plug it in again, with no button held: it starts Fire OS.')
+    else:
+        if marked:
+            os.remove(os.path.join(folder, SLOT_A_MARK))
+        print('\nDone: Fire OS is back in slot A, and system_b as it was before TECHO5. Unplug the Dot and plug it in again,\n'
+              'with no button held: it starts Fire OS.')
     print(OFF_THE_NETWORK)
 
 
@@ -1028,7 +1088,7 @@ def main():
         enter_rescue(a, u, image, enter, python)
         # The way back to Fire OS asks nothing of slot B, nor does a Dot with TECHO5 in slot A.
         flash.survey(('boot_a',))
-        if flash.holds_techo5('boot_a', a.work):
+        if slot_a_mark(os.path.join(a.backups, unit_id(u, flash)[0])) or flash.holds_techo5('boot_a', a.work):
             if a.select:
                 fail('TECHO5 is in slot A on this Dot (--boot-slot a), and Fire OS does not start on it: there is nothing to '
                      'choose, and nothing was written. --restore puts Fire OS back')
@@ -1080,9 +1140,10 @@ def main():
 
     folder = os.path.join(a.backups, serial)
     step('copies to %s' % folder)
-    boot_a, techo5_in_a = back_up(u, flash, folder, slot)
-    if techo5_in_a and slot == 'b':
-        fail('TECHO5 is in slot A on this Dot: install it again with --boot-slot a; nothing was written')
+    boot_a, slot_a_before = fire_os_boot_a(folder, back_up(u, flash, folder, slot))
+    if slot_a_before and slot == 'b':
+        fail('TECHO5 is in slot A on this Dot, or a slot A install was started: install it again with --boot-slot a; '
+             'nothing was written')
 
     boot = 'boot_' + slot
     step("this Dot's boot image")
@@ -1128,6 +1189,9 @@ def main():
     step('root filesystem into system_b')
     fill_system_b(u, flash, pieces, want, settings, a.work)
     flash.same(before)
+    if slot == 'a':
+        # From here on boot_a may be cut off half written: an install or --restore takes this copy, whatever it holds.
+        mark_slot_a(folder, boot_a)
     step('boot image into ' + boot)
     flash.write_boot(image_file, boot)
     flash.same(before, but=(boot,))

@@ -251,6 +251,9 @@ python3 tools/install-crumpet.py --mt8167 ~/echo-mt8167-installer --boot-slot a
 - `system_a` stays as it is: TECHO5 takes the Wi-Fi and Bluetooth driver and firmware from it. The root
   filesystem goes in `system_b` as on any Dot. UBI goes round bad blocks there.
 - `boot_b` is neither read nor written.
+- Before `boot_a` is written, the installer leaves `backups/<serial>/boot-slot-a`, naming the copy of Fire OS's
+  `boot_a` and its sha256. From then on an install and `--restore` both take that copy, whatever `boot_a` holds,
+  so a write cut off by USB or power can be run again. Keep that folder; `--restore` removes the mark when it's done.
 - Installing again needs `--boot-slot a` again. The boot image is then made from the copy of Fire OS's `boot_a`.
 - `--select` has nothing to choose on such a Dot and stops. `--restore` finds TECHO5 in slot A and writes
   `system_b`, `misc` and, last, `boot_a` back from the copies, so Fire OS starts from slot A again.

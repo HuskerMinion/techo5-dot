@@ -8,6 +8,7 @@ This page goes with [the install guide](install-laser.md). You don't need it for
 - [Build your own root filesystem](#build-your-own-root-filesystem)
 - [SSH](#ssh)
 - [Hardware notes](#hardware-notes)
+- [Zigbee and Thread radio](#zigbee-and-thread-radio)
 - [Light sensor](#light-sensor)
 
 ## How it's laid out
@@ -77,6 +78,9 @@ python3 tools/linux/build-dot-rootfs.py --board laser --daemon <echod-laser> --r
     --out build/techo5-laser-rootfs.tar.gz
 ```
 
+It needs the Android NDK for the radio's three small programs, as the wake word helpers do. Set
+`NDK=/path/to/ndk` or add `--ndk`.
+
 For Bluetooth, add `--bt-modules build/brownie-bt-modules`. They are the Echo Dot 4th gen's
 [kernel modules](building.md#the-echo-dot-4th-gens-kernel-modules-linux), and this kernel takes them as they are.
 
@@ -95,6 +99,42 @@ switch is off, TECHO5 stops a `dropbear` you start by hand.
 - Wi-Fi and Bluetooth are a MediaTek MT7663. Amazon's 4.9 kernel has no Bluetooth core, so it comes as the Echo
   Dot 4th gen's modules. All 269 symbols they use have the same versions in this kernel (checked 2026-12-26).
 - The microphone array isn't measured yet, which is why there's no wake word direction.
+
+## Zigbee and Thread radio
+
+The radio is a Qorvo GP712 on SPI. It isn't a serial Zigbee stick inside the Echo. Fire OS has a driver for
+it, three kernel modules, and a program called `ot-rcp` that turns it into a standard Spinel stream. That's
+what an OpenThread border router talks to, and Zigbee programs that work with an OpenThread radio. I haven't
+tried sending with it yet, only listening.
+
+The driver and `ot-rcp` are Amazon's, so they aren't in our downloads. `/usr/local/sbin/techo5-rcp` takes
+them from your own Echo's Fire OS:
+
+```
+techo5-rcp check    # can this Echo do it?
+techo5-rcp run      # the radio, as a stream on stdin and stdout
+```
+
+| Exit code | What it means |
+| --- | --- |
+| 0 | It works, or `run` ended normally. |
+| 1 | Something else went wrong. The message says what. |
+| 3 | This Echo's Fire OS files are missing. |
+| 4 | The driver won't load, for example because it's for another kernel. It's never forced. |
+| 5 | The radio is already in use. |
+
+The first `run` copies about 5.6 MB from `system_a` to `/store/techo5/radio`. That happens once. After that
+nothing is written, and the radio works even if Fire OS is gone. `system_a` is only read, never written.
+
+`ot-rcp` runs locked in. It has its own user with no rights, a read-only folder with just its own files, and
+the radio. It can't open a network connection. It waits for Fire OS's power manager, which TECHO5 doesn't
+have, so two tiny libraries of ours stand in for it. Their source is in
+[tools/linux/rcp](../tools/linux/rcp).
+
+Nothing loads until the radio is used. After that the driver stays loaded until the next restart.
+
+Spinel has no password and no encryption. So the Echo's firewall keeps the radio's port, 6638, closed, and
+only the TECHO5 daemon can let someone in.
 
 ## Light sensor
 

@@ -95,6 +95,10 @@ The vendor-wake helpers (`pryon_stream` and `vendorwake-exec`, installed at
 `../techo5/tools/vendorwake/out/`; `build-dot-rootfs.py` looks in `bin/` and there (and runs
 `build.sh` on Linux when they are missing, failing if the NDK is absent).
 
+`--board laser` builds three more small programs with the same NDK, from
+[tools/linux/rcp](../tools/linux/rcp), for the [Echo 4th gen's radio](laser-details.md#zigbee-and-thread-radio).
+It finds the NDK in `--ndk`, `$NDK`, `$ANDROID_NDK_HOME` or `~/Android/Sdk/ndk/28.2.13676358`.
+
 AirPlay 2 comes from TECHO5's `tools/linux/build-shairport-sync.sh` (Linux or WSL, with zig), which writes
 `bin/techo5-shairport-sync-arm` and `bin/techo5-nqptp-arm` there. Copy them into this repository's `bin/` as
 `techo5-shairport-sync` and `techo5-nqptp`; without them the image has the classic AirPlay receiver only, and

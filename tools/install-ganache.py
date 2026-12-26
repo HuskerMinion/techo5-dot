@@ -426,6 +426,24 @@ def address(text):
     return got[-1] if got else None
 
 
+def say_done(console, keep, name, what='Dot'):
+    """The last lines: where the unit is now, or that it has no address. Never the rescue's address, which was the
+    unit's before its last restart and may be nobody's now (techo5-dot#196)."""
+    for n in range(4):
+        ip = address(console.run(ADDRESS, 10))
+        if ip:
+            step('done: healthy at %s' % ip)
+            print('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'
+                  '   with the encryption key in %s. It is "%s" there.' % (ip, keep, name))
+            return
+        if n < 3:
+            time.sleep(10)
+    step('done: installed and healthy, but the %s has no network address yet' % what)
+    print('   It got no IPv4 address on your Wi-Fi after its last restart. Unplug it, wait a few seconds and plug it in\n'
+          '   again. Home Assistant then finds it under Settings > Devices & services as "%s", with the encryption key\n'
+          '   in %s. If it does not show up, look for it in your router\'s list of devices.' % (name, keep))
+
+
 def read_pubkey(path):
     """The SSH public key, one line, checked before anything is written: it goes over the console."""
     try:
@@ -707,7 +725,6 @@ def main():
     if not healthy:
         fail('the root filesystem did not report healthy in 5 minutes. The unit falls back to the rescue on '
              'its own; its USB console and /data/techo5-linux/*.log say why. The key is in %s.' % keep)
-    ip = address(console.run(ADDRESS, 10)) or ip
     if a.techo5_only:
         step('5. TECHO5 only: both boot slots, Fire OS\'s system as the second root filesystem slot')
         convert_techo5_only(console, a.keep_vendor_wake, 'docs/install-ganache.md')
@@ -727,9 +744,7 @@ def main():
         if not healthy or nums[1] == 0:
             fail('after techo5-only the Dot did not come back healthy with slot b on system_a; its USB console '
                  'and /data/techo5-linux/first-boot.log say why')
-    step('done: healthy at %s' % ip)
-    print('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'
-          '   with the encryption key in %s. It is "%s" there.' % (ip, keep, name))
+    say_done(console, keep, name)
 
 
 if __name__ == '__main__':

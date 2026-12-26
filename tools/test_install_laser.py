@@ -410,6 +410,7 @@ class Install(unittest.TestCase):
                 mock.patch.object(ib, 'RamLoader', return_value=loader) as m.ram_loader, \
                 mock.patch.object(ib, 'rescue_setup', return_value=('192.0.2.1', 'k', 'known')) as m.rescue, \
                 mock.patch.object(ib, 'wait_healthy', return_value=True) as m.healthy, \
+                mock.patch.object(ib, 'say_done') as m.done, \
                 mock.patch.object(il.subprocess, 'run', return_value=mock.Mock(returncode=0)) as m.run, \
                 contextlib.redirect_stdout(io.StringIO()):
             il.main()
@@ -425,6 +426,7 @@ class Install(unittest.TestCase):
                                            ('misc', self.images['misc_b'])])
         self.assertIs(m.rescue.call_args.args[-1], il.LASER)
         self.assertIs(m.healthy.call_args.args[-1], il.LASER)
+        self.assertEqual(m.done.call_args.args[-2:], ('Echo', 'Echo'))
         push = m.run.call_args.args[0]
         self.assertIn('push-brownie-rootfs.py', push[1])
         self.assertEqual(push[2:6], ['--board', 'laser', '--only', '--installer'])

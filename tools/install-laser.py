@@ -341,10 +341,7 @@ def main():
     if not ib.wait_healthy(console, LASER):
         fail('the root filesystem did not report healthy in 5 minutes. The unit falls back to the rescue on '
              'its own; its USB console and /data/techo5-linux/*.log say why. The key is in %s.' % keep)
-    ip = ib.address(console.run(ib.ADDRESS, 10)) or ip
-    step('done: healthy at %s' % ip)
-    print('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'
-          '   with the encryption key in %s. It is "%s" there.' % (ip, keep, name))
+    ib.say_done(console, keep, name, 'Echo')
 
 
 if __name__ == '__main__':

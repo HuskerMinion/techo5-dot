@@ -3887,18 +3887,24 @@ def wait_healthy_production(serial, host, expected_release, keep_key, timeout_s=
     then require positive single-open USB console proof that slot b committed good on expected_release.
     Returns the address it answered on. host is the rescue's; the installed system can have another one (a
     boot image from before the rescue used the Pop's own Wi-Fi address, or a new lease), and another Pop can
-    answer on the old one (techo5-dot#197), so this unit is asked over its console until it says."""
+    answer on the old one (techo5-dot#197), so no address is tried before this unit has said its own over
+    its console. It is asked again when it stops answering there."""
     time.sleep(15)
     deadline = time.monotonic() + timeout_s
     first_up = None
-    asked = said = None
+    asked, said = None, False
     while time.monotonic() < deadline:
-        if first_up is None and not said and (asked is None or time.monotonic() - asked >= 20):
+        if first_up is None and (asked is None or time.monotonic() - asked >= 20):
             asked = time.monotonic()
-            said = parse_ip(pop_console_run(serial, CONSOLE_ADDRESS_SH, 10) or '')
-            if said and said != host:
-                note('the Pop has another address now: %s' % said)
-                host = said
+            now = parse_ip(pop_console_run(serial, CONSOLE_ADDRESS_SH, 10) or '')
+            if now:
+                said = True
+                if now != host:
+                    note('the Pop has another address now: %s' % now)
+                    host = now
+        if not said:
+            time.sleep(5)
+            continue
         try:
             with socket.create_connection((host, 6053), timeout=3):
                 if first_up is None:
@@ -3929,6 +3935,10 @@ def wait_healthy_production(serial, host, expected_release, keep_key, timeout_s=
         except OSError:
             first_up = None
         time.sleep(5)
+    if not said:
+        fail('the Pop did not say a network address over its USB console (%s:%s), so TECHO5 on it was not '
+             'confirmed (key saved in %s); check the cable and the Wi-Fi, then `slotctl status` on the unit'
+             % (CONSOLE_POP[0], CONSOLE_POP[1], keep_key))
     fail('TECHO5 did not stay up on %s:6053 through the 105-second commit window (key saved in %s)'
          % (host, keep_key))
 

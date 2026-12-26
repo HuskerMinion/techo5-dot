@@ -468,13 +468,11 @@ load, and DHCP hands out a new lease each boot. Before wpa_supplicant starts, th
 `init-cannoli`) and the root filesystem (`techo5-wlan-mac`) both set `wlan0` to a stable address. They
 use the factory one from idme (`/proc/idme/mac_addr`) when the unit has it. Otherwise they make a
 locally administered one once and keep it in `/data/techo5-linux/wlan-mac`, which both read.
-The Echo Pop's 6.18 kernel has no `/proc/idme`. There both make the factory address in the device tree locally
-administered, so each Pop has one of its own.
 
 The Echo Pop's driver takes the chip's default address instead, `00:0c:43:29:50:00` on every unit, so two
-Pops on one network would share a lease. Its root filesystem runs `techo5-wlan-mac` too. The Pop's kernel
-has no `/proc/idme`, so the address is always the one made once and kept on userdata. The Pop's rescue
-ramdisk doesn't do this yet and still uses the default.
+Pops on one network would share a lease. Its root filesystem and its rescue both set an address too. An
+address already kept in `/data/techo5-linux/wlan-mac` stays. Otherwise they take the factory address from the
+device tree, as the Pop's kernel has no `/proc/idme`, and make it locally administered.
 
 ## Package versions
 

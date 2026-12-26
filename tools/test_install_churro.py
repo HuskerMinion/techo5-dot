@@ -1221,6 +1221,37 @@ class ProductionShellAndConsoleTests(unittest.TestCase):
                 mock.patch.object(ic, 'pop_console_run', return_value=good_out):
             ic.wait_healthy_production(SERIAL, TEST_IP, 'techo5-churro v0.0.0-test', '/tmp/k')
 
+    def test_wait_healthy_production_follows_the_pop_to_a_new_address(self):
+        """The rescue's address answers too (another Pop has it): this unit's own, from its console, counts."""
+        class FakeConn:
+            def __enter__(self): return self
+            def __exit__(self, *_exc): return False
+
+        good_out = 'SLOT=b\nBSTATE=good\nTRIES=0 healthy\nREL=techo5-churro v0.0.0-test\n'
+        clock, tried, asked = [100.0], [], []
+
+        def console(ser, cmd, wait=10):
+            if cmd != ic.CONSOLE_ADDRESS_SH:
+                return good_out
+            asked.append(clock[0])
+            return TEST_IP_NEW + '\n' if len(asked) > 1 else None   # not up yet the first time
+
+        def connect(addr, timeout=None):
+            tried.append(addr[0])
+            if addr[0] == TEST_IP and len(asked) < 2:
+                raise OSError('refused')
+            return FakeConn()
+
+        with mock.patch('socket.create_connection', side_effect=connect), \
+                mock.patch('time.monotonic', side_effect=lambda: clock[0]), \
+                mock.patch('time.sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                mock.patch.object(ic, 'pop_console_run', side_effect=console):
+            got = ic.wait_healthy_production(SERIAL, TEST_IP, 'techo5-churro v0.0.0-test', '/tmp/k')
+        self.assertEqual(got, TEST_IP_NEW)
+        self.assertEqual(tried[-1], TEST_IP_NEW)
+        self.assertEqual(len(asked), 2)   # not asked again once it said
+        self.assertIn('/run/techo5/slot', ic.CONSOLE_ADDRESS_SH)
+
     def test_wait_flash_rescue_restarts_installed_slot_and_discovers_changed_dhcp_ip(self):
         with tempfile.TemporaryDirectory() as d:
             priv_dir = ic.ensure_private_dir(os.path.join(d, 'priv'))
@@ -1424,7 +1455,7 @@ class EndToEndMockedFlows(unittest.TestCase):
                     mock.patch.object(ic, 'wait_flash_rescue_ssh', return_value=(TEST_IP, os.path.join(self.d, 'kh2'))), \
                     mock.patch.object(ic, 'provision_rescue_and_slots', side_effect=fake_provision), \
                     mock.patch.object(ic, 'wipe_userdata_and_system_b_over_ssh', side_effect=fake_wipe), \
-                    mock.patch.object(ic, 'wait_healthy_production', return_value=None):
+                    mock.patch.object(ic, 'wait_healthy_production', side_effect=lambda s, ip, *_: ip):
                 yield flashed_seq, verified_calls, push_calls, wiped_calls
         finally:
             os.environ.clear()

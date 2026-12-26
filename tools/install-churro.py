@@ -3878,13 +3878,27 @@ def provision_rescue_and_slots(a, serial, priv_dir, host, known_hosts, ubiwipe_b
     return host, keep
 
 
+# The installed system's IPv4 address; nothing when it has none, or in the rescue, which names no slot.
+CONSOLE_ADDRESS_SH = "[ -s /run/techo5/slot ] && ip -4 addr show dev wlan0 2>/dev/null | sed -n 's/^ *inet \\([0-9.]*\\).*/\\1/p' | head -n 1"
+
+
 def wait_healthy_production(serial, host, expected_release, keep_key, timeout_s=330):
     """Wait for echod's ESPHome API (TCP 6053) to stay up past boot.sh's 90-second commit window,
-    then require positive single-open USB console proof that slot b committed good on expected_release."""
+    then require positive single-open USB console proof that slot b committed good on expected_release.
+    Returns the address it answered on. host is the rescue's; the installed system can have another one (a
+    boot image from before the rescue used the Pop's own Wi-Fi address, or a new lease), and another Pop can
+    answer on the old one (techo5-dot#197), so this unit is asked over its console until it says."""
     time.sleep(15)
     deadline = time.monotonic() + timeout_s
     first_up = None
+    asked = said = None
     while time.monotonic() < deadline:
+        if first_up is None and not said and (asked is None or time.monotonic() - asked >= 20):
+            asked = time.monotonic()
+            said = parse_ip(pop_console_run(serial, CONSOLE_ADDRESS_SH, 10) or '')
+            if said and said != host:
+                note('the Pop has another address now: %s' % said)
+                host = said
         try:
             with socket.create_connection((host, 6053), timeout=3):
                 if first_up is None:
@@ -3908,7 +3922,7 @@ def wait_healthy_production(serial, host, expected_release, keep_key, timeout_s=
                             and kv.get('BSTATE', '').strip() == 'good'
                             and kv.get('TRIES', '').strip() == '0 healthy'
                             and kv.get('REL', '').strip() == expected_release):
-                        return
+                        return host
                     fail('Pop booted slot=%r state=%r tries=%r release=%r (expected slot b, good, '
                          '0 healthy, %r)'
                          % (kv.get('SLOT'), kv.get('BSTATE'), kv.get('TRIES'), kv.get('REL'), expected_release))
@@ -4518,7 +4532,7 @@ def finish_install(a, serial, priv_dir, host_priv, host_pub, fallback_ip, ubiwip
     final_ip, keep_key = provision_rescue_and_slots(
         a, serial, priv_dir, rescue_ip, rescue_known, ubiwipe_bin, wpa_block, pubkey, host_priv, name
     )
-    wait_healthy_production(serial, final_ip, expected_release, keep_key)
+    final_ip = wait_healthy_production(serial, final_ip, expected_release, keep_key)
     step('done: healthy at %s (both slots a and b verified)' % final_ip)
     set_outcome('finished')
     print(mask_home('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'

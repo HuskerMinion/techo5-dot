@@ -113,7 +113,7 @@ $BB chmod 700 /run/techo5
 [ -n "$INPLACE" ] && echo "$INPLACE" > /run/techo5/inplace
 
 $BB --install -s 2>/dev/null
-for t in slotctl wifi-set techo5-net; do $BB ln -sfn /usr/local/sbin/$t /usr/sbin/$t; done
+for t in slotctl wifi-set techo5-net techo5-wlan-mac; do $BB ln -sfn /usr/local/sbin/$t /usr/sbin/$t; done
 $BB mdev -s
 { echo 0 > /sys/module/printk/parameters/disable_uart; } 2>/dev/null
 # Warnings and worse reach the serial console; the kernel's own chatter (a tick broadcast line every 5 s,
@@ -215,16 +215,12 @@ i=0
 while [ $i -lt 30 ] && [ ! -e /sys/class/net/wlan0 ]; do $BB sleep 1; i=$((i + 1)); done
 say "wlan0 $([ -e /sys/class/net/wlan0 ] && echo up || echo missing) after ${i}s"
 
-# --- An address of the unit's own, the same every boot, before wpa_supplicant
-# (usr/local/sbin/techo5-wlan-mac): the kernel gives wlan0 the MT7663's default, 00:0c:43:29:50:00 on
-# every Pop, so two Pops on one network share a DHCP lease (techo5-dot#197). Not the factory address: it
-# is Fire OS's, which the home network refuses on purpose, and this kernel has no /proc/idme to read it
-# from, so the script makes a locally administered one once and keeps it on userdata.
-[ -e /sys/class/net/wlan0 ] && /usr/local/sbin/techo5-wlan-mac > /dev/null
-# --- The network: the one set with wifi-set, or the one the ramdisk seeded from the tee2 config blob
-# (usr/local/sbin/techo5-net).
+# --- An address of this unit's own, before wpa_supplicant (usr/local/sbin/techo5-wlan-mac): the driver's is the
+# same on every Pop, and two of them on one network knocked each other off (techo5-dot#197). Then the network:
+# the one set with wifi-set, or the one the ramdisk seeded from the tee2 config blob (usr/local/sbin/techo5-net).
 # T5_V6_EARLY: on a network with no IPv4 at all, stop waiting for a lease once it is plainly IPv6 only
 # (techo5#1063); this boot only logs the address. The rescue and wifi-set wait for IPv4 as before.
+[ -e /sys/class/net/wlan0 ] && /usr/local/sbin/techo5-wlan-mac > /dev/null
 IP=$(T5_V6_EARLY=1 /usr/local/sbin/techo5-net)
 say "address ${IP:-none}"
 

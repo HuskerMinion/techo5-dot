@@ -1,13 +1,18 @@
 #!/bin/busybox.static sh
-# techo5-wlan-mac: give wlan0 the same address on every boot of the Echo Dot 5th gen (cannoli), of the
-# Echo Dot 3rd gen of 2019 (crumpet) and of the Echo Pop (churro), and one of its own.
+# techo5-wlan-mac: give wlan0 the same address on every boot of the Echo Dot 5th gen (cannoli), of the Echo
+# Dot 3rd gen of 2019 (crumpet) and of the Echo Pop (churro), and one of its own.
 #
 # On Fire OS, MediaTek's nvram_daemon writes the unit's address into the NVRAM file the Wi-Fi driver
 # reads (init.mt8519.rc). Linux in slot B runs no nvram_daemon, so the Dot 5's driver makes up an address
-# at every load and DHCP hands out a new lease each time, and the 2019 Dot 3's and the Pop's take the
-# chip's own, the same on every unit (techo5-dot#197). The address is the factory one from idme when the unit has it there, and otherwise a
+# at every load and DHCP hands out a new lease each time, and the 2019 Dot 3's takes the chip's own, the
+# same on every unit. The address is the factory one from idme when the unit has it there, and otherwise a
 # locally administered one made once and kept on userdata (/data/techo5-linux/wlan-mac), so both slots and
 # the rescue ramdisk agree on it.
+#
+# The Pop's 6.18 kernel has no /proc/idme, and its driver takes one built-in address, the same on every unit
+# (techo5-dot#197). There the address is worked out from the factory one in the device tree, made locally
+# administered: the unit's own, the same after a wipe, and not the one Fire OS uses. The Pop's rescue
+# (t5-flash, in TECHO5's tools/linux/mt8519) works out the same one, so change both together.
 #
 # Run after wlan0 appears and before wpa_supplicant (techo5-net) starts: the interface goes down for it.
 # Used by the root filesystem (etc/techo5/boot.sh) and by the rescue ramdisk (init-crumpet; init-cannoli has
@@ -26,12 +31,19 @@ done
 if [ -z "$a" ] && [ -d /data/techo5-linux ]; then
 	a=$($BB tr -d ':\n' < $KEPT 2>/dev/null | $BB tr 'A-F' 'a-f' | $BB grep -E '^[0-9a-f]{12}$')
 	from="kept in $KEPT"
-	if [ -z "$a" ]; then
-		# 02: locally administered, unicast.
-		a=02$($BB od -An -N5 -tx1 /dev/urandom | $BB tr -d ' \n')
-		echo "$a" > $KEPT.tmp && $BB mv -f $KEPT.tmp $KEPT && $BB sync
-		from="made now, kept in $KEPT"
-	fi
+fi
+if [ -z "$a" ] && [ ! -d /proc/idme ]; then
+	a=$($BB tr -d '\000 :\n' < /proc/device-tree/idme/mac_addr/value 2>/dev/null | $BB tr 'A-F' 'a-f' | $BB grep -E '^[0-9a-f]{12}$')
+	case "$a" in 000000000000 | ffffffffffff) a= ;; esac
+	# Locally administered, unicast.
+	[ -n "$a" ] && a=$($BB printf '%02x' $(((0x${a%??????????} | 2) & 254)))${a#??}
+	from="from the device tree's"
+fi
+if [ -z "$a" ] && [ -d /data/techo5-linux ]; then
+	# 02: locally administered, unicast.
+	a=02$($BB od -An -N5 -tx1 /dev/urandom | $BB tr -d ' \n')
+	echo "$a" > $KEPT.tmp && $BB mv -f $KEPT.tmp $KEPT && $BB sync
+	from="made now, kept in $KEPT"
 fi
 [ -n "$a" ] || { say "no stable address (no idme, no userdata); keeping the driver's"; exit 0; }
 a=$(echo "$a" | $BB sed 's/../&:/g; s/:$//')

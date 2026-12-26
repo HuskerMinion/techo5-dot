@@ -118,6 +118,7 @@ and the rest are in [Setting it up](https://github.com/HuskerMinion/techo5/blob/
 | `--any-packages` | Goes with `--inputs`, when the packages aren't the versions this copy of the tools lists. |
 | `--select a`, `--select b` | Only chooses what starts: Fire OS or TECHO5. |
 | `--restore` | Puts slot B back as it was before TECHO5, from the copies in `backups/<serial>/`. |
+| `--boot-slot a` | For a Dot whose `boot_b` has a bad block: TECHO5 goes in slot A, and **Fire OS doesn't start on that Dot again**. See [A bad block in boot_b](#a-bad-block-in-boot_b). |
 
 There is no `--for-someone-else` yet. A Dot installed that way gets its network over Bluetooth, and that
 hasn't been tried on a freshly installed one of these. To give one away, use `--wifi` with the new owner's
@@ -226,11 +227,42 @@ The installer stops when something isn't right.
 | What it says | What to do |
 | --- | --- |
 | The unlock is not on this Dot | Run that project's unlock first. An update from Amazon can take it off. |
-| A boot slot has a bad block, or part of the flash doesn't read | Nothing was written. Open an issue with what it said. |
+| `boot_b` has a bad block | Nothing was written. If you don't need Fire OS on this Dot, install with `--boot-slot a` ([below](#a-bad-block-in-boot_b)). |
+| `boot_a` has a bad block, or part of the flash doesn't read | Nothing was written. Open an issue with what it said. |
 | This Dot starts Fire OS from slot B | Run it with `--select a`, see that Fire OS starts from slot A, off the network, and then install. |
 | `misc` doesn't say which slot starts | The same: `--select a` first. |
 | The rescue does not start on this Dot | Nothing was written. Unplug the Dot, plug it in again and run it again. |
 | It couldn't see how the first start went | That alone isn't a failure. Look for the Dot in Home Assistant in a few minutes. |
+
+### A bad block in boot_b
+
+Neither the loader nor the tool that writes a boot slot goes round a bad block, so a Dot with one in `boot_b`
+can't take TECHO5 in slot B. Fire OS may have started from there all the same: Amazon's loader skips it.
+
+`--boot-slot a` puts TECHO5 in slot A instead. Run the dry run with it first:
+
+```
+python3 tools/install-crumpet.py --mt8167 ~/echo-mt8167-installer --boot-slot a --dry-run
+python3 tools/install-crumpet.py --mt8167 ~/echo-mt8167-installer --boot-slot a
+```
+
+- The boot image goes in `boot_a`, made from that same `boot_a` (copied first to `backups/<serial>/boot_a.img`),
+  and slot A is selected and marked as one that works. **Fire OS doesn't start on the Dot after that.**
+- `system_a` stays as it is: TECHO5 takes the Wi-Fi and Bluetooth driver and firmware from it. The root
+  filesystem goes in `system_b` as on any Dot. UBI goes round bad blocks there.
+- `boot_b` is neither read nor written.
+- Before `boot_a` is written, the installer leaves `backups/<serial>/boot-slot-a`, naming the copy of Fire OS's
+  `boot_a` and its sha256. From then on an install and `--restore` both take that copy, whatever `boot_a` holds,
+  so a write cut off by USB or power can be run again. Keep that folder; `--restore` removes the mark when it's done.
+- Installing again needs `--boot-slot a` again. The boot image is then made from the copy of Fire OS's `boot_a`.
+- `--select` has nothing to choose on such a Dot and stops. `--restore` finds TECHO5 in slot A and writes
+  `system_b`, `misc` and, last, `boot_a` back from the copies, so Fire OS starts from slot A again.
+- Without Fire OS to go back to, the USB wires are the only way in if TECHO5 doesn't start: leave them on until
+  it has.
+
+Tried on one unit, whose `boot_b` has a factory bad block (#194): installed, started and joined Home Assistant.
+**`--restore` from slot A is untested on a unit.** It has only run in the offline tests
+(`tools/test_install_crumpet.py`): the one unit it was written for no longer has its USB wires.
 
 ## Not done yet
 

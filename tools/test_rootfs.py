@@ -565,6 +565,23 @@ class Image(unittest.TestCase):
         self.assertEqual(3, len(pins[0]))
         self.assertEqual(pins[0], pins[1])
 
+    def test_churro_boot_gives_wlan0_an_address_of_its_own(self):
+        # Every Pop's wlan0 comes up on the chip's default address, so two on one network share a lease
+        # (techo5-dot#197): the address is set before the supplicant starts, and the script is in the image.
+        path = os.path.join(HERE, 'linux', 'rootfs-churro', 'etc', 'techo5', 'boot.sh')
+        with open(path, encoding='utf-8') as f:
+            boot = f.read()
+        mac = '[ -e /sys/class/net/wlan0 ] && /usr/local/sbin/techo5-wlan-mac > /dev/null'
+        self.assertIn(mac, boot)
+        self.assertLess(boot.index('while [ $i -lt 30 ] && [ ! -e /sys/class/net/wlan0 ]'), boot.index(mac))
+        self.assertLess(boot.index('$BB mkdir -p /run/techo5'), boot.index(mac))
+        self.assertLess(boot.index(mac), boot.index('IP=$(T5_V6_EARLY=1 /usr/local/sbin/techo5-net)'))
+        script = os.path.join(HERE, 'linux', 'rootfs', 'usr', 'local', 'sbin', 'techo5-wlan-mac')
+        with open(script, encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn('KEPT=/data/techo5-linux/wlan-mac', src)
+        self.assertIn("a=02$($BB od -An -N5 -tx1 /dev/urandom | $BB tr -d ' \\n')", src)
+
     def test_churro_boot_panics_on_oops(self):
         import subprocess
         path = os.path.join(HERE, 'linux', 'rootfs-churro', 'etc', 'techo5', 'boot.sh')

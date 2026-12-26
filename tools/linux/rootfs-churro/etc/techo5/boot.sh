@@ -215,9 +215,14 @@ i=0
 while [ $i -lt 30 ] && [ ! -e /sys/class/net/wlan0 ]; do $BB sleep 1; i=$((i + 1)); done
 say "wlan0 $([ -e /sys/class/net/wlan0 ] && echo up || echo missing) after ${i}s"
 
+# --- An address of the unit's own, the same every boot, before wpa_supplicant
+# (usr/local/sbin/techo5-wlan-mac): the kernel gives wlan0 the MT7663's default, 00:0c:43:29:50:00 on
+# every Pop, so two Pops on one network share a DHCP lease (techo5-dot#197). Not the factory address: it
+# is Fire OS's, which the home network refuses on purpose, and this kernel has no /proc/idme to read it
+# from, so the script makes a locally administered one once and keeps it on userdata.
+[ -e /sys/class/net/wlan0 ] && /usr/local/sbin/techo5-wlan-mac > /dev/null
 # --- The network: the one set with wifi-set, or the one the ramdisk seeded from the tee2 config blob
-# (usr/local/sbin/techo5-net). wlan0 keeps the address the kernel gives it: the unit's factory address is
-# Fire OS's, which the home network refuses on purpose.
+# (usr/local/sbin/techo5-net).
 # T5_V6_EARLY: on a network with no IPv4 at all, stop waiting for a lease once it is plainly IPv6 only
 # (techo5#1063); this boot only logs the address. The rescue and wifi-set wait for IPv4 as before.
 IP=$(T5_V6_EARLY=1 /usr/local/sbin/techo5-net)

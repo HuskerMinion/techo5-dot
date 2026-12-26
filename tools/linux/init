@@ -279,8 +279,9 @@ usb_console() {
 	echo 4ee7 > $g/idProduct 2>/dev/null
 	echo "TECHO5" > $g/iManufacturer 2>/dev/null
 	# The Echo 2nd gen (radar) boots this image too; Amazon's device type id says which, NUL-terminated.
-	# Linux 6.1 (LibreEcho's) has it in the device tree instead of /proc/idme. Neither: a biscuit's.
-	if [ "$($BB cat /proc/idme/device_type_id /proc/device-tree/idme/device_type_id/value 2>/dev/null | $BB tr -d '\000\n')" = A7WXQPH584YP ]; then
+	# Linux 6.1 (LibreEcho's) has it in the device tree instead of /proc/idme, and the Echo 2nd gen's 3.18
+	# has both, so the second is read only without the first. Neither: a biscuit's.
+	if [ "$({ $BB cat /proc/idme/device_type_id || $BB cat /proc/device-tree/idme/device_type_id/value; } 2>/dev/null | $BB tr -d '\000\n')" = A7WXQPH584YP ]; then
 		echo "Echo 2 Linux"
 	else
 		echo "Echo Dot 2 Linux"

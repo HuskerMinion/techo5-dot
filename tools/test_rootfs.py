@@ -617,11 +617,14 @@ class Image(unittest.TestCase):
         with open(os.path.join(HERE, 'linux', 'rootfs', 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
             m = re.search(r'(?m)^BOARD=biscuit\n.*BOARD=radar$', f.read())
         self.assertIsNotNone(m)
+        with open(os.path.join(HERE, 'linux', 'init'), encoding='utf-8') as f:
+            usb = re.search(r'(?m)^\tif (\[ .*device_type_id.*\]); then$', f.read())
+        self.assertIsNotNone(usb)  # the USB name init gives the unit asks the same way
         radar, biscuit = b'A7WXQPH584YP\0', b'A3S5BH2HU6VAYF\0'
         for idme, tree, want in ((radar, radar, 'radar'), (radar, None, 'radar'), (None, radar, 'radar'),
                                  (biscuit, biscuit, 'biscuit'), (biscuit, None, 'biscuit'), (None, None, 'biscuit')):
             with tempfile.TemporaryDirectory() as d:
-                script = m.group(0)
+                script = '%s\necho $BOARD\nBOARD=biscuit\n%s && BOARD=radar' % (m.group(0), usb.group(1))
                 for path, name, data in (('/proc/idme/device_type_id', 'idme', idme),
                                          ('/proc/device-tree/idme/device_type_id/value', 'tree', tree)):
                     if data is not None:
@@ -629,7 +632,7 @@ class Image(unittest.TestCase):
                             f.write(data)
                     script = script.replace(path, name)
                 r = subprocess.run(['sh', '-c', 'BB=\n%s\necho $BOARD' % script], capture_output=True, text=True, cwd=d)
-                self.assertEqual(r.stdout.strip(), want, (idme, tree))
+                self.assertEqual(r.stdout.split(), [want, want], (idme, tree))
 
     def test_boot_keeps_all_its_log_lines(self):
         """boot.sh lifts the kernel's /dev/kmsg limit for its own start, on every board, then puts it back."""

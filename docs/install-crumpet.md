@@ -19,10 +19,14 @@ it again to start over.
 - The Dot unlocked with [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer), with USB
   still connected to the board's test points, and the Dot's own power adapter. If the Dot doesn't show up over
   USB, try a USB 2.0 hub between it and the computer. That fixed it for one person.
+- In that project's menu, run option **0** first and take the full backup. Then run option **2**, the bootchain
+  patch. It also offers to block Amazon's updates. We'd say no: the blocker often goes in slot B, which TECHO5
+  replaces, and can leave the Dot starting from slot B. If yours does, run our installer with `--select a` first.
+  Either way, keep Fire OS off your Wi-Fi from then on.
 - For USB, solder wires to the test points, or use our 3D-printable
   [pogo-pin USB adapter](https://makerworld.com/en/models/3908421-echo-dot-3rd-gen-2018-09-usb-pogo-pin-adapter).
   See [The pogo-pin adapter](#the-pogo-pin-adapter).
-- The full backup that project makes. Keep it, because our installer copies only what it replaces.
+- The full backup from option 0. Keep it, because our installer copies only what it replaces.
 - The folder you unlocked it with. Its first run makes `crumpet-recovery.bin` there, the rescue system our
   installer starts in the Dot's memory. Its flash tools are used too.
 - Linux, macOS or Windows with Python 3, git and `adb`. On Windows, read [Windows](#windows) first.

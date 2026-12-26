@@ -1,7 +1,16 @@
 """Tests for the parts of install-dot.py that need no device. Run: python3 -m unittest tools/test_install_dot.py"""
+import contextlib
+import hashlib
+import http.client
 import importlib.util
+import io
 import os
+import socket
+import ssl
+import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 import sys
@@ -10,6 +19,7 @@ spec = importlib.util.spec_from_file_location('install_dot', os.path.join(HERE, 
 install_dot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(install_dot)
 import dotimage  # noqa: E402
+import techo5lib as lib  # noqa: E402
 
 
 class NodeSlug(unittest.TestCase):
@@ -142,6 +152,84 @@ class EchoInput(unittest.TestCase):
         missing = dict(good)
         del missing['swdl']
         self.assertEqual(dotimage.donut_partition_mismatches(missing), ['swdl is missing, not mmcblk0p12'])
+
+
+class DownloadRetries(unittest.TestCase):
+    """A download that fails on the way is tried again, then ends with a plain message."""
+
+    URL = 'https://example.invalid/model.tflite'
+
+    def setUp(self):
+        self.asked, self.waited = 0, []
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.out = os.path.join(self.dir.name, 'model.tflite')
+
+    def serve(self, answers, call):
+        """call() with each answer served in turn, the last one for good: bytes, or an error to raise."""
+        def answer(url):
+            a = answers[min(self.asked, len(answers) - 1)]
+            self.asked += 1
+            if isinstance(a, Exception):
+                raise a
+            return contextlib.closing(a if hasattr(a, 'read') else io.BytesIO(a))
+        with mock.patch.object(lib, '_open', answer), mock.patch.object(lib.time, 'sleep', self.waited.append), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return call()
+
+    def http(self, code):
+        e = urllib.error.HTTPError(self.URL, code, 'no', {}, io.BytesIO())
+        self.addCleanup(e.close)
+        return e
+
+    def checked(self):
+        lib.download_checked(self.URL, self.out, hashlib.sha256(b'model').hexdigest())
+
+    def test_a_passing_failure_is_tried_again(self):
+        for e in (self.http(503), self.http(429), TimeoutError('timed out'), socket.timeout('timed out'),
+                  ConnectionResetError('reset'), http.client.IncompleteRead(b'mo'),
+                  urllib.error.URLError(socket.gaierror('no name'))):
+            with self.subTest(e=repr(e)):
+                self.asked, self.waited = 0, []
+                self.assertEqual(self.serve([e, b'model'], lambda: lib.fetch(self.URL)), b'model')
+                self.assertEqual((self.asked, self.waited), (2, [lib.DOWNLOAD_WAITS[0]]))
+
+    def test_a_busy_server_ends_with_a_plain_message(self):
+        for call in (lambda: lib.fetch(self.URL), lambda: lib.download(self.URL, self.out), self.checked):
+            self.asked, self.waited = 0, []
+            with self.assertRaises(lib.Fail) as e:
+                self.serve([self.http(503)], call)
+            self.assertIn('run this again', str(e.exception))
+            self.assertIn('503', str(e.exception))
+            self.assertEqual(self.waited, list(lib.DOWNLOAD_WAITS))
+            self.assertEqual(self.asked, len(lib.DOWNLOAD_WAITS) + 1)
+            self.assertFalse(os.path.exists(self.out))
+
+    def test_a_missing_file_or_a_refused_certificate_is_not(self):
+        for e in (self.http(404), self.http(403), urllib.error.URLError(ssl.SSLCertVerificationError('refused'))):
+            self.asked = 0
+            with self.assertRaises(type(e)):
+                self.serve([e], lambda: lib.fetch(self.URL))
+            self.assertEqual((self.asked, self.waited), (1, []))
+
+    def test_a_connection_that_drops_partway_starts_the_file_over(self):
+        class Drops(io.BytesIO):
+            def read(self, n=-1):
+                got = super().read(n)
+                if not got:
+                    raise ConnectionResetError('reset')
+                return got
+        self.serve([Drops(b'mod'), b'model'], self.checked)
+        with open(self.out, 'rb') as f:
+            self.assertEqual(f.read(), b'model')
+        self.assertEqual(self.asked, 2)
+
+    def test_a_full_disk_is_not_the_servers_fault(self):
+        with mock.patch.object(lib.shutil, 'copyfileobj', side_effect=OSError(28, 'No space left on device')):
+            with self.assertRaises(OSError):
+                self.serve([b'model'], lambda: lib.download(self.URL, self.out))
+        self.assertEqual((self.asked, self.waited), (1, []))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -5,15 +5,19 @@ The same file is in techo5, techo5-dot and techo5-spot (tools/techo5lib.py); kee
 """
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
 import secrets
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
 import urllib.request
 
 IS_WINDOWS = os.name == 'nt'
@@ -141,9 +145,52 @@ def _open(url):
     return urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'techo5-installer'}), timeout=60)
 
 
+# How long to wait before each further try of a download that failed on the way, in seconds.
+DOWNLOAD_WAITS = (3, 8, 20)
+# What a server answers when it is busy for now, not when the file is missing or refused.
+BUSY = (408, 429, 500, 502, 503, 504)
+
+
+def _passing(e):
+    """Whether a download failed on something that may be over in a moment: a busy server, or a
+    connection that would not open, dropped or went quiet. Not a missing file, a certificate this
+    computer refuses, or a full disk."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code in BUSY
+    if isinstance(e, urllib.error.URLError) and isinstance(e.reason, Exception):
+        e = e.reason
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return False
+    return isinstance(e, (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError,
+                          socket.timeout, socket.gaierror, ssl.SSLError))
+
+
+def _get(url, take):
+    """What take makes of the answer from url, tried again after a wait when it fails on the way."""
+    for wait in DOWNLOAD_WAITS + (None,):
+        try:
+            with _open(url) as r:
+                return take(r)
+        except Exception as e:
+            if not _passing(e):
+                raise
+            why = e
+        if wait is not None:
+            note('%s did not come (%s); trying again in %d seconds' % (url, why, wait))
+            time.sleep(wait)
+    fail('could not download %s after %d tries (%s). The download server is busy, or this computer has no '
+         'steady internet connection. Wait a few minutes, then run this again' % (url, len(DOWNLOAD_WAITS) + 1, why))
+
+
+def _save(url, path):
+    def take(r):
+        with open(path, 'wb') as f:
+            shutil.copyfileobj(r, f, 1 << 20)
+    _get(url, take)
+
+
 def fetch(url):
-    with _open(url) as r:
-        return r.read()
+    return _get(url, lambda r: r.read())
 
 
 def fetch_json(url):
@@ -152,8 +199,7 @@ def fetch_json(url):
 
 def download(url, out):
     partial = out + '.partial'
-    with _open(url) as r, open(partial, 'wb') as f:
-        shutil.copyfileobj(r, f, 1 << 20)
+    _save(url, partial)
     os.replace(partial, out)
 
 
@@ -166,8 +212,7 @@ def download_checked(url, out, sha256):
         return
     partial = out + '.partial'
     for attempt in (1, 2):
-        with _open(url) as r, open(partial, 'wb') as f:
-            shutil.copyfileobj(r, f, 1 << 20)
+        _save(url, partial)
         got = hash_file(partial)
         if got == sha256:
             os.replace(partial, out)

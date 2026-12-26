@@ -38,7 +38,8 @@
 # 4.x encryption-change rework and only affects Security Level 4), CVE-2020-26558/CVE-2021-0129
 # and CVE-2020-12351/CVE-2020-24490 (3.18 has no LE Secure Connections, no sk_filter in L2CAP
 # receive and no extended advertising). See docs/hardware.md (Kernels).
-# One patch is not a Bluetooth backport: 0049 is the Wi-Fi driver's group key rekey fix (#45).
+# Not Bluetooth backports, but changes to the Wi-Fi driver: 0049 the group key rekey fix (#45), 0050
+# the access point's association check, 0051 a permission check for private Wi-Fi commands.
 #
 # Toolchain: AOSP arm-eabi-4.8 (branch lollipop-release), the compiler Amazon's
 # build_kernel_config.sh names and the running kernel's banner reports. Cloned if missing.

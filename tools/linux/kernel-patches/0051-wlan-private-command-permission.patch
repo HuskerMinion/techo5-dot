@@ -1,0 +1,45 @@
+# TECHO5: Wi-Fi (MT8163 conn_soc gen2 driver): permission check for private Wi-Fi commands. The driver's
+# private Wireless Extensions and driver commands, on wlan and p2p interfaces, now need CAP_NET_ADMIN, as
+# changing a standard setting does; without it they return EPERM. The programs that use them on these units
+# run as root. The list of private commands itself (SIOCGIWPRIV) stays readable.
+#
+diff -ruN a/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/os/linux/gl_wext_priv.c b/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/os/linux/gl_wext_priv.c
+--- a/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/os/linux/gl_wext_priv.c
++++ b/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/os/linux/gl_wext_priv.c
+@@ -3202,6 +3202,10 @@
+ 	int i4TotalLen = 0;
+ 	priv_driver_cmd_t priv_cmd;
+ 
++	/* TECHO5: permission check for private Wi-Fi commands (driver commands, wlan and p2p). */
++	if (!capable(CAP_NET_ADMIN))
++		return -EPERM;
++
+ 	if (!prReq->ifr_data) {
+ 		ret = -EINVAL;
+ 		goto exit;
+@@ -3501,6 +3505,10 @@
+ 	struct iw_point iwp;
+ #endif
+ 
++	/* TECHO5: permission check for private Wi-Fi commands (every priv_set_* and priv_get_* handler). */
++	if (!capable(CAP_NET_ADMIN))
++		return -EPERM;
++
+ 	if (!prIwReqData)
+ 		return -EINVAL;
+ 
+diff -ruN a/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/os/linux/gl_p2p.c b/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/os/linux/gl_p2p.c
+--- a/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/os/linux/gl_p2p.c
++++ b/drivers/misc/mediatek/connectivity/conn_soc/drv_wlan/mt_wifi/wlan/os/linux/gl_p2p.c
+@@ -2183,6 +2183,11 @@
+ 	case IOC_P2P_SET_STRUCT:
+ 	case IOC_P2P_GET_REQ_DEVICE_INFO:
+ 	case IOC_P2P_GET_OP_CHAN:
++		/* TECHO5: permission check for private Wi-Fi commands. */
++		if (!capable(CAP_NET_ADMIN)) {
++			ret = -EPERM;
++			break;
++		}
+ 		ret =
+ 		    rP2PIwPrivHandler[i4Cmd - SIOCIWFIRSTPRIV] (prDev, &rIwReqInfo, &(prIwReq->u),
+ 								(char *)&(prIwReq->u));

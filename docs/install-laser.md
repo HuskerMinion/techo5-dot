@@ -139,7 +139,8 @@ Music, wake words and the rest are in [Setting it up](https://github.com/HuskerM
 
 The wake word, the speaker, all six microphones, the LED ring, the buttons and Wi-Fi work on the first unit.
 On the second one, Assist, Music Assistant, Spotify Connect and AirPlay work too. Since dot-v1.0.117 a phone can
-play to it over Bluetooth, and headphones or a speaker work in the 3.5 mm jack. Both were tried on one unit.
+play to it over Bluetooth, and the 3.5 mm jack works as an output. Both were tried on one unit, the jack with
+headphones only.
 
 Not working yet:
 

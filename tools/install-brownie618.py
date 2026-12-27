@@ -2136,10 +2136,10 @@ class Install(ReturnFront, UsbRoute):
         # Worn blocks and nothing else (the one kernel line is UBI's own warning about them), found on 4.9 before the
         # first write of an install (a way back may have a write of its own cut short): a no, not an emergency, so none
         # of the rescue words, and the gate is let go (techo5-dot#193).
-        if h['BAD'] != '0' and h['RO'] == '0' and h['DMESG'] in ('0', '1') and not self.wrote and self.running != '618' and \
+        if h['BAD'].isdigit() and h['BAD'] != '0' and h['RO'] == '0' and h['DMESG'] in ('0', '1') and not self.wrote and self.running != '618' and \
                 not (self.a.way_back or self.a.abort or self.a.usb_reinstall) and \
                 all(h[k] == '0 0' for k in want if k.startswith('VOL:')) and \
-                all(h[k].split(' ')[0] == '0' for k in want if k.startswith('MTD:')):
+                all(re.fullmatch('0 [0-9]+', h[k]) for k in want if k.startswith('MTD:')):
             fail("this Dot's flash has worn bad blocks (%s), and 6.18 is only installed on flash without any. No system on "
                  'the Dot was changed: it stays on 4.9, works as before and can be used and restarted as usual' % h['BAD'])
         if h['BAD'] != '0' or h['RO'] != '0' or h['DMESG'] != '0' or \

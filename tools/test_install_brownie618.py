@@ -1703,6 +1703,9 @@ class PreflightRefusals(Base):
                 self.assertNotIn('FREEZE', str(e.exception) + out.getvalue())
                 self.assertEqual(self.vol_writes(u), [])
                 self.assertFalse(u.has(inst.GATE))
+        u = FakeUnit()          # a count that cannot be read still freezes
+        u.bad_peb = ''
+        self.refused(u, 'storage not healthy', exc=Freeze)
         u = FakeUnit()          # worn blocks and storage errors as well still freeze
         u.bad_peb, u.dmesg = '58', GOOD_DMESG + (SELF_LINE + '\n') * 2
         self.refused(u, 'storage not healthy', exc=Freeze)

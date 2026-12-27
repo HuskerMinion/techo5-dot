@@ -191,7 +191,7 @@ shift
 case "$tool" in
 id) echo 0 ;;
 uname) cat "$T/kernel" ;;
-unshare) echo "unshare $*" >> "$T/calls"; shift; exec "$@" ;;
+unshare) echo "unshare $*" >> "$T/calls"; shift 3; exec "$@" ;;
 sh) exec sh "$@" ;;
 mdev | sync | chown) ;;
 sleep) exec sleep 0.01 ;;
@@ -219,6 +219,10 @@ esac
 """
 
 
+# The made-up ot-rcp: it echoes the stream, and names libraries as the real one's string table does.
+OT_RCP = 'exec cat\n\0libown.so\0libpwrsvc.so\0libgone.so\0'
+
+
 @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('flock'), 'needs Linux')
 class Radio(unittest.TestCase):
     """rootfs-laser's techo5-rcp, run against made-up files and a made-up ot-rcp in a temporary folder."""
@@ -241,11 +245,11 @@ class Radio(unittest.TestCase):
         self.write('bb', RCP_BUSYBOX.replace('@T@', self.t), 0o755)
         for m in self.MODULES:
             self.write('fos/system/lib/modules/%s.ko' % m, 'x\0vermagic=4.9.77+ SMP preempt mod_unload \0' + 'y' * 99)
-        self.write('fos/system/bin/ot-rcp', 'exec cat\n')
+        self.write('fos/system/bin/ot-rcp', OT_RCP)
         self.write('fos/system/bin/linker', 'linker')
         libs = {'libc++': 'libextra.so', 'libdl': '', 'libm': 'libgone.so', 'liblog': '', 'libextra': 'libdeep.so',
                 'libc': 'libnetd_client.so\0libc_malloc_debug.so', 'libdeep': 'libc.so', 'libnetd_client': '',
-                'libc_malloc_debug': '', 'libunused': ''}
+                'libc_malloc_debug': '', 'libunused': '', 'libown': '', 'libpwrsvc': ''}
         for name, needs in libs.items():
             self.write('fos/system/lib/%s.so' % name, 'ELF\0%s\0%s.so\0' % (needs, name))
         with open(os.path.join(ROOTFS, 'usr', 'local', 'sbin', 'techo5-rcp'), encoding='utf-8') as f:
@@ -303,7 +307,7 @@ class Radio(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '', ''))
         self.assertEqual([os.path.basename(c) for c in self.calls('insmod')], [m + '.ko' for m in self.MODULES])
         self.assertEqual(os.listdir(self.path('store')), [])
-        self.assertEqual(len(self.calls('unshare -m ')), 1)
+        self.assertEqual(len(self.calls('unshare -m --propagation private ')), 1)
         # Again, with the driver loaded: nothing more to do.
         self.assertEqual(self.rcp('check').returncode, 0)
         self.assertEqual(len(self.calls('insmod')), 3)
@@ -317,7 +321,7 @@ class Radio(unittest.TestCase):
         self.assertEqual(got, ['modules/gp712_mac.ko', 'modules/gp712_osal.ko', 'modules/gp712_osaloem.ko',
                                'system/bin/linker', 'system/bin/ot-rcp', 'system/lib/libc++.so', 'system/lib/libc.so',
                                'system/lib/libdeep.so', 'system/lib/libdl.so', 'system/lib/libextra.so',
-                               'system/lib/liblog.so', 'system/lib/libm.so'])
+                               'system/lib/liblog.so', 'system/lib/libm.so', 'system/lib/libown.so'])
         self.assertIn('mknod gp c 5 5', self.calls('mknod'))
         root = self.path('run/rcp-root')
         self.assertIn('mount -o remount,bind,ro,nosuid,nodev %s/system' % root, self.calls('mount'))
@@ -354,6 +358,28 @@ class Radio(unittest.TestCase):
         shutil.rmtree(self.path('block/p13'))
         self.assertEqual(self.rcp('check').returncode, 3)
         self.assertEqual(self.calls('insmod'), [])
+
+    def test_a_link_out_of_system_a_is_not_followed(self):
+        # As /vendor -> /system/vendor is on some Fire OS systems: that would be this system's own folder.
+        shutil.move(self.path('fos/system/lib/modules'), self.path('ours/lib/modules'))
+        os.symlink(self.path('ours'), self.path('fos/system/vendor'))
+        r = self.rcp('check')
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(self.calls('insmod'), [])
+        # A link that stays on the partition is fine.
+        shutil.move(self.path('ours'), self.path('fos/really'))
+        os.remove(self.path('fos/system/vendor'))
+        os.symlink('../really', self.path('fos/system/vendor'))
+        r = self.rcp('check')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_lock_is_read_only_in_ot_rcp(self):
+        self.write('run/rcp.lock', 'kept')
+        self.write('fos/system/bin/ot-rcp', 'if echo x 2>/dev/null >&9; then echo written; else echo refused; fi\n')
+        r = self.rcp('run')
+        self.assertEqual((r.returncode, r.stdout), (0, 'refused\n'), r.stderr)
+        with open(self.path('run/rcp.lock')) as f:
+            self.assertEqual(f.read(), 'kept')
 
     def test_a_driver_for_another_kernel_is_4_and_never_tried(self):
         self.write('kernel', '4.9.99\n')
@@ -443,6 +469,75 @@ class RadioPrograms(unittest.TestCase):
             r = subprocess.run([prog, os.path.join(d, 'none')], capture_output=True, text=True)
             self.assertEqual(r.returncode, 1)
             self.assertIn('rcp-exec: chroot failed (error 00', r.stderr)
+
+
+    @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('gcc') and hasattr(os, 'geteuid')
+                         and os.geteuid() == 0, 'needs root')
+    def test_rcp_exec_locks_in(self):
+        """What a program started by rcp-exec is left with. Needs root for the chroot."""
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.join(d, 'root')
+            os.makedirs(os.path.join(root, 'system', 'bin'))
+            os.chmod(d, 0o755)
+            probe = os.path.join(d, 'probe.c')
+            with open(probe, 'w') as f:
+                f.write(RCP_PROBE)
+            prog = os.path.join(d, 'rcp-exec')
+            for cmd in (['-static', '-o', os.path.join(root, 'system', 'bin', 'ot-rcp'), probe],
+                        ['-o', prog, os.path.join(HERE, 'linux', 'rcp', 'rcp-exec.c')]):
+                r = subprocess.run(['gcc'] + cmd, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+            # A descriptor above 1023, and the lock on 9.
+            script = ('import os, resource, sys\nresource.setrlimit(resource.RLIMIT_NOFILE, (4096, 4096))\n'
+                      'n = os.open("/dev/null", 0)\nos.dup2(n, 9)\nos.dup2(n, 3000)\n'
+                      'os.execv(sys.argv[1], sys.argv[1:])\n')
+            r = subprocess.run([sys.executable, '-c', script, prog, root], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.split('\n'), [
+                'uid 1992 1992 gid 1992 1992 groups 0', 'nnp 1 seccomp 2', 'fds 9',
+                'limits 1:0 4:0 6:32 7:64 8:0 12:0 13:0 14:0', 'open:',
+                'personality -1 1 1', ''])
+
+
+# Prints what it has: ids, descriptors, limits, and which refused calls went through.
+RCP_PROBE = r"""
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+int main(void) {
+	static const int limits[] = {1, 4, 6, 7, 8, 12, 13, 14};
+	static const int calls[] = {SYS_socket, SYS_socketpair, SYS_ptrace, SYS_bpf, SYS_perf_event_open, SYS_add_key,
+		SYS_request_key, SYS_keyctl, SYS_userfaultfd, SYS_unshare, SYS_setns, SYS_process_vm_readv,
+		SYS_process_vm_writev, SYS_kcmp, SYS_shmget, SYS_shmat, SYS_msgget, SYS_semget};
+	unsigned i;
+	printf("uid %d %d gid %d %d groups %d\n", getuid(), geteuid(), getgid(), getegid(), getgroups(0, 0));
+	printf("nnp %d seccomp %d\nfds", prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0), prctl(PR_GET_SECCOMP));
+	for (i = 3; i < 65536; i++)
+		if (fcntl(i, F_GETFD) >= 0)
+			printf(" %u", i);
+	printf("\nlimits");
+	for (i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
+		struct rlimit l;
+		getrlimit(limits[i], &l);
+		printf(" %d:%ld", limits[i], (long)l.rlim_max);
+	}
+	printf("\nopen:");
+	/* An unused first argument is refused as such by most (EINVAL and so on), and by the filter with EPERM. */
+	for (i = 0; i < sizeof(calls) / sizeof(calls[0]); i++)
+		if (syscall(calls[i], 0xffffffffL, 0L, 0L, 0L, 0L, 0L) >= 0 || errno != EPERM)
+			printf(" %d", calls[i]);
+	/* Not the one without address randomization; the two that Android's libc and linker use. */
+	printf("\npersonality %ld", syscall(SYS_personality, 0x40000L));
+	printf(" %d", syscall(SYS_personality, 0xffffffffL) >= 0);
+	printf(" %d\n", syscall(SYS_personality, 8L) >= 0);
+	return 0;
+}
+"""
 
 
 if __name__ == '__main__':

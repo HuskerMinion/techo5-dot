@@ -127,7 +127,8 @@ The first `run` copies about 5.6 MB from `system_a` to `/store/techo5/radio`. Th
 nothing is written, and the radio works even if Fire OS is gone. `system_a` is only read, never written.
 
 `ot-rcp` runs locked in. It has its own user with no rights, a read-only folder with just its own files, and
-the radio. It can't open a network connection. It waits for Fire OS's power manager, which TECHO5 doesn't
+the radio. It can't open a network connection or write to a file, so send its output through a pipe:
+`techo5-rcp run | cat > out.bin`. It waits for Fire OS's power manager, which TECHO5 doesn't
 have, so two tiny libraries of ours stand in for it. Their source is in
 [tools/linux/rcp](../tools/linux/rcp).
 

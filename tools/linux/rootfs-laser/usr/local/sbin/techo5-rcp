@@ -8,6 +8,7 @@
 #          SIGTERM. Exit codes before that as check's, and 1: something else failed, 5: the radio is in use.
 #
 # One plain sentence on stderr says why it did not work. Nothing but the stream is written to stdout.
+# stdout and stderr have to be pipes (or a terminal): ot-rcp may not write to a file, not even one it is handed.
 #
 # The driver (three modules) and ot-rcp with its libraries are Amazon's and never in a published rootfs. The
 # first run copies them from the unit's own system_a into the store, about 5.6 MB written once; after that
@@ -35,7 +36,7 @@ GROUP=1992 # rcp-exec.c's RCP_ID
 
 # In load order, with the names they have in /proc/modules.
 MODULES="gp712_osal:OsalDriver_Laser gp712_osaloem:OsalOemDriver_GPxxx_Laser_DT gp712_mac:DrvMacKernel_GP712_QPF4230A_FEM_COEX_P1102_Laser"
-# What ot-rcp names itself, less Fire OS's power manager (libpwrsvc, libpwr_timer), which HELPERS stand in for.
+# What there has to be at least, for ot-rcp and Android's libc.
 LIBS="libc++.so libdl.so libc.so libm.so liblog.so"
 
 fail() {
@@ -74,6 +75,15 @@ vermagic() { names "$1" | $BB sed -n 's/^vermagic=\([^ ]*\).*/\1/p' | $BB head -
 fits() {
 	for m in $MODULES; do
 		[ "$(vermagic "$1/${m%%:*}.ko")" = "$($BB uname -r)" ] || return 1
+	done
+}
+
+# inside <folder>...: each is on system_a itself. A link there can be absolute, as Fire OS's /vendor may be,
+# and would lead into this system instead.
+inside() {
+	top=$($BB realpath "$SYSA")
+	for d in "$@"; do
+		case "$($BB realpath "$d" 2>/dev/null)" in "$top"/*) ;; *) return 1 ;; esac
 	done
 }
 
@@ -116,9 +126,18 @@ find_files() {
 		missing "this Echo's Fire OS system can't be read, and the radio's files are on it"
 	SYS=$SYSA/system
 	for MODS in "$SYSA/system/lib/modules" "$SYSA/system/vendor/lib/modules" "$SYSA/vendor/lib/modules" "$SYSA/lib/modules"; do
-		whole "$SYS" "$MODS" && return 0
+		inside "$SYS/bin" "$SYS/lib" "$MODS" && whole "$SYS" "$MODS" && return 0
 	done
 	missing "this Echo's Fire OS system doesn't have the radio's files"
+}
+
+# needs <file>: the libraries it names that Fire OS has. Not Fire OS's power manager, which HELPERS stand in
+# for, nor what libc only takes in when it is there: libnetd_client (Fire OS's network), its malloc debuggers.
+needs() {
+	for n in $(names "$1" | $BB grep -x 'lib[A-Za-z0-9_+.-]*\.so'); do
+		case "$n" in libpwrsvc.so | libpwr_timer.so | libnetd_client.so | libc_m*) continue ;; esac
+		plain "$SYS/lib/$n" && echo "$n"
+	done
 }
 
 # adopt: copies them into the store, all or nothing: the copy is made beside its place and renamed there.
@@ -127,22 +146,18 @@ adopt() {
 	new=$FILES.new
 	$BB rm -rf "$new"
 	$BB mkdir -p "$new/modules" "$new/system/bin" "$new/system/lib" || fail 1 "the radio's files can't be copied into the store"
-	want=$LIBS
+	want="$LIBS $(needs "$SYS/bin/ot-rcp")"
 	for m in $MODULES; do set -- "$@" "$MODS/${m%%:*}.ko"; done
 	$BB cp "$@" "$new/modules/" && $BB cp "$SYS/bin/ot-rcp" "$SYS/bin/linker" "$new/system/bin/" || want=
-	# Every library one of them names, and what those name: a few more than are needed at most. Not what
-	# libc only takes in when it is there: libnetd_client (Fire OS's network) and its malloc debuggers.
+	# Every library one of them names, and what those name: a few more than are needed at most.
 	while [ -n "$want" ]; do
 		more=
 		for l in $want; do
 			[ -e "$new/system/lib/$l" ] && continue
 			$BB cp "$SYS/lib/$l" "$new/system/lib/" || break 2
-			for n in $(names "$SYS/lib/$l" | $BB grep -x 'lib[A-Za-z0-9_+.-]*\.so'); do
-				case "$n" in libnetd_client.so | libc_m*) continue ;; esac
-				plain "$SYS/lib/$n" && more="$more $n"
-			done
+			more="$more $(needs "$SYS/lib/$l")"
 		done
-		want=$more
+		want=$(echo $more) # nothing, rather than spaces, at the end
 	done
 	if ! whole "$new/system" "$new/modules" || [ -n "$want" ]; then
 		$BB rm -rf "$new"
@@ -198,9 +213,9 @@ prepare() {
 case "$1:$2:$#" in
 check::1 | run::1)
 	[ "$($BB id -u)" = 0 ] || fail 1 "it has to be run as root"
-	$BB mkdir -p "$RUN" || fail 1 "$RUN can't be made"
+	[ -d "$RUN" ] || $BB mkdir -m 700 "$RUN" || fail 1 "$RUN can't be made"
 	# A mount namespace of its own, private: this same script again, in the same process.
-	exec $BB unshare -m $BB sh "$0" inside "$1"
+	exec $BB unshare -m --propagation private $BB sh "$0" inside "$1"
 	;;
 inside:check:2 | inside:run:2) ;;
 *)
@@ -213,9 +228,9 @@ esac
 exec 3>&1 1>&2
 
 # One radio, one user. The lock is ot-rcp's as well (rcp-exec leaves it open), and goes when it ends. The
-# last one gets five seconds to be gone.
+# last one gets five seconds to be gone. Open for reading only: ot-rcp can't write to it, which would fill memory.
 if [ "$2" = run ]; then
-	exec 9>"$RUN/rcp.lock" || fail 1 "$RUN/rcp.lock can't be opened"
+	{ : >> "$RUN/rcp.lock"; } && exec 9<"$RUN/rcp.lock" || fail 1 "$RUN/rcp.lock can't be opened"
 	i=0
 	until $BB flock -n 9; do
 		[ $i -lt 10 ] || fail 5 "the radio is in use"

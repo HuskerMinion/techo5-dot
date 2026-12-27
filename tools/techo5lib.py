@@ -7,6 +7,7 @@ import base64
 import hashlib
 import http.client
 import json
+import ntpath
 import os
 import re
 import secrets
@@ -87,9 +88,36 @@ def check_ssh_identity(identity, pub, otherwise='give the matching one with --id
     fail('ssh cannot use %s: %s' % (identity, (said.strip().splitlines() or ['no reason given'])[-1]))
 
 
+def in_windows_folder(path, windows):
+    """Whether path is the Windows folder, as %SystemRoot% names it, or inside it."""
+    at, top = (ntpath.normcase(ntpath.normpath(p)) for p in (path, windows))
+    return at == top or at.startswith(top.rstrip('\\') + '\\')
+
+
+def check_folder(folder=None, windows=None):
+    """Stops where Windows shows a 32-bit program, such as adb, other files than these: under its own folder. An
+    install there got past the backup and the flash before adb couldn't find a file (techo5#1287)."""
+    windows = os.environ.get('SystemRoot', '') if windows is None else windows
+    if os.name != 'nt' and folder is None or not windows:
+        return
+    folder = folder or repo_root()
+    if in_windows_folder(folder, windows):
+        name, drive = ntpath.basename(ntpath.normpath(folder)), ntpath.splitdrive(windows)[0]
+        why = ("this folder is inside Windows' own folder (%s), where adb can't see all the files. This run has "
+               'changed nothing. ' % windows)
+        if not name.lower().startswith('techo5'):
+            # Unpacked loose among Windows' own files: never a command that moves one of its folders.
+            fail(why + "Make a new folder %s\\techo5, copy only TECHO5's own files and the backups folder there, and run "
+                       'this again from there. Leave everything else in %s where it is' % (drive, folder))
+        to = drive + '\\' + name
+        fail(why + 'Move the whole folder, with any backups in it, and run this again from there. In a Command Prompt '
+                   'opened as administrator:\n   cd /d %s\\\n   move "%s" "%s"\n   cd "%s"' % (drive, folder, to, to))
+
+
 def run_main(fn):
     """Runs a tool's main, turning a Fail into one line and exit status 1."""
     try:
+        check_folder()
         fn()
     except Fail as e:
         print('error: %s' % e, file=sys.stderr, flush=True)

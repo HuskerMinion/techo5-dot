@@ -1203,14 +1203,21 @@ class ProductionShellAndConsoleTests(unittest.TestCase):
         def fake_sleep(sec):
             clock[0] += sec
 
-        # TCP 6053 responsive, but pop_console_run returns None -> must FAIL (never report unconfirmed healthy).
-        with mock.patch('socket.create_connection', return_value=FakeConn()), \
-                mock.patch('time.monotonic', side_effect=fake_mono), \
-                mock.patch('time.sleep', side_effect=fake_sleep), \
-                mock.patch.object(ic, 'pop_console_run', return_value=None):
-            with self.assertRaises(techo5lib.Fail) as ctx:
-                ic.wait_healthy_production(SERIAL, TEST_IP, 'techo5-churro v0.0.0-test', '/tmp/k')
-            self.assertIn('did not answer to confirm slot b commit', str(ctx.exception))
+        def console(verdict):
+            return lambda ser, cmd, wait=10: TEST_IP + '\n' if cmd == ic.CONSOLE_ADDRESS_SH else verdict
+
+        # TCP 6053 responsive, but the console gives no verdict, or nothing at all -> must FAIL (never report
+        # unconfirmed healthy). With no address said, whatever answers 6053 is not even tried.
+        for answer, why, tries in ((console(None), 'did not answer to confirm slot b commit', True),
+                                   (lambda *_a: None, 'did not say a network address', False)):
+            with mock.patch('socket.create_connection', return_value=FakeConn()) as tcp, \
+                    mock.patch('time.monotonic', side_effect=fake_mono), \
+                    mock.patch('time.sleep', side_effect=fake_sleep), \
+                    mock.patch.object(ic, 'pop_console_run', side_effect=answer):
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    ic.wait_healthy_production(SERIAL, TEST_IP, 'techo5-churro v0.0.0-test', '/tmp/k')
+                self.assertIn(why, str(ctx.exception))
+                self.assertEqual(tcp.called, tries)
 
         # Positive console evidence for slot b + good + 0 healthy + matching release -> PASS.
         clock[0] = 2000.0
@@ -1218,8 +1225,41 @@ class ProductionShellAndConsoleTests(unittest.TestCase):
         with mock.patch('socket.create_connection', return_value=FakeConn()), \
                 mock.patch('time.monotonic', side_effect=fake_mono), \
                 mock.patch('time.sleep', side_effect=fake_sleep), \
-                mock.patch.object(ic, 'pop_console_run', return_value=good_out):
+                mock.patch.object(ic, 'pop_console_run', side_effect=console(good_out)):
             ic.wait_healthy_production(SERIAL, TEST_IP, 'techo5-churro v0.0.0-test', '/tmp/k')
+
+    def test_wait_healthy_production_follows_the_pop_to_a_new_address(self):
+        """The rescue's address answers too (another Pop has it): this unit's own, from its console, counts."""
+        class FakeConn:
+            def __enter__(self): return self
+            def __exit__(self, *_exc): return False
+
+        good_out = 'SLOT=b\nBSTATE=good\nTRIES=0 healthy\nREL=techo5-churro v0.0.0-test\n'
+        clock, tried, asked = [100.0], [], []
+
+        def console(ser, cmd, wait=10):
+            if cmd != ic.CONSOLE_ADDRESS_SH:
+                return good_out
+            asked.append(clock[0])
+            # Not up yet the first time; then a lease it had for a moment; then the one it keeps.
+            return [None, TEST_IP + '\n', TEST_IP_NEW + '\n'][min(len(asked), 3) - 1]
+
+        def connect(addr, timeout=None):
+            tried.append(addr[0])
+            self.assertGreater(len(asked), 1, 'another Pop on the old address was taken for this one')
+            if addr[0] == TEST_IP:
+                raise OSError('refused')
+            return FakeConn()
+
+        with mock.patch('socket.create_connection', side_effect=connect), \
+                mock.patch('time.monotonic', side_effect=lambda: clock[0]), \
+                mock.patch('time.sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                mock.patch.object(ic, 'pop_console_run', side_effect=console):
+            got = ic.wait_healthy_production(SERIAL, TEST_IP, 'techo5-churro v0.0.0-test', '/tmp/k')
+        self.assertEqual(got, TEST_IP_NEW)
+        self.assertEqual(tried[-1], TEST_IP_NEW)
+        self.assertEqual(len(asked), 3)   # not asked again while it answers there
+        self.assertIn('/run/techo5/slot', ic.CONSOLE_ADDRESS_SH)
 
     def test_wait_flash_rescue_restarts_installed_slot_and_discovers_changed_dhcp_ip(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1424,7 +1464,7 @@ class EndToEndMockedFlows(unittest.TestCase):
                     mock.patch.object(ic, 'wait_flash_rescue_ssh', return_value=(TEST_IP, os.path.join(self.d, 'kh2'))), \
                     mock.patch.object(ic, 'provision_rescue_and_slots', side_effect=fake_provision), \
                     mock.patch.object(ic, 'wipe_userdata_and_system_b_over_ssh', side_effect=fake_wipe), \
-                    mock.patch.object(ic, 'wait_healthy_production', return_value=None):
+                    mock.patch.object(ic, 'wait_healthy_production', side_effect=lambda s, ip, *_: ip):
                 yield flashed_seq, verified_calls, push_calls, wiped_calls
         finally:
             os.environ.clear()

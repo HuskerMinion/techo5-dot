@@ -51,7 +51,7 @@ Leave the red 5 V wire off. Keep the pins still while anything is being written.
 
 ### Windows
 
-One Dot has been installed from Windows 11, with Python 3.12. If you already have a copy of this
+Two Dots have been installed from Windows 11, one of them with Python 3.12. If you already have a copy of this
 repository, run `git pull` in it first. Older copies stop with "files on the Dot are not as they should be".
 
 - Use `python` where this page says `python3`, if that's what your Python is called.

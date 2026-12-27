@@ -217,11 +217,11 @@ What works:
 - The speaker with Fire OS's own tuning
 - Four microphones with wake word direction and beam
 - The LED ring, buttons, light sensor and Wi-Fi
-- Bluetooth and the 3.5 mm jack on Linux 6.18, and on the 4.9 system since dot-v1.0.114
+- Bluetooth and the 3.5 mm jack, on Linux 6.18 and on the 4.9 system since dot-v1.0.114
 
 What doesn't yet:
 
-- On 4.9, playing to a Bluetooth speaker and the Bluetooth proxy are untested.
+- The Bluetooth proxy is untested. So is playing to a Bluetooth speaker on 4.9. It works on 6.18.
 - With Fire OS kept, updates replace the running slot instead of A/B rollback. `--techo5-only` gives you A/B, and Fire OS doesn't start again.
 
 What's different:
@@ -229,6 +229,8 @@ What's different:
 - The installer unlocks the unit itself through firebreak's Laser route. See the write-up in [echo-dot-assist discussion #305](https://github.com/Gamer92000/echo-dot-assist/discussions/305).
 - Fire OS stays untouched in slot A, and `--select-a` goes back.
 - **Tape over the 12 V pad (TM91) before you connect USB.** 12 V on the USB lines killed the first board.
+
+It can also move to Linux 6.18, over Wi-Fi, since dot-v1.0.114. That's optional: [Dot 4 on Linux 6.18](docs/install-brownie.md#dot-4-on-linux-618).
 
 Install: [docs/install-brownie.md](docs/install-brownie.md).
 
@@ -253,7 +255,7 @@ What's different:
 - Fire OS stays in slot A, and `--select-a` goes back. `--techo5-only` drops Fire OS for A/B rollback.
 - **Tape over the 12 V pad (TM91) before you connect USB.** It uses the same USB pads as the Dot 4.
 
-It can also move to Linux 6.18, over Wi-Fi, since dot-v1.0.116. That's optional: [Linux 6.18](docs/install-ganache.md#linux-618).
+It can also move to Linux 6.18, over Wi-Fi, since dot-v1.0.116. Tried there on one unit: sound, the wake word, the clock, a Bluetooth speaker and the buttons. That's optional: [Linux 6.18](docs/install-ganache.md#linux-618).
 
 Install: [docs/install-ganache.md](docs/install-ganache.md).
 
@@ -297,9 +299,9 @@ What works:
 
 - Wake word and Assist
 - The speaker, MAX98396 or TAS2764, detected on its own
-- Three microphones: TLV320ADC5140 or AK5704
+- Three microphones, TLV320ADC5140 or AK5704, with wake word direction and beam. Requests over music are understood better since dot-v1.0.117
 - The LED ring: IS31FL3246 or LP5036
-- Wi-Fi, Bluetooth and Home Assistant updates
+- Wi-Fi, Bluetooth both ways, the Bluetooth proxy, and Home Assistant updates
 
 What's different:
 

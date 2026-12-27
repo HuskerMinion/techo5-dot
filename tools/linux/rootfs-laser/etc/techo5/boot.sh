@@ -2,8 +2,8 @@
 # Bring the Echo 4th gen (laser) up, once, from a rootfs slot. Run by busybox init as its sysinit.
 # The Echo Dot 4th gen's boot.sh (rootfs-brownie) on the Echo 4th gen's eMMC: the ramdisk (init-laser) has
 # already started the HiFi DSP and bound its i2c bus, so the sound card is up; the speaker's tuning is Fire
-# OS's own coefficients, linked at /vendor/etc/audio-algorithms for echod (lib/asp); Bluetooth needs a
-# stack built for the 4.9 kernel and is skipped until one is in /usr/lib/techo5/modules.
+# OS's own coefficients, linked at /vendor/etc/audio-algorithms for echod (lib/asp); the Bluetooth stack is the
+# Echo Dot 4th gen's modules, in /usr/lib/techo5/modules.
 #
 # Storage is eMMC with a GPT, partitions found by name: userdata is Fire OS's ext4, which the ramdisk
 # (init-laser) mounted and moved in here with the store bound at /store; nothing here writes misc (the
@@ -133,6 +133,12 @@ say() {
 }
 
 say "slot $SLOT release $($BB cat /etc/techo5-release 2>/dev/null)"
+
+# --- The restart hold (tools/linux/dsphold): Amazon's driver can leave the audio DSP running over a restart, and the
+# next start then sometimes finds damaged memory. The module acts at the restart itself, so it goes in first of all.
+# Without it the Echo starts as before, so a failure is a line in the log and no more.
+err=$($BB insmod /usr/lib/techo5/modules/t5_dsphold.ko 2>&1) ||
+	say "restart hold did not load, starting without it: $(echo "$err" | $BB tr '\n' ' ')"
 
 # mark_recovery: tells the next start this one left a slot on trial (restart-reason, read and removed
 # above), as root on shared userdata: a symlink already there is removed first, and if it can't be,
@@ -466,7 +472,7 @@ done
 
 # --- Bluetooth: the unit's btmtksdio from the store (MediaTek's vendor driver, WMT inside: it makes
 # /dev/stpbt, raw H4), after Wi-Fi as Fire OS loads it, since the two share the chip. The stock kernel
-# has no Bluetooth stack, so ours comes as modules built for it (build-cannoli-bt-modules.sh, in this
+# has no Bluetooth stack, so ours comes as modules built for it (build-brownie-bt-modules.sh, in this
 # slot's /usr/lib/techo5/modules with their load-order); btbridge turns /dev/stpbt into hci0 through
 # /dev/vhci and techo5-bt starts BlueZ and bluez-alsa on it, as on the Dot 3.
 BTMODS=/usr/lib/techo5/modules

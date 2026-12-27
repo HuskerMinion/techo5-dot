@@ -8,7 +8,7 @@
 # --clock-boot is the stock boot.img of the Echo Dot 4th gen with clock (install-ganache.py takes it out of the
 # OTA: ganache-work/img/boot.img). It runs the same root filesystem on its own build of the kernel, so every
 # import is compared with that kernel too. --laser-boot is the Echo 4th gen's (install-laser.py:
-# laser-work/img/boot.img), whose image carries the Bluetooth modules as well.
+# laser-work/img/boot.img), whose image carries all of these modules as well.
 #
 # --source-tarball writes the complete corresponding source of the modules (the tree as built, its config, the
 # list of what came from mainline, these scripts) for the release: the modules are GPL-2.0.
@@ -18,9 +18,9 @@
 # hci_vhci.ko and rfcomm.ko. The crypto they need (AES, ECB, CMAC, SHA-256) and CRC16 are built into the
 # stock kernel.
 #
-# t5_dsphold.ko (dsphold/) holds the audio DSP in reset over a restart. boot.sh loads it by name, early, and only
-# on the model with clock; it is not in load-order, which is the Bluetooth stack's. To build it alone from the
-# source tarball, once that tree is built: make -C src O=../out M=$PWD/src/techo5-dsphold \
+# t5_dsphold.ko (dsphold/) holds the audio DSP in reset over a restart. boot.sh loads it by name, early, on the
+# Dot with clock and on the Echo 4th gen; it is not in load-order, which is the Bluetooth stack's. To build it alone
+# from the source tarball, once that tree is built: make -C src O=../out M=$PWD/src/techo5-dsphold \
 #   LDFLAGS_MODULE=--build-id=none modules
 #
 # The kernel has MODVERSIONS: it refuses a module whose imports carry CRCs other than its own. The CRCs

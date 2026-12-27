@@ -102,10 +102,13 @@ data = bytearray(open(dev, 'rb').read())
 if verb.startswith('bcb-') and part != '/dev/mtd/mtd9':
     sys.exit('not misc: ' + part)
 if verb == 'check':
-    assert rest == ['0', str(len(data))], rest
+    # The first bad block of the range; the fault's file has their offsets, or nothing for the second block.
+    assert rest[0] == '0' and 0 < int(rest[1]) <= len(data) and int(rest[1]) % 262144 == 0, rest
     if fault('bad-block-' + part[-5:]):
-        sys.stderr.write('mtdtool: bad block at 0x40000 (erase block 0x40000)\n')
-        sys.exit(1)
+        for at in sorted(int(n, 16) for n in (open(root + '/faults/bad-block-' + part[-5:]).read() or '40000').split()):
+            if at < int(rest[1]):
+                sys.stderr.write('mtdtool: bad block at 0x%x (erase block 0x40000)\n' % at)
+                sys.exit(1)
 elif verb == 'bcb-write-page':
     new = open(rest[0], 'rb').read()
     assert len(new) == 4096 and new[0x360:0x365] == b'\0ABB\1'
@@ -762,11 +765,53 @@ class Stops(Bench):
             for args in (('--force',), ('--force', '--dry-run'), ('--select', 'b')):
                 self.stops(self.dot(name + args[-1], **kw), words, args=args)
 
+    @staticmethod
+    def long_boot():
+        """A boot slot whose image goes into the second erase block."""
+        image = bytearray(boot_image(b'fire os', kernel=b'k' * 300000).ljust(ic.BOOT_BYTES, b'\xff'))
+        struct.pack_into('<I', image, 36, 2048)  # the page size, as the real one has
+        return bytes(image)
+
     def test_a_bad_block_in_a_boot_slot(self):
-        for part, name in (('mtd13', 'boot_a'), ('mtd15', 'boot_b')):
-            d = self.dot(name)
-            d.fault('bad-block-' + part)
-            self.assertIn('bad block at 0x40000', self.stops(d, name + ' cannot be used'))
+        # In boot_a only one in the image counts: the image here goes into the second block.
+        for part, name, at in (('mtd13', 'boot_a', '40000'), ('mtd13', 'boot_a', '0'), ('mtd15', 'boot_b', '1c0000')):
+            d = self.dot(name + at, boot_a=self.long_boot())
+            d.fault('bad-block-' + part, at)
+            self.assertIn('bad block at 0x' + at, self.stops(d, name + ' cannot be used'))
+
+    def test_a_bad_block_in_boot_a_and_no_boot_image(self):
+        d = self.dot(boot_a=b'x' * ic.BOOT_BYTES)
+        d.fault('bad-block-mtd13', '1c0000')
+        self.stops(d, 'boot_a cannot be used')
+
+    def test_a_bad_block_after_the_image_in_boot_a(self):
+        # Slot A is only read, and up to the first bad block (techo5-dot#205).
+        fire_os = self.long_boot()
+        d = self.dot(boot_a=fire_os)
+        d.fault('bad-block-mtd13', '180000 1c0000')
+        before = d.fingerprint()
+        out, stopped = self.run_installer('--force', '--dry-run')
+        self.assertIsNone(stopped, out)
+        self.assertIn('boot_a has a bad block at 0x180000, after its boot image', out)
+        self.assertEqual(d.fingerprint(), before)
+        write(d.root + '/state', 'fastboot')
+        out, stopped = self.run_installer('--force')
+        self.assertIsNone(stopped, out)
+        now = d.fingerprint()
+        self.assertEqual((now['boot_a'], now['system_a']), (before['boot_a'], before['system_a']))
+        copy = [os.path.join(r, f) for r, _, fs in os.walk(self.tmp + '/backups') for f in fs if f == 'boot_a.img']
+        self.assertEqual([read(f) for f in copy], [fire_os[:0x180000]])
+        for args, slots in ((('--select', 'a'), (0x8f, 0x8e)), (('--restore', '--force'), (0x8f, 0x8e))):
+            write(d.root + '/state', 'fastboot')
+            out, stopped = self.run_installer(*args)
+            self.assertIsNone(stopped, out)
+            self.assertEqual(d.slots(), slots)
+        self.assertEqual(d.fingerprint()['boot_a'], before['boot_a'])
+
+    def test_a_bad_block_anywhere_in_boot_a_keeps_techo5_out_of_it(self):
+        d = self.dot(boot_a=self.long_boot())
+        d.fault('bad-block-mtd13', '1c0000')
+        self.stops(d, 'boot_a cannot be used', args=('--force', '--boot-slot', 'a'))
 
     def test_a_part_that_does_not_read(self):
         for n, dev in enumerate(('/dev/ubi1_0', '/dev/ubi1_1', '/dev/mtd/mtd0', '/dev/mtd/mtd9', '/dev/mtd/mtd12', '/dev/mtd/mtd13',

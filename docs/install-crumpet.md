@@ -232,7 +232,7 @@ The installer stops when something isn't right.
 | --- | --- |
 | The unlock is not on this Dot | Run that project's unlock first. An update from Amazon can take it off. |
 | `boot_b` has a bad block | Nothing was written. If you don't need Fire OS on this Dot, install with `--boot-slot a` ([below](#a-bad-block-in-boot_b)). |
-| `boot_a` has a bad block, or part of the flash doesn't read | Nothing was written. Open an issue with what it said. |
+| `boot_a` has a bad block in its boot image, or part of the flash doesn't read | Nothing was written. Open an issue with what it said. |
 | This Dot starts Fire OS from slot B | Run it with `--select a`, see that Fire OS starts from slot A, off the network, and then install. |
 | `misc` doesn't say which slot starts | The same: `--select a` first. |
 | The rescue does not start on this Dot | Nothing was written. Unplug the Dot, plug it in again and run it again. |

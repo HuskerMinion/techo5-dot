@@ -336,8 +336,10 @@ class Flash:
     def __init__(self, u, tools):
         self.u, self.tools = u, tools
         self.mtd, self.ubi = (TMP + '/' + n for n in ('crumpet-rollback-mtd', 'crumpet-rollback-ubi'))
+        self.boot_a_bytes = BOOT_BYTES  # less where a bad block after the image ends what is read of it (check_boot)
 
-    def survey(self, boot_slots=('boot_a', 'boot_b'), hint=''):
+    def survey(self, boot_slots=('boot_a', 'boot_b'), hint='', write_a=False):
+        """write_a: boot_a will be written, not only read, so all of it has to be good."""
         u = self.u
         self.clear_mounts()
         u.sh('umask 077; mkdir -p %s %s' % (TMP, MNT))
@@ -357,7 +359,7 @@ class Flash:
                 fail("this Dot's %s partition is not where or what this script knows (%s); nothing was written" % (name, found))
             self.parts[name] = found[0][0]
         for name in boot_slots:
-            self.check_boot(name, hint if name == 'boot_b' else '')
+            self.check_boot(name, hint if name == 'boot_b' else '', only_read=name == 'boot_a' and not write_a)
         u.sh('%s attach userdata' % self.ubi)
         vols = {}
         for line in u.sh('for d in /sys/class/ubi/ubi*_*; do echo "${d##*/} $(cat $d/name) $(cat $d/type) '
@@ -426,18 +428,44 @@ class Flash:
                          '{ echo "%s was not read whole:"; cat %s/dd; exit 1; }'
                          % (dev, bs, skip, count, TMP, then, count, TMP, dev, TMP), wait)
 
-    def check_boot(self, name, hint=''):
+    def check_flash(self, name, size):
+        """'' when the first size bytes of a boot slot have no bad block, else what the tool says."""
+        said = self.u.sh('%s check /dev/mtd/%s 0 %d || echo stopped' % (self.mtd, self.parts[name], size))
+        return ' '.join(said.replace('stopped', '').split()) or 'it does not say why' if 'stopped' in said else ''
+
+    def image_end(self, name):
+        """Where the boot image in a slot ends, by its header; None when there is none the loader takes."""
+        dev = self.extent(name)[0]
+        head = bytes.fromhex(u_hex(self.read(dev, 4096, 1, '{ head -c 44; cat > /dev/null; } | od -An -v -tx1')))
+        kernel, _, ramdisk, _, second, _, _, page, dt = struct.unpack('<9I', head[8:44])
+        if head[:8] != b'ANDROID!' or not kernel or not ramdisk or page != 2048 or second or dt:
+            return None
+        return page + sum((n + page - 1) // page * page for n in (kernel, ramdisk))
+
+    def check_boot(self, name, hint='', only_read=False):
         # Neither the loader nor the tool that writes a boot slot goes round a bad block.
-        said = self.u.sh('%s check /dev/mtd/%s 0 %d || echo stopped' % (self.mtd, self.parts[name], BOOT_BYTES))
-        if 'stopped' in said:
+        said = self.check_flash(name, BOOT_BYTES)
+        if said and only_read:
+            # A slot that is only read needs its image whole. What is after a bad block is left out: of the copy, and of
+            # the hashes before and after.
+            m = re.search(r'bad block at 0x([0-9a-f]+)', said)
+            at = int(m[1], 16) // ERASE * ERASE if m else 0
+            if 0 < at < BOOT_BYTES and not self.check_flash(name, at):
+                end = self.image_end(name)
+                if end and end <= at:
+                    self.boot_a_bytes = at
+                    note('%s has a bad block at %#x, after its boot image, which ends at %#x: it is read up to there'
+                         % (name, at, end))
+                    return
+        if said:
             fail('%s cannot be used on this Dot, and nothing was written: %s%s'
-                 % (name, ' '.join(said.replace('stopped', '').split()), hint))
+                 % (name, said, hint))
 
     def holds_techo5(self, name, work):
         """Whether a boot slot holds a boot image of ours: read whole, then dropped."""
         os.makedirs(work, exist_ok=True)
         copy = os.path.join(work, 'crumpet-%s.img' % name)
-        self.u.get(self.read_command(name), copy, BOOT_BYTES, self.hash(name)[name])
+        self.u.get(self.read_command(name), copy, self.boot_bytes(name), self.hash(name)[name])
         with open(copy, 'rb') as f:
             ours = is_techo5_boot(f.read())
         os.remove(copy)
@@ -464,11 +492,15 @@ class Flash:
         slot, byte = ('a', a) if a & 15 > b & 15 else ('b', b)
         return slot if byte >> 4 else None
 
+    def boot_bytes(self, name):
+        """How much of a boot slot is read."""
+        return self.boot_a_bytes if name == 'boot_a' else BOOT_BYTES
+
     def extent(self, name):
         """(device, block size, how many blocks)."""
         if name in ('system_a', 'system_b'):
             return '/dev/' + (self.vol_a if name == 'system_a' else self.vol_b), LEB, LEBS
-        return '/dev/mtd/' + self.parts[name], ERASE, 8 if name == 'misc' else BOOT_BYTES // ERASE
+        return '/dev/mtd/' + self.parts[name], ERASE, 8 if name == 'misc' else self.boot_bytes(name) // ERASE
 
     def read_command(self, name):
         return 'dd if=%s bs=%d count=%d 2>/dev/null' % self.extent(name)
@@ -709,7 +741,7 @@ def back_up(u, flash, folder, slot='b'):
         names.append('system_b')
     where = {}
     for name in names:
-        size = {'misc': 8 * ERASE, 'system_b': LEBS * LEB}.get(name, BOOT_BYTES)
+        size = {'misc': 8 * ERASE, 'system_b': LEBS * LEB}.get(name, flash.boot_bytes(name))
         want = flash.hash(name)[name]
         first = os.path.join(folder, name + '.img')
         have = [f for f in sorted(os.listdir(folder)) if re.match(name + r'(-\d{8}-\d{6})?\.img$', f)]
@@ -1089,6 +1121,7 @@ def main():
         # The way back to Fire OS asks nothing of slot B, nor does a Dot with TECHO5 in slot A.
         flash.survey(('boot_a',))
         if slot_a_mark(os.path.join(a.backups, unit_id(u, flash)[0])) or flash.holds_techo5('boot_a', a.work):
+            flash.check_boot('boot_a')  # --restore writes it
             if a.select:
                 fail('TECHO5 is in slot A on this Dot (--boot-slot a), and Fire OS does not start on it: there is nothing to '
                      'choose, and nothing was written. --restore puts Fire OS back')
@@ -1118,7 +1151,7 @@ def main():
     if slot == 'b':
         flash.survey(hint='. --boot-slot a puts TECHO5 in slot A instead, and Fire OS does not start on this Dot again')
     else:
-        flash.survey(('boot_a',))
+        flash.survey(('boot_a',), write_a=True)
     flash.check_unlock()
     serial, known = unit_id(u, flash)
     starts = flash.chosen(flash.slots)

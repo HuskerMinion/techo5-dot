@@ -40,6 +40,9 @@ busybox: /bin/busybox is a hard link to /bin/busybox.static. After the build, ch
 tarball back: every library a program needs is there, nothing left in it names a library left out, and
 the links are links.
 
+--board laser builds the Echo 4th gen's: the Echo Dot 4th gen's with rootfs-laser over it, and three small
+programs for its Zigbee and Thread radio, compiled here from tools/linux/rcp with the Android NDK (--ndk).
+
 --board brownie618 builds the Echo Dot 4th gen's (MT8512, arm64) for TECHO5's Linux 6.18 kernel from the
 same aarch64 inputs (inputs-churro/), with echod built for arm64 (-tags dot,cannoli,brownie) and its own
 overlay (rootfs-brownie618, which adopts speaker tuning read-only from system_a via mtd-utils-ubi's ubiblock).
@@ -343,6 +346,46 @@ def vendorwake_adds(pryon_stream, vendorwake_exec):
     return out
 
 
+# The Echo 4th gen's Zigbee and Thread radio (rootfs-laser's techo5-rcp): TECHO5's own three small programs from
+# tools/linux/rcp, installed in RADIO_DIR. Everything else of the radio's is the unit's own Fire OS's.
+RADIO_DIR = '/usr/local/lib/techo5/rcp'
+# file: its source, its mode's mkrootfs.py argument, and what clang needs besides RADIO_FLAGS.
+RADIO_PROGRAMS = (
+    ('libpwrsvc.so', 'pwrsvc.c', '--data', ('-shared', '-fPIC', '-Wl,-soname,libpwrsvc.so')),
+    ('libpwr_timer.so', 'pwr_timer.c', '--data', ('-shared', '-fPIC', '-Wl,-soname,libpwr_timer.so')),
+    ('rcp-exec', 'rcp-exec.c', '--add', ('-static', '-ffreestanding', '-marm')),
+)
+# No build id, compiler name or path goes in, so one NDK makes the same files every time.
+RADIO_FLAGS = ('--target=armv7a-linux-androideabi25', '-Wall', '-Wextra', '-Werror', '-Os', '-fno-stack-protector',
+               '-fno-ident', '-nostdlib', '-s', '-Wl,--build-id=none', '-Wl,--hash-style=both',
+               '-Wl,-z,max-page-size=4096')
+
+
+def ndk_clang(ndk=None):
+    """The Android NDK's clang: from ndk, or $NDK, $ANDROID_NDK_HOME or the version release-dot.ps1 names."""
+    ndk = (ndk or os.environ.get('NDK') or os.environ.get('ANDROID_NDK_HOME')
+           or os.path.join(os.path.expanduser('~'), 'Android', 'Sdk', 'ndk', '28.2.13676358'))
+    found = sorted(glob.glob(os.path.join(ndk, 'toolchains', 'llvm', 'prebuilt', '*', 'bin', 'clang'))
+                   + glob.glob(os.path.join(ndk, 'toolchains', 'llvm', 'prebuilt', '*', 'bin', 'clang.exe')))
+    if not found:
+        sys.exit("no Android NDK in %s: the Echo 4th gen's radio programs are built with it, as the vendor-wake "
+                 'helpers are (set NDK=/path/to/ndk or pass --ndk)' % ndk)
+    return found[0]
+
+
+def radio_programs(out_dir, ndk=None):
+    """Builds RADIO_PROGRAMS into out_dir and returns mkrootfs.py's arguments for them."""
+    clang = ndk_clang(ndk)
+    args = []
+    for name, src, kind, flags in RADIO_PROGRAMS:
+        out = os.path.join(out_dir, name)
+        rc = subprocess.run([clang] + list(RADIO_FLAGS + flags) + ['-o', out, os.path.join(HERE, 'rcp', src)]).returncode
+        if rc != 0:
+            sys.exit('building %s from tools/linux/rcp/%s failed' % (name, src))
+        args += [kind, '%s=%s/%s' % (out, RADIO_DIR, name)]
+    return args
+
+
 # Each package list and the inputs folder that holds it.
 PACKAGE_DIRS = (('rescue', 'apks-dot'), ('bt', 'apks-bt-dot'), ('rootfs', 'apks-rootfs-dot'))
 
@@ -418,6 +461,9 @@ def main(argv=None):
                     help='vendor-wake Pryon helper binary (default: bin/pryon_stream, else <techo5>/tools/vendorwake/out/pryon_stream)')
     ap.add_argument('--vendorwake-exec', default=None,
                     help='vendor-wake sandbox launcher binary (default: bin/vendorwake-exec, else <techo5>/tools/vendorwake/out/vendorwake-exec)')
+    ap.add_argument('--ndk', default=None,
+                    help="with --board laser: the Android NDK that builds the radio's small programs (default: $NDK, "
+                         '$ANDROID_NDK_HOME or ~/Android/Sdk/ndk/28.2.13676358)')
     ap.add_argument('--librespot', default=j(REPO, 'bin', 'techo5-librespot'),
                     help="Spotify Connect's receiver: techo5's tools/linux/build-librespot.sh writes it as "
                          "bin/techo5-librespot-arm there; left out when missing")
@@ -482,6 +528,8 @@ def main(argv=None):
     for f in needs:
         if not os.path.exists(f):
             sys.exit('missing %s (docs/building.md says how to fetch or build it)' % f)
+    if laser:
+        ndk_clang(a.ndk)  # stops here without one
     pryon_stream, vendorwake_exec = resolve_vendorwake(a.pryon_stream, a.vendorwake_exec, a.techo5)
     vw_adds = vendorwake_adds(pryon_stream, vendorwake_exec) + vendorwake_reader_data(pryon_stream)
     # btbridge on every one of these boards, ubiblock on the Echo Dot 5th gen: echod, through a hard link.
@@ -573,6 +621,10 @@ def main(argv=None):
         cmd += ['--data', '%s=/usr/share/techo5/models/%s' % (m, os.path.basename(m))]
     # TECHO5's own NOTICE: the open-source code, fonts, models and programs the image carries and their licenses.
     cmd += notice_data()
+    if laser:
+        radio = j(tmp, 'radio')
+        os.mkdir(radio)
+        cmd += radio_programs(radio, a.ndk)
     rc = subprocess.run(cmd).returncode
     if tmp:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -580,6 +632,8 @@ def main(argv=None):
         sys.exit('building the root filesystem failed')
     check_image(a.out, dict({'usr/local/bin/%s' % n: 'usr/local/bin/echod' for n in programs},
                             **{'bin/busybox': 'bin/busybox.static'}), a.board)
+    if laser:
+        check_has(a.out, ['usr/local/sbin/techo5-rcp'] + [RADIO_DIR.lstrip('/') + '/' + p[0] for p in RADIO_PROGRAMS])
     print('rootfs for release %s -> %s' % (a.release, a.out))
 
 

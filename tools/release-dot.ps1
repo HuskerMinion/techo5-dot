@@ -666,7 +666,7 @@ if (-not $NoBrownie618) {
     $brownie618Names = @('echod-arm64-brownie', "techo5-brownie618-rootfs-$Version.sqfs", "techo5-boot-brownie618-$Version.fit", 'linux-6.18.56-techo5-mt8512-source.tar.xz')
 }
 $rootfsLaser = Join-Path $out "techo5-laser-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board laser --bt-modules $BrownieBtModules --daemon (Join-Path $out 'echod-arm-laser') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --out $rootfsLaser
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board laser --bt-modules $BrownieBtModules --ndk $Ndk --daemon (Join-Path $out 'echod-arm-laser') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --out $rootfsLaser
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo 4th gen root filesystem failed' }
 $release = (& tar -xzOf $rootfsLaser ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-laser $([regex]::Escape($Version)) ") { throw "the Echo 4th gen root filesystem says '$release', not $Version" }

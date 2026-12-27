@@ -106,12 +106,14 @@ static int run(int argc, char **argv) {
 		REFUSE(__NR_shmat),
 		REFUSE(__NR_msgget),
 		REFUSE(__NR_semget),
-		/* Android's 32-bit libc and linker ask for the personality and set PER_LINUX32 at every start. Any other,
-		 * such as one without address randomization, is refused. */
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_personality, 0, 4),
+		/* Android's 32-bit libc and linker ask for the personality and set PER_LINUX32 at every start, beside the
+		 * flag a 32-bit ARM kernel gives every program (ADDR_LIMIT_32BIT). Any other, such as one without
+		 * address randomization, is refused. */
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_personality, 0, 5),
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xffffffff, 2, 0),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 8 /* PER_LINUX32 */, 1, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xffffffff, 3, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 8 /* PER_LINUX32 */, 2, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x00800008 /* and ADDR_LIMIT_32BIT */, 1, 0),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | 1),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
 	};

@@ -496,7 +496,7 @@ class RadioPrograms(unittest.TestCase):
             self.assertEqual(r.stdout.split('\n'), [
                 'uid 1992 1992 gid 1992 1992 groups 0', 'nnp 1 seccomp 2', 'fds 9',
                 'limits 1:0 4:0 6:32 7:64 8:0 12:0 13:0 14:0', 'open:',
-                'personality -1 1 1', ''])
+                'personality -1 1 1 1', ''])
 
 
 # Prints what it has: ids, descriptors, limits, and which refused calls went through.
@@ -531,10 +531,12 @@ int main(void) {
 	for (i = 0; i < sizeof(calls) / sizeof(calls[0]); i++)
 		if (syscall(calls[i], 0xffffffffL, 0L, 0L, 0L, 0L, 0L) >= 0 || errno != EPERM)
 			printf(" %d", calls[i]);
-	/* Not the one without address randomization; the two that Android's libc and linker use. */
+	/* Not the one without address randomization; those that Android's libc and linker use, the last on a
+	 * 32-bit ARM kernel. */
 	printf("\npersonality %ld", syscall(SYS_personality, 0x40000L));
 	printf(" %d", syscall(SYS_personality, 0xffffffffL) >= 0);
-	printf(" %d\n", syscall(SYS_personality, 8L) >= 0);
+	printf(" %d", syscall(SYS_personality, 8L) >= 0);
+	printf(" %d\n", syscall(SYS_personality, 0x00800008L) >= 0);
 	return 0;
 }
 """

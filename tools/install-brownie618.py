@@ -2105,7 +2105,8 @@ class Install(ReturnFront, UsbRoute):
 
     def health(self):
         """bad PEBs, ro_mode, every volume's update/corrupt flags, mtd ecc/bad counters, and a COUNT of real
-        storage-error lines in dmesg. Anything unhealthy, even at baseline, freezes. On 6.18 exactly one lock self-test
+        storage-error lines in dmesg. Anything unhealthy, even at baseline, freezes, but for worn blocks before the first
+        write, which only refuse. On 6.18 exactly one lock self-test
         line (the expected `error -30`, as check_618 allows) is not an error; a second one is."""
         rc, out = self.read_rc('echo BAD $(cat /sys/class/ubi/ubi0/bad_peb_count); echo RO $(cat /sys/class/ubi/ubi0/ro_mode); '
                              'for v in /sys/class/ubi/ubi0_*; do echo VOL $(cat $v/name) $(cat $v/upd_marker) $(cat $v/corrupted); done; '
@@ -2132,6 +2133,15 @@ class Install(ReturnFront, UsbRoute):
         for n in self.allow_marker:
             if h.get('VOL:' + n) in ('1 0', '1 1'):
                 h['VOL:' + n] = '0 0'       # a cut write of a volume this run is about to rewrite itself (abort, the payload restore)
+        # Worn blocks and nothing else (the one kernel line is UBI's own warning about them), found on 4.9 before the
+        # first write of an install (a way back may have a write of its own cut short): a no, not an emergency, so none
+        # of the rescue words, and the gate is let go (techo5-dot#193).
+        if h['BAD'] != '0' and h['RO'] == '0' and h['DMESG'] in ('0', '1') and not self.wrote and self.running != '618' and \
+                not (self.a.way_back or self.a.abort or self.a.usb_reinstall) and \
+                all(h[k] == '0 0' for k in want if k.startswith('VOL:')) and \
+                all(h[k].split(' ')[0] == '0' for k in want if k.startswith('MTD:')):
+            fail("this Dot's flash has worn bad blocks (%s), and 6.18 is only installed on flash without any. No system on "
+                 'the Dot was changed: it stays on 4.9, works as before and can be used and restarted as usual' % h['BAD'])
         if h['BAD'] != '0' or h['RO'] != '0' or h['DMESG'] != '0' or \
                 any(h[k] != '0 0' for k in want if k.startswith(('VOL:', 'MTD:'))):
             freeze('storage not healthy: %s' % h)

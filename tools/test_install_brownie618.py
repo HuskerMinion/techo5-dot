@@ -1684,10 +1684,28 @@ class PreflightRefusals(Base):
 
     def test_unhealthy_storage_freezes_with_gate_kept(self):
         u = FakeUnit()
-        u.bad_peb = '1'
+        u.dmesg = GOOD_DMESG + SELF_LINE + '\n'
         self.refused(u, 'storage not healthy', exc=Freeze)
         self.assertEqual(self.vol_writes(u), [])
         self.assertTrue(u.has(inst.GATE))      # a freeze keeps the gate
+
+    def test_worn_blocks_are_a_plain_no(self):
+        for dry in (True, False):
+            with self.subTest(dry=dry):
+                u = FakeUnit()
+                u.bad_peb = '58'
+                out = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(out):
+                    with self.assertRaises(Fail) as e:
+                        self.run_inst(u, dry_run=dry)
+                self.assertNotIsInstance(e.exception, Freeze)
+                self.assertIn('worn bad blocks (58)', str(e.exception))
+                self.assertNotIn('FREEZE', str(e.exception) + out.getvalue())
+                self.assertEqual(self.vol_writes(u), [])
+                self.assertFalse(u.has(inst.GATE))
+        u = FakeUnit()          # worn blocks and storage errors as well still freeze
+        u.bad_peb, u.dmesg = '58', GOOD_DMESG + (SELF_LINE + '\n') * 2
+        self.refused(u, 'storage not healthy', exc=Freeze)
 
     def test_hold_removed_even_when_tar_is_empty(self):
         u = FakeUnit()
@@ -1926,7 +1944,8 @@ class OneSlot(Base):
         chk('different flash chip', chip='NAND_IDS 1234\nPROBE_END\n')
         chk('volume of its own', slot_b_mount=True)
         chk('waits for a restart', slot='a')
-        chk('storage not healthy', exc=Freeze, bad_peb='1')
+        chk('storage not healthy', exc=Freeze, dmesg=GOOD_DMESG + SELF_LINE + '\n')
+        chk('worn bad blocks', bad_peb='1')
         u = FakeUnit().second_slot()
         u.fs['/etc/techo5-release'] = b'techo5-brownie v0.9.9 (17b122e)\n'
         self.refused(u, 'older')
@@ -2379,7 +2398,7 @@ class Techo5Only(Base):
         chk('waits for a restart', lambda u: u.fs.__setitem__(S + '/active', b'a\n'))
         chk('give it five minutes', lambda u: u.fs.__setitem__(S + '/tries', b'1\n'))
         chk('inplace', lambda u: u.fs.__setitem__(inst.INPLACE_PENDING, b'x'))
-        chk('storage not healthy', lambda u: setattr(u, 'bad_peb', '1'), exc=Freeze)
+        chk('worn bad blocks', lambda u: setattr(u, 'bad_peb', '1'))
         chk('audio chips', lambda u: setattr(u, 'chips', 'CHIPS\n'))
 
     def test_dry_run_says_so_and_writes_nothing(self):

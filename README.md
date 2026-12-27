@@ -51,7 +51,7 @@ I plan to support it for a long time. Keep your backups.
 | [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on several units | [install-cupcake.md](docs/install-cupcake.md) |
 | [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on several units | [install-brownie.md](docs/install-brownie.md) |
 | [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on several units | [install-ganache.md](docs/install-ganache.md) |
-| [Echo 4th gen](#echo-4th-gen) (2020) | L4S3RE | `laser` | Working on one unit | [install-laser.md](docs/install-laser.md) |
+| [Echo 4th gen](#echo-4th-gen) (2020) | L4S3RE | `laser` | Working on three units | [install-laser.md](docs/install-laser.md) |
 | [Echo Dot 5th gen](#echo-dot-5th-gen) (2022) | C2N6L4 | `cannoli` | In daily use on several units across board revisions | [install-cannoli.md](docs/install-cannoli.md) |
 | [Echo Pop](#echo-pop) (2023) | C2H4R9 | `churro` | Working on a few units; one that Fire OS has updated needs `--flash-boot` | [install-churro.md](docs/install-churro.md) |
 
@@ -272,15 +272,18 @@ What works:
 - Assist, Music Assistant, Spotify Connect and AirPlay, tried on one of them
 - Music from a phone over Bluetooth, since dot-v1.0.117, tried on one
 - The 3.5 mm jack, since dot-v1.0.117, tried on one. Headphones just work, and the speaker goes quiet while they're plugged in. For an AUX cable from another device, see [Line in](docs/install-laser.md#line-in)
+- The Zigbee and Thread radio, for Home Assistant, since dot-v1.0.117. It's new and off until you turn it on. See [its guide](https://github.com/HuskerMinion/techo5/blob/main/docs/zigbee-thread.md)
 - Two root filesystem slots. An update from the setup page worked on one unit, and a rollback on another
 
 What doesn't yet:
 
-- Wake word direction and the Zigbee/Thread radio
+- Wake word direction
 - Playing to a Bluetooth speaker and the Bluetooth proxy are untested
 - The light sensor. Its interrupt line was stuck on both units checked, so there's no room brightness
 
 What's different: no rooting first, and Fire OS stays in slot A. `--select-a` goes back.
+
+USB is on pads under a small opening in the cover. [hardware/laser](hardware/laser) has a plug you can print that holds pogo pins on them.
 
 Install: [docs/install-laser.md](docs/install-laser.md).
 
@@ -396,6 +399,7 @@ About the same, not faster. By Linux's own clock, the Dot is on Wi-Fi at 21 s an
 - [docs/building.md](docs/building.md): building the kernel, modules, `wpa_supplicant`, `bluez-alsa`, the daemon and the root filesystems yourself.
 - `tools/`: the device installers (`install-dot.py`, `install-crumpet.py`, `install-cannoli.py`, `install-brownie.py`, `install-ganache.py`, `install-laser.py`, `install-churro.py`), plus `cannoli-boot-default.py`, `set-wifi.py`, `update-boot.py` and `backup-dot.py`.
 - `tools/linux/`: initramfs, root filesystem overlays, slot tool, firewall, kernel, and build scripts and patches for `cannoli_hwfixup`, `wpa_supplicant` and `bluez-alsa`.
+- `hardware/laser/`: a printable pogo-pin plug for the Echo 4th gen's USB pads.
 - `cmd/wmtup`: Wi-Fi chip bring-up without Android, for the Dot 2 and Echo 2.
 - `cmd/ubiblock`: UBI block management and volume updates, for the Dot 5.
 - Daemon source: [TECHO5](https://github.com/HuskerMinion/techo5), branch `main`, built with `-tags dot`. Other targets use:

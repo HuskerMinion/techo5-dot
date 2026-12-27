@@ -104,8 +104,8 @@ switch is off, TECHO5 stops a `dropbear` you start by hand.
 
 The radio is a Qorvo GP712 on SPI. It isn't a serial Zigbee stick inside the Echo. Fire OS has a driver for
 it, three kernel modules, and a program called `ot-rcp` that turns it into a standard Spinel stream. That's
-what an OpenThread border router talks to, and Zigbee programs that work with an OpenThread radio. I haven't
-tried sending with it yet, only listening.
+what an OpenThread border router talks to, and Zigbee programs that work with an OpenThread radio.
+One relay has run on it, on Zigbee and on Thread. How to use it is in [the Zigbee and Thread guide](https://github.com/HuskerMinion/techo5/blob/main/docs/zigbee-thread.md).
 
 The driver and `ot-rcp` are Amazon's, so they aren't in our downloads. `/usr/local/sbin/techo5-rcp` takes
 them from your own Echo's Fire OS:

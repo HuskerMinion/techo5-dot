@@ -39,6 +39,17 @@ says, under "Connect USB". On the first unit the wires went here:
 | TM2 | D− |
 | TM6 | GND |
 
+You can solder the wires, or print our pogo-pin plug and skip the soldering:
+
+- [echo_4th_gen_plug.stl](../hardware/laser/echo_4th_gen_plug.stl) has the plug and a spacer that sets how far the
+  pins stick out. It prints cap down, without supports.
+- [echo_4th_gen_plug.scad](../hardware/laser/echo_4th_gen_plug.scad) is the OpenSCAD source, if a size needs
+  changing.
+
+It takes three P100-J pogo pins. Lay the cap on the spacer and push the pins in until their tips touch the table.
+Then push the plug into the hole in the cover, with the notch in its cap on the same side as the notch beside
+the hole, and tape it down. The cap is marked D+, D- and G.
+
 Keep the wires short, under a foot (30 cm). With about 6 feet of loose wire, one Echo's slot B kept
 restarting and the rescue system never appeared. Shorter wires fixed it
 ([#188](https://github.com/HuskerMinion/techo5-dot/issues/188)).
@@ -142,10 +153,10 @@ On the second one, Assist, Music Assistant, Spotify Connect and AirPlay work too
 play to it over Bluetooth, and the 3.5 mm jack works for headphones and as a [line in](#line-in). All of that was
 tried on one unit. Powered speakers on the jack haven't been tried.
 
-Not working yet:
+The Zigbee and Thread radio works with Home Assistant, also since dot-v1.0.117. It's new and off until you turn it
+on. Read [its guide](https://github.com/HuskerMinion/techo5/blob/main/docs/zigbee-thread.md) first.
 
-- The Zigbee/Thread radio.
-- Wake word direction.
+Wake word direction doesn't work yet.
 
 The [light sensor](laser-details.md#light-sensor) doesn't work on the two units checked, so they have no `Lux`
 reading.

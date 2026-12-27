@@ -98,6 +98,9 @@ switch is off, TECHO5 stops a `dropbear` you start by hand.
 - The ring is 24 LEDs on two LP5036 chips.
 - Wi-Fi and Bluetooth are a MediaTek MT7663. Amazon's 4.9 kernel has no Bluetooth core, so it comes as the Echo
   Dot 4th gen's modules. All 269 symbols they use have the same versions in this kernel (checked 2026-12-26).
+- Amazon's driver can leave the audio DSP running over a restart, and the next start then sometimes finds damaged
+  memory. `t5_dsphold.ko` ([tools/linux/dsphold](../tools/linux/dsphold)) stops it at a restart from TECHO5. After one,
+  `dmesg | grep AXI_MST_DSP` should print nothing. [Not every restart is covered](install-laser.md#restarts).
 - The microphone array isn't measured yet, which is why there's no wake word direction.
 
 ## Zigbee and Thread radio

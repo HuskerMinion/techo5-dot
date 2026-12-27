@@ -507,14 +507,14 @@ def main(argv=None):
             with open(order_file) as f:
                 order = [l.strip() for l in f if l.strip()]
             modules = [j(a.bt_modules, m + '.ko') for m in order] + [order_file]
-        if a.board == 'brownie':
+        if brownie:
             # Built beside the Bluetooth modules, not in their load-order: boot.sh loads it by name, on the
-            # model with clock only, so never in the Echo 4th gen's image (laser).
+            # Echo Dot 4th gen with clock and on the Echo 4th gen (laser).
             dsphold = j(a.bt_modules, 't5_dsphold.ko')
             if os.path.exists(dsphold):
                 modules.append(dsphold)
             else:
-                print('no %s: the image has no restart hold for the Echo Dot 4th gen with clock (tools/linux/build-brownie-bt-modules.sh builds it)' % dsphold)
+                print('no %s: the image has no restart hold (tools/linux/build-brownie-bt-modules.sh builds it)' % dsphold)
     else:
         modules = [j(a.bt_modules, m + '.ko') for m in ('cmac', 'bluetooth', 'hci_vhci', 'rfcomm')]
     # The 2019 Echo Dot 3 (crumpet) runs the 2018 one's image on a 32-bit kernel: boot.sh loads its own four from

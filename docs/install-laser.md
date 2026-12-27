@@ -194,6 +194,19 @@ hand, a good one started and was kept, and a broken one rolled back by itself.
 `update-boot.py` doesn't work on this Echo. To get a newer rescue system onto it, run `install-laser.py`
 again.
 
+## Restarts
+
+Restarting this Echo could leave it with damaged memory: dead buttons, odd errors, until the power was pulled.
+Amazon's sound driver can leave the audio chip running over a restart. dot-v1.0.118 and newer stop it first. In our test
+the audio chip was still writing after 35 of 35 restarts without the fix, and after 0 of 30 with it.
+
+**If you're updating from an older version, pull the power once after the update.** The old version still does that
+one restart. Wait until the Echo is back in Home Assistant, give it five minutes, then unplug it for 10 seconds.
+Do the same after an install, which ends with a restart from the rescue system.
+
+A reset by the hardware watchdog and a restart from the rescue system still happen without the fix. If the Echo acts
+up after one, unplug it for 10 seconds.
+
 ## TECHO5 only
 
 There's no TECHO5-only option on the Echo 4th gen. Fire OS stays in slot A. You don't need the space, since

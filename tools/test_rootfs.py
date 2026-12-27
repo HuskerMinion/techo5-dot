@@ -519,11 +519,10 @@ class Image(unittest.TestCase):
         self.assertIn("'techo5-brownie-bt-modules-source.tar.xz'", names)
         self.assertIn('--board brownie --bt-modules $BrownieBtModules', rsrc)
         self.assertIn('if (Compare-Object $wantKo $koInBrownie) { throw', rsrc)
-        # The Echo 4th gen takes the same Bluetooth modules, but not t5_dsphold; the build checks them against
-        # its kernel as well.
+        # The Echo 4th gen takes the same modules; the build checks them against its kernel as well.
         self.assertIn('--board laser --bt-modules $BrownieBtModules', rsrc)
         self.assertIn('if (Compare-Object $wantKoLaser $koInLaser) { throw', rsrc)
-        self.assertNotIn('t5_dsphold', rsrc[rsrc.index('$wantKoLaser = '):rsrc.index('$koInLaser = ')])
+        self.assertIn('t5_dsphold', rsrc[rsrc.index('$wantKoLaser = '):rsrc.index('$koInLaser = ')])
         with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
             self.assertIn("a.bt_modules = j(REPO, 'build', a.board + '-bt-modules')", f.read())
         with open(os.path.join(HERE, 'linux', 'build-brownie-bt-modules.sh'), encoding='utf-8') as f:

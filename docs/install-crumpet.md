@@ -19,6 +19,10 @@ it again to start over.
 - The Dot unlocked with [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer), with USB
   still connected to the board's test points, and the Dot's own power adapter. If the Dot doesn't show up over
   USB, try a USB 2.0 hub between it and the computer. That fixed it for one person.
+- Get that project as `echo-mt8167-installer.zip` from its
+  [Releases page](https://github.com/Devily0204/echo-mt8167-installer/releases), not with `git clone` or GitHub's
+  **Code** button. Only the zip has the ready-made files that tool and ours need. It has no folder of its own, so
+  unpack it into one: `unzip echo-mt8167-installer.zip -d ~/echo-mt8167-installer`.
 - In that project's menu, run option **0** first and take the full backup. Then run option **2**, the bootchain
   patch. It also offers to block Amazon's updates. We'd say no: the blocker often goes in slot B, which TECHO5
   replaces, and can leave the Dot starting from slot B. If yours does, run our installer with `--select a` first.
@@ -230,6 +234,7 @@ The installer stops when something isn't right.
 
 | What it says | What to do |
 | --- | --- |
+| It has no `assets/rollback/tools.json` | That folder is the project's source. Get the zip from its [Releases page](https://github.com/Devily0204/echo-mt8167-installer/releases) and unpack it into a new folder. |
 | The unlock is not on this Dot | Run that project's unlock first. An update from Amazon can take it off. |
 | `boot_b` has a bad block | Nothing was written. If you don't need Fire OS on this Dot, install with `--boot-slot a` ([below](#a-bad-block-in-boot_b)). |
 | `boot_a` has a bad block in its boot image, or part of the flash doesn't read | Nothing was written. Open an issue with what it said. |

@@ -1336,8 +1336,14 @@ class UnlockFolder(unittest.TestCase):
         self.assertEqual(set(tools), {'crumpet-rollback-mtd', 'crumpet-rollback-ubi'})
 
     def test_another_folder(self):
+        os.remove(self.folder + '/tools/run_echo_fastboot.py')
+        self.refused("is not echo-mt8167-installer's folder")
         os.remove(self.folder + '/assets/rollback/tools.json')
         self.refused("is not echo-mt8167-installer's folder")
+
+    def test_the_source_and_not_the_release(self):
+        os.remove(self.folder + '/assets/rollback/tools.json')
+        self.refused('get echo-mt8167-installer.zip from')
 
     def test_a_tool_that_changed(self):
         write(self.folder + '/assets/rollback/crumpet-rollback-ubi', 'x')

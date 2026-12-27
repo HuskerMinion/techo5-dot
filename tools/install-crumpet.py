@@ -44,7 +44,7 @@ Dot installed that way gets its network over Bluetooth, not tried on a fresh ins
 away, give --wifi its new owner's network, and --let-home-assistant-add.
 
 Needs Python 3, adb, and pyusb for the way into the rescue, which echo-mt8167-installer has installed for
-itself. Linux and macOS; Windows is not tried.
+itself. Linux and macOS; tried once from Windows 11 (docs/install-crumpet.md, Windows).
 """
 import argparse
 import hashlib
@@ -106,6 +106,10 @@ def unlock_tools(folder):
     folder = os.path.abspath(os.path.expanduser(folder))
     pins = os.path.join(folder, 'assets', 'rollback', 'tools.json')
     enter = os.path.join(folder, 'tools', 'run_echo_fastboot.py')
+    if os.path.exists(enter) and not os.path.exists(pins):
+        fail("%s is echo-mt8167-installer's source, which has no %s; only its release zip does. Give the folder you unlocked "
+             "the Dot with. If you don't have one, get echo-mt8167-installer.zip from that project's Releases page and unpack "
+             'it into a new folder' % (folder, os.path.relpath(pins, folder)))
     for f in (pins, enter):
         if not os.path.exists(f):
             fail("%s is not echo-mt8167-installer's folder: it has no %s" % (folder, os.path.relpath(f, folder)))

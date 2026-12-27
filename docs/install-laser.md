@@ -139,17 +139,33 @@ Music, wake words and the rest are in [Setting it up](https://github.com/HuskerM
 
 The wake word, the speaker, all six microphones, the LED ring, the buttons and Wi-Fi work on the first unit.
 On the second one, Assist, Music Assistant, Spotify Connect and AirPlay work too. Since dot-v1.0.117 a phone can
-play to it over Bluetooth, and the 3.5 mm jack works as an output. Both were tried on one unit, the jack with
-headphones only.
+play to it over Bluetooth, and the 3.5 mm jack works for headphones and as a [line in](#line-in). All of that was
+tried on one unit. Powered speakers on the jack haven't been tried.
 
 Not working yet:
 
-- The 3.5 mm jack as an input.
 - The Zigbee/Thread radio.
 - Wake word direction.
 
 The [light sensor](laser-details.md#light-sensor) doesn't work on the two units checked, so they have no `Lux`
 reading.
+
+## Line in
+
+You can play another device through the Echo with an AUX cable. The jack can't tell a cable from headphones, so
+you say which it is:
+
+1. Set **Audio output** to **Internal speaker, jack is line in**.
+2. Plug the cable in.
+3. Press play on the other device.
+
+It plays like Bluetooth does: the music turns down while the Echo listens and answers, and the volume buttons
+work. Set the loudness on the Echo, and leave the other device around the middle of its range.
+
+The Echo lets go of the speaker after 15 seconds of silence. If you say "stop", pause the other device for
+15 seconds and play it again.
+
+To use headphones, set **Audio output** back to **Automatic** first.
 
 ## Updates with Fire OS kept (in place)
 

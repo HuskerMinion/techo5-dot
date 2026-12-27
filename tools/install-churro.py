@@ -4282,7 +4282,7 @@ def run(argv=None):
                     if sha(raw_misc) == sums_opt.get('misc.img'):
                         misc_img = build_misc_image('a', raw_misc)
             except (OSError, techo5lib.Fail) as e:
-                note('verified backup misc.img could not be reused (%s); using built slot-A misc' % e)
+                note('verified backup misc.img could not be reused (%s); using built slot-A misc' % mask_serial(str(e), serial))
                 misc_img = None
         if misc_img is None:
             misc_img = build_misc_image('a')

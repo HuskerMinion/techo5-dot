@@ -70,18 +70,35 @@ Reinstalling works the same way. A Dot already running TECHO5 is restarted into 
 
 ## macOS
 
+Follow [install-brownie.md](install-brownie.md) with the macOS changes below.
+
 v9zsp8xwtj-rgb installed a Dot without clock from an Apple Silicon Mac
-([#106](https://github.com/HuskerMinion/techo5-dot/issues/106)). The installer for the model with clock shares
-that code, but I have no report of it on a Mac. What it needed:
+([#106](https://github.com/HuskerMinion/techo5-dot/issues/106)). getOffIt also verified the full installation
+from an Intel iMac on macOS 15.7.7. The installer for the model with clock shares that code, but I have no
+report of it on a Mac.
 
-- `brew install --cask android-platform-tools` and `brew install libusb squashfs`.
-- GNU cpio, because macOS's own rejects `--no-absolute-filenames`: `brew install cpio`, then
-  `export PATH="$(brew --prefix cpio)/bin:$PATH"`.
-- A case-sensitive `TMPDIR`, for example on a case-sensitive APFS sparse image. The rescue system has file
-  names that differ only in case.
+- **Step 2, the tools.** Use Homebrew instead of `apt`: `brew install --cask android-platform-tools` and
+  `brew install libusb squashfs cpio`. Skip the Linux USB permissions block (the udev rules and group
+  commands). On an Intel Mac, Homebrew may build some of these from source.
+- **Before steps 4 and 5**, in the Terminal window you run the installer from, put GNU cpio first, because
+  macOS's own rejects `--no-absolute-filenames`. Also give the installer a case-sensitive `TMPDIR`, because
+  the rescue system has file names that differ only in case. A sparse image is one way to get that:
 
-The `Unrecognised xattr prefix com.apple.provenance` lines from `mksquashfs` are harmless. Skip the udev
-rules. Building the root filesystem yourself still needs x86_64 Linux.
+  ```
+  hdiutil create -size 20g -type SPARSE -fs "Case-sensitive APFS" -volname techo5-tmp ~/techo5-tmp.sparseimage
+  hdiutil attach ~/techo5-tmp.sparseimage -mountpoint /Volumes/techo5-tmp
+  mkdir -p /Volumes/techo5-tmp/tmp
+  export PATH="$(brew --prefix cpio)/bin:$PATH"
+  export TMPDIR=/Volumes/techo5-tmp/tmp/
+  ```
+
+  If `/Volumes/techo5-tmp` is missing, for example after a restart, run the `hdiutil attach` line again. The two
+  `export` lines last until the Terminal window is closed.
+- **Step 5, `--wifi`.** Give the network's name as the Wi-Fi menu shows it. On macOS 15, `ipconfig getsummary`
+  prints `<redacted>` as the name.
+
+The `Unrecognised xattr prefix com.apple.provenance` lines from `mksquashfs` are harmless. Building the root
+filesystem yourself still needs x86_64 Linux.
 
 ## Serial console
 

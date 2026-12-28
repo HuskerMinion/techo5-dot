@@ -631,6 +631,26 @@ class Image(unittest.TestCase):
             r = subprocess.run(['sh', '-c', 'BOARD=%s\n%s' % (board, script)], capture_output=True, text=True)
             self.assertEqual(r.stdout.strip(), want, board)
 
+    def test_a_chip_the_kernel_has_bluetooth_on_is_not_opened_twice(self):
+        """On LibreEcho's 6.1 a second opening through btbridge took the whole radio down, Wi-Fi with it (#211)."""
+        import subprocess
+        with open(os.path.join(HERE, 'linux', 'rootfs', 'usr', 'local', 'sbin', 'techo5-bt'), encoding='utf-8') as f:
+            bt = f.read()
+        m = re.search(r'(?ms)^\tcase \$\(readlink -f /sys/class/bluetooth/hci0.*?^\tesac$', bt)
+        self.assertIsNotNone(m)
+        self.assertLess(m.end(), bt.index('\tbtbridge -bdaddr'))
+        for target, opened in (('devices/virtual/stpbt/stpbt/hci0', False), ('devices/virtual/bluetooth/hci0', True), (None, True)):
+            with tempfile.TemporaryDirectory() as d, self.subTest(target):
+                d = os.path.realpath(d)
+                hci = os.path.join(d, 'class', 'hci0')
+                os.makedirs(os.path.dirname(hci))
+                if target:
+                    os.makedirs(os.path.join(d, target))
+                    os.symlink(os.path.join(d, target), hci)
+                script = 'say() { :; }\n%s\necho opened' % m.group(0).replace('/sys/class/bluetooth/hci0', hci)
+                r = subprocess.run(['sh', '-c', script], capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, 'opened' if opened else ''))
+
     def test_the_echo_2_is_told_apart_wherever_its_type_id_is(self):
         """The Echo 2nd gen's 3.18 kernel has the type id in /proc/idme and the device tree both, 6.1 only in the latter."""
         import subprocess

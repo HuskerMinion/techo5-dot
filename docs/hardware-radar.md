@@ -128,7 +128,10 @@ crossover itself, so the 3.18 filter controls are skipped. The Wi-Fi driver read
 `/lib/firmware`, which the initramfs and `boot.sh` link from the vendor partition.
 
 Tested on one unit, 2026-10-25: Wi-Fi, Home Assistant, the wake word and answers, the speaker, the
-light ring, the buttons and the mute (button and Home Assistant). Not yet tested on 6.1: Bluetooth,
+light ring, the buttons and the mute (button and Home Assistant). Bluetooth is off on 6.1:
+the kernel has a Bluetooth driver of its own on `/dev/stpbt`, and with `btbridge` there too the chip
+stops answering and Wi-Fi goes with it (seen on a unit, 2026-12-28), so `techo5-bt` leaves it alone.
+Not yet tested on 6.1:
 the headphone jack, AirPlay 2. The Echo Dot 2nd gen doesn't run on this kernel yet: it needs its own
 device tree.
 

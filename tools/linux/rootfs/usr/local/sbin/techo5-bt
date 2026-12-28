@@ -31,6 +31,13 @@ if [ -n "$TECHO5_BT_NATIVE" ]; then
 else
 	[ -e /dev/vhci ] || { say "no /dev/vhci (kernel without Bluetooth); skipping"; exit 0; }
 	[ -x /usr/local/bin/btbridge ] || { say "no btbridge in this slot"; exit 0; }
+	# LibreEcho's 6.1 kernel (the Echo 2nd gen) has a Bluetooth device of its own on the same driver. With
+	# btbridge on /dev/stpbt too, the chip is opened twice: 2 s later it stops answering, the driver's
+	# reset of it fails, and Wi-Fi goes with it (techo5-dot#211, seen on a unit 2026-12-28; with this
+	# script left out Wi-Fi stayed up). So no Bluetooth on that kernel. A bridge's own hci0 is not under stpbt.
+	case $(readlink -f /sys/class/bluetooth/hci0 2>/dev/null) in
+	*/stpbt/*) say "the kernel has its own Bluetooth on this chip; Bluetooth stays off to keep Wi-Fi"; exit 0;;
+	esac
 fi
 BLUETOOTHD=$(command -v bluetoothd || echo /usr/lib/bluetooth/bluetoothd)
 [ -x "$BLUETOOTHD" ] || { say "no bluetoothd in this slot"; exit 0; }

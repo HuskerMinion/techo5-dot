@@ -209,7 +209,8 @@ The first is for a new install, the second for an Echo already on TECHO5, and th
 An Echo on 6.1 stays on it when you run `update-boot.py` without either flag.
 
 Tested on one unit: Wi-Fi, Home Assistant, the wake word and answers, the speaker, the light ring, the
-buttons and mute. Not tested: Bluetooth, the headphone jack and AirPlay 2. More is in
+buttons and mute. Not tested: the headphone jack and AirPlay 2. Bluetooth is off on 6.1: this kernel has its own
+Bluetooth driver, and ours beside it stops Wi-Fi. For Bluetooth, stay on 3.18. More is in
 [hardware-radar.md](hardware-radar.md#linux-61-optional).
 
 ## Changing Wi-Fi

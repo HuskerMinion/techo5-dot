@@ -1363,6 +1363,7 @@ STATE_PATH = {
     'none': 'c',
     'locked': 'd',
     'techo5-uboot': 'stop',
+    'own-loader': 'stop',
     'not-churro': 'stop',
     'ambiguous': 'stop',
 }
@@ -1382,6 +1383,7 @@ STATE_TEXT = {
     'none': 'no Pop on fastboot or adb (the USB route decides after the upload)',
     'locked': "Amazon's locked fastboot on a U-Boot other than the factory 2023 one",
     'techo5-uboot': "TECHO5's own slot-B U-Boot in fastboot (boot_b did not start)",
+    'own-loader': "TECHO5's RAM loader, still running from an earlier try",
     'not-churro': 'a fastboot or adb device that is not an Echo Pop (churro)',
     'ambiguous': 'a fastboot whose lock answers disagree with each other',
 }
@@ -1402,6 +1404,7 @@ RESULTS = {
     'locked': "stop: Amazon's locked fastboot on a U-Boot other than the factory 2023 one (path d); nothing written",
     'locked-factory': "stop: TECHO5's RAM loader did not take over on the factory U-Boot; nothing written",
     'techo5-uboot': "stop: the Pop is in TECHO5's own slot-B U-Boot; nothing written",
+    'own-loader': "stop: TECHO5's RAM loader is still running from an earlier try; this run wrote nothing",
     'ambiguous': 'stop: the fastboot lock answers disagree; nothing written',
     'not-churro': 'stop: the device is not an Echo Pop; nothing written',
     'newer-chain': 'stop: Fire OS has updated this Pop (newer boot chain), so it needs --flash-boot; nothing written',
@@ -1504,6 +1507,9 @@ def classify_fastboot(facts):
         bis = 0
     if bis > 0:
         return 'access-loader'
+    # Its version is this installer's own marker (loader_marker), whatever it says about the lock.
+    if re.fullmatch(r'U-Boot 2019\.04-tf+', facts.get('version-bootloader') or ''):
+        return 'own-loader'
     yes, no, unclear = _lock_words(facts)
     if yes and (no or unclear):
         return 'ambiguous'
@@ -1584,6 +1590,10 @@ def refuse_state(det):
              'TECHO5 installs on) BL2\'s USB window opens at every power-on before U-Boot: power-cycle the '
              'Pop with nothing on fastboot or adb and run the installer with --update-kernel, --select-a or '
              '--restore; %s' % DOCS_HINT)
+    if st == 'own-loader':
+        fail("TECHO5's RAM loader is still running on this Pop from an earlier try. This run wrote nothing. Unplug "
+             "the Pop's power, wait 5 seconds and leave it unplugged. Then run the installer again and plug the "
+             'power in only when it asks; %s' % DOCS_HINT)
     if st == 'ambiguous':
         fail("this Pop's fastboot gives lock answers that disagree (unlock_status %r, unlocked %r, "
              'fastboot_locked %r), so it is not taken as unlocked. Nothing was written'

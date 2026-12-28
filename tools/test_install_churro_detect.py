@@ -53,6 +53,13 @@ RECORDED = {
         'unlock_status': 'getvar:unlock_status ' + NI,
         'current-slot': 'getvar:current-slot ' + NI,
     }),
+    # techo5-dot#141, 2026-12-28: our own RAM loader, left running after an earlier try on an updated Pop.
+    'own-loader': dict(_BASE, **{
+        'version-bootloader': 'version-bootloader: U-Boot 2019.04-tfffffff\nFinished.',
+        'unlock_status': 'unlock_status: false\nFinished.',
+        'fastboot_locked': 'fastboot_locked: yes\nFinished.',
+        'current-slot': 'current-slot: _a\nFinished.',
+    }),
     'access-loader': dict(_BASE, **{
         'version-bootloader': 'version-bootloader: %s\nFinished.' % VER_FACTORY,
         'unlock_status': 'unlock_status: true\nFinished.',
@@ -121,6 +128,7 @@ class ClassifyFastboot(unittest.TestCase):
             'unlocked-newer': ('unlocked', 'a'),
             'locked-factory': ('locked-factory', 'c'),
             'techo5-uboot': ('techo5-uboot', 'stop'),
+            'own-loader': ('own-loader', 'stop'),
         }
         for name, (state, path) in cases.items():
             got = ic.classify_fastboot(facts_of(name))
@@ -143,6 +151,19 @@ class ClassifyFastboot(unittest.TestCase):
             self.assertIn('Nothing was written', str(ctx.exception))
         self.assertEqual(ic.classify_fastboot(facts_of('unlocked-newer', product='product: cannoli\n')),
                          'not-churro')
+
+    def test_our_own_loader_left_running_is_named_and_asks_for_a_power_cycle(self):
+        """techo5-dot#141: never Amazon's locked fastboot, and never the Pop's own unlocked one either."""
+        for over in ({}, {'unlock_status': 'unlock_status: true\n', 'fastboot_locked': 'fastboot_locked: 0\n'}):
+            st = ic.classify_fastboot(facts_of('own-loader', **over))
+            self.assertEqual(st, 'own-loader', over)
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.refuse_state(ic.detection(st, facts=facts_of('own-loader', **over)))
+            self.assertIn('Unplug the Pop\'s power, wait 5 seconds', str(ctx.exception))
+            self.assertNotIn('Amazon', str(ctx.exception))
+        self.assertEqual(ic.classify_fastboot(facts_of('own-loader', bootimage_size='bootimage_size: c1c000\n')),
+                         'access-loader')
+        self.assertIn(st, ic.RESULTS)
 
     def test_transport_failures_are_not_read_as_unsupported(self):
         """R7: a t5 query that fails without a bootloader answer stops the run."""

@@ -288,6 +288,7 @@ the Pop, and it flashes nothing on one.
 | `did not answer over SSH in flash rescue` | Keep USB connected, or add `--host <address>`. |
 | `userdata could not be mounted in rescue` | Run it again with `--wipe-userdata`. It erases `userdata` and `system_b`. |
 | `Amazon's own and locked` | This Pop can't be installed. Nothing was written. |
+| `TECHO5's RAM loader is still running` | It's left over from an earlier try. Unplug the power, wait 5 seconds and leave it unplugged. Run the installer again, and plug the power in when it asks. |
 | `Macronix flash chip` | Not supported yet. The message says whether anything was written, and how to start Fire OS again if it was. Please say so on an issue. |
 | The Pop sits in fastboot after the install | TECHO5's kernel didn't start. See [Going back and repairs](churro-details.md#if-techo5-doesnt-start). |
 | You were installing from a rooted Fire OS and it stopped | **Leave the Pop powered. Don't restart it.** Follow [this](churro-details.md#if-path-b-stops). |

@@ -452,5 +452,26 @@ class Install(unittest.TestCase):
         self.assertIn('not an Echo 4th gen root filesystem', str(e.exception))
 
 
+class FetchOta(unittest.TestCase):
+    def test_the_cache_folder_is_made_before_the_download(self):
+        """On a computer where firebreak never ran, its cache folder is not there yet (#210)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, 'new', 'firebreak')
+            ota = os.path.join(folder, 'ota.bin')
+
+            def download(build, builds):
+                with open(ota, 'wb'):  # fails without the folder, as firebreak's own does
+                    return ota
+            root, cache, updates = (types.ModuleType(n) for n in ('firebreak', 'firebreak.cache', 'firebreak.updates'))
+            cache.make_cache = lambda: os.makedirs(folder, exist_ok=True)
+            updates.download = download
+            root.cache, root.updates = cache, updates
+            device = SimpleNamespace(BUILDS={il.BUILD: SimpleNamespace(name='ota.bin')})
+            with mock.patch.dict(sys.modules, {'firebreak': root, 'firebreak.cache': cache, 'firebreak.updates': updates}), \
+                    mock.patch.object(il, 'firebreak_pins', return_value=(None, device)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(il.fetch_ota(), ota)
+
+
 if __name__ == '__main__':
     unittest.main()

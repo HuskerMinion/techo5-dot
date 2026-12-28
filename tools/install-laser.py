@@ -93,7 +93,8 @@ def firebreak_pins():
 def fetch_ota():
     """The 8349 OTA through firebreak, which downloads it from the address it pins into its cache once and
     checks it against its pinned sha256."""
-    from firebreak import updates
+    from firebreak import cache, updates
+    cache.make_cache()  # firebreak makes its folder only as it starts itself, and download() needs it (#210)
     _, device = firebreak_pins()
     note('the %s OTA (%s), through firebreak\'s cache' % (BUILD, device.BUILDS[BUILD].name))
     return str(updates.download(build=BUILD, builds=device.BUILDS))

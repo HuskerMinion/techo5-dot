@@ -8,6 +8,8 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -245,6 +247,43 @@ class PushHint(unittest.TestCase):
                     self.push.main()
             run.assert_not_called()
             self.assertIn('nothing was sent', str(e.exception.code))
+
+
+class KnownHostsPath(unittest.TestCase):
+    """ssh splits UserKnownHostsFile at spaces unless it is quoted: a folder with a space in its name then
+    gave "No ED25519 host key is known" (techo5-dot#112)."""
+
+    # Two spaces: ssh prints the paths it understood with one between them, so a split one shows.
+    PATH = '/tmp/my  folder/known_hosts'
+
+    def understood(self, cmd):
+        """The option as ssh itself reads it from cmd, without connecting."""
+        opt = [a for a in cmd if a.startswith('UserKnownHostsFile=')]
+        self.assertEqual(len(opt), 1)
+        if not shutil.which('ssh'):
+            self.assertEqual(opt[0], 'UserKnownHostsFile="%s"' % self.PATH)
+            return self.PATH
+        out = subprocess.run(['ssh', '-F', 'none', '-G', '-o', opt[0], 'h'], capture_output=True, text=True, check=True).stdout
+        return [x.split(' ', 1)[1] for x in out.splitlines() if x.startswith('userknownhostsfile ')][0]
+
+    def test_push(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for board in ('brownie', 'churro'):
+                push = _load('push_%s_rootfs' % board, os.path.join(HERE, 'linux', 'push-%s-rootfs.py' % board))
+                tar = rootfs(os.path.join(tmp, board + '.tar.gz'), 'techo5-%s v1 (abc)' % board)
+                with self.subTest(board=board), \
+                        mock.patch.object(sys, 'argv', ['push', '--host', 'h', '--known-hosts', self.PATH, tar]), \
+                        mock.patch.object(push.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    push.main()
+                self.assertEqual(self.understood(run.call_args[0][0]), self.PATH)
+
+    def test_churro_installer(self):
+        ic = _load('install_churro', os.path.join(HERE, 'install-churro.py'))
+        self.assertEqual(self.understood(ic.ssh_base_cmd('h', '/k', self.PATH)), self.PATH)
+        with mock.patch.object(ic.subprocess, 'run') as run:
+            ic.reboot_remote_fire_and_forget('h', '/k', self.PATH)
+        self.assertEqual(self.understood(run.call_args[0][0]), self.PATH)
 
 
 def misc_block(slot, recovery=False):

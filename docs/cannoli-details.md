@@ -10,6 +10,7 @@ Commands run from your `techo5-dot` folder unless it says otherwise. `<serial>` 
 
 - [How it's laid out](#how-its-laid-out)
 - [Which Fire OS builds work](#which-fire-os-builds-work)
+- [The Dot with a clock](#the-dot-with-a-clock)
 - [Windows, Mac and Raspberry Pi](#windows-mac-and-raspberry-pi)
 - [What the installer does](#what-the-installer-does)
 - [Which system starts](#which-system-starts)
@@ -60,6 +61,40 @@ which builds it can unlock.
 puts 8349 on the Dot whatever it had. So it stops on a stock 8888 Dot. If it can't read the build, because
 adb says `unauthorized` or `offline`, it asks you to type `8349` to accept that. `--accept-8349` answers it
 ahead of time. If you want to keep 8888, don't accept.
+
+## The Dot with a clock
+
+The Echo Dot 5th gen with clock (`cheesecake`, AEOCZ) is the same board with a 5x21 dot display. It runs the same
+TECHO5 download, the same root filesystem and the same updates. The installer and `update-boot.py` see which one
+they have, and these parts change:
+
+| What | On the clock model |
+| --- | --- |
+| Unlock | `firebreak unlock --device cheesecake`, always run by you. The installer never unlocks or upgrades this model. |
+| Fire OS builds | 8349 or 8888, as above. All the builds firebreak lists share the same low-level firmware, so moving between them isn't one-way. |
+| Slot B | Built from the Dot's own files, for its own board (`--board cheesecake`) |
+| Which system starts | `techo5` and `fireos` only. There's no `probe`, and nobody has tried [TECHO5 only](#techo5-only) on it. |
+
+**The display chips.** Amazon used three kinds of display chip and three kinds of light ring chip. The installer
+reads which ones your Dot has from Fire OS and names them to `cannoli_hwfixup.ko`. You'll see a line like this:
+
+```
+light ring and display: lp5036@31, aw21036@34, aw21036@35, aw21036@37
+```
+
+If it can't tell, it stops with nothing written. Open an issue with the message. That mix is the only one I've run.
+The others come from what owners reported in
+[#1053](https://github.com/HuskerMinion/techo5/issues/1053), and the names are checked only in tests.
+
+`update-boot.py` takes the names from the image already on the Dot.
+
+**`cannoli_hwfixup.ko`** builds with step 4 of the guide as it is written. The one on my Dot was built from Amazon's
+own source for the clock model (6.5.7.1). The release's kernel source also builds against that Dot's kernel, with
+every check passing, but that build hasn't run on a Dot yet.
+
+DieSchatten added this model to the installer
+([#125](https://github.com/HuskerMinion/techo5-dot/pull/125)). graetzu worked out the display and the change that
+makes TECHO5 start first ([techo5-cheesecake](https://github.com/graetzu/techo5-cheesecake)).
 
 ## Windows, Mac and Raspberry Pi
 

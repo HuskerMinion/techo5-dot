@@ -167,6 +167,10 @@ class BackupDotTests(unittest.TestCase):
         err = self.invoke_fail(unit, '--address', '192.0.2.12')
         self.assertIn('Echo Dot 5th gen (cannoli)', err)
         self.assertIn('install-cannoli.py', err)
+        clock = FakeSSHUnit(type_id='A2DS1Q2TPDJ48U', serial='G0922H0000000004')
+        err = self.invoke_fail(clock, '--address', '192.0.2.12')
+        self.assertIn('Echo Dot 5th gen with clock (cheesecake)', err)
+        self.assertIn('install-cannoli.py', err)
 
     def test_keeps_existing_twrp_backup_and_versions_changed_partition(self):
         unit = FakeSSHUnit()

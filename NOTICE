@@ -47,6 +47,38 @@ amonet, kaeru and the biscuit TWRP tree, https://github.com/R0rt1z2
   The unlock and bootloader payload this project depends on (not redistributed). The Echo Dot 3rd
   gen's and the Echo Input's kamakiri kits (kamakiri-donut, kamakiri-cupcake) likewise.
 
+techo5-cheesecake, https://github.com/graetzu/techo5-cheesecake
+  Copyright (c) 2026 techo5-cheesecake contributors, MIT License (its text is as above, under
+  EchoLocal). The change to firebreak's button hook that starts TECHO5 with no button held on the Echo
+  Dot 5th gen with clock, assembled into tools/cannoli-boot-default.py (CHEESECAKE_HOOK), by graetzu.
+
+firebreak, https://github.com/Gamer92000/firebreak (BSD 2-Clause)
+  The hook above is firebreak's assets/cheesecake/uboot_buttons.S with that change. firebreak's license
+  applies to it:
+
+  Copyright (c) 2026, Bryce Boe
+  All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are met:
+
+  1. Redistributions of source code must retain the above copyright notice, this
+     list of conditions and the following disclaimer.
+  2. Redistributions in binary form must reproduce the above copyright notice,
+     this list of conditions and the following disclaimer in the documentation
+     and/or other materials provided with the distribution.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+  ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+  WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+  DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+  FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+  SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+  CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 echo-dot-assist, https://github.com/Gamer92000/echo-dot-assist
   Copyright (c) 2026 Julian Imhof (Gamer92000), MIT License.
   Findings on the Echo Dot 3rd gen's speaker path and on the Echo Input's (cupcake) firmware: its

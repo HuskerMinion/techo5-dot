@@ -374,6 +374,18 @@ class Update(unittest.TestCase):
         self.assertEqual(os.path.basename(cmd[cmd.index('--boot') + 1]), 'u_5.bin')
         self.assertEqual(os.path.basename(cmd[cmd.index('--uboot') + 1]), 'u_6.bin')
 
+    def test_the_one_with_a_clock_is_built_as_itself(self):
+        self.go()
+        self.assertEqual(self.built[0][self.built[0].index('--board') + 1], 'cannoli')
+        self.args.board = 'cheesecake'
+        self.built.clear()
+        self.go()
+        self.assertEqual(self.built[0][self.built[0].index('--board') + 1], 'cheesecake')
+
+    def test_the_one_with_a_clock_needs_its_chips_named(self):
+        self.args.board, self.args.hwfixup_args = 'cheesecake', ''
+        self.refused('--hwfixup-args')
+
     def test_volume_found_by_name_not_number(self):
         self.unit = FakeUnit(boot_b_num=11)
         self.go()
@@ -1575,6 +1587,23 @@ class Parts(unittest.TestCase):
         src = open(os.path.join(HERE, 'update-boot.py')).read()
         self.assertIn('CANNOLI_TYPE_ID', src)
         self.assertLess(src.index('update_boot_cannoli.update'), src.index('BOARD_TYPE_IDS.get'))
+
+    def test_update_boot_tells_the_one_with_a_clock_by_its_id(self):
+        spec = importlib.util.spec_from_file_location('update_boot_cli_k', os.path.join(HERE, 'update-boot.py'))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        boards = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for type_id in (ubc.CANNOLI_TYPE_ID, ubc.CHEESECAKE_TYPE_ID):
+                def probe(args, _id=type_id, **kwargs):
+                    return subprocess.CompletedProcess(
+                        args, 0, stdout=('type=%s\nslot=\nrelease=5.4.0\ntecho5=techo5-cannoli v1.0\n' % _id).encode())
+                argv = ['update-boot.py', '--serial', 'G0X', '--address', '198.51.100.7', '--backups', tmp,
+                        '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable, '--dry-run']
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(mod.subprocess, 'run', side_effect=probe), \
+                        mock.patch.object(ubc, 'update', lambda a, ssh, remote, root: boards.append(a.board)):
+                    mod.main()
+        self.assertEqual(boards, ['cannoli', 'cheesecake'])
 
     def test_update_boot_stage_dispatch_for_cannoli_and_emmc(self):
         spec = importlib.util.spec_from_file_location('update_boot_cli_c', os.path.join(HERE, 'update-boot.py'))

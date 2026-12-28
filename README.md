@@ -53,6 +53,7 @@ I plan to support it for a long time. Keep your backups.
 | [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on several units | [install-ganache.md](docs/install-ganache.md) |
 | [Echo 4th gen](#echo-4th-gen) (2020) | L4S3RE | `laser` | Working on three units | [install-laser.md](docs/install-laser.md) |
 | [Echo Dot 5th gen](#echo-dot-5th-gen) (2022) | C2N6L4 | `cannoli` | In daily use on several units across board revisions | [install-cannoli.md](docs/install-cannoli.md) |
+| [Echo Dot 5th gen with clock](#echo-dot-5th-gen) (2022) | AEOCZ | `cheesecake` | New, run on very few units | [install-cannoli.md](docs/install-cannoli.md) |
 | [Echo Pop](#echo-pop) (2023) | C2H4R9 | `churro` | Working on a few units; one that Fire OS has updated needs `--flash-boot` | [install-churro.md](docs/install-churro.md) |
 
 The Echo Dot 3rd gen with clock is a different board and isn't supported.
@@ -302,6 +303,8 @@ What works:
 - Three microphones, TLV320ADC5140 or AK5704, with wake word direction and beam. Requests over music are understood better since dot-v1.0.117
 - The LED ring: IS31FL3246 or LP5036
 - Wi-Fi, Bluetooth both ways, the Bluetooth proxy, and Home Assistant updates
+
+The one with a clock (AEOCZ, `cheesecake`) runs the same build. Its dot display shows the time, timers, the volume and words you send it.
 
 What's different:
 

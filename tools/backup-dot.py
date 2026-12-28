@@ -29,7 +29,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import default_dir, fail, head_is_android, md5, need, note, run_main, step  # noqa: E402
-from dotimage import (BOARD_NAMES, BOARD_TYPE_IDS, CANNOLI_TYPE_ID, PARTS, PARTS_DONUT, donut_platform,  # noqa: E402
+from dotimage import (BOARD_NAMES, BOARD_TYPE_IDS, CANNOLI_TYPE_ID, CHEESECAKE_TYPE_ID, PARTS, PARTS_DONUT, donut_platform,  # noqa: E402
                       is_techo5_image)
 
 PROBE_SCRIPT = r'''
@@ -131,9 +131,10 @@ def main():
     kv, dev_parts = parse_probe(out)
 
     type_id = kv.get('type', '')
-    if type_id == CANNOLI_TYPE_ID:
-        fail('%s is an Echo Dot 5th gen (cannoli), which uses UBI volumes on NAND rather than eMMC boot '
-             'partitions; install-cannoli.py keeps its backups' % a.address)
+    if type_id in (CANNOLI_TYPE_ID, CHEESECAKE_TYPE_ID):
+        model = 'with clock (cheesecake)' if type_id == CHEESECAKE_TYPE_ID else '(cannoli)'
+        fail('%s is an Echo Dot 5th gen %s, which uses UBI volumes on NAND rather than eMMC boot '
+             'partitions; install-cannoli.py keeps its backups' % (a.address, model))
     board = BOARD_TYPE_IDS.get(type_id)
     if not board:
         fail("%s reports device type id '%s', not an Echo Dot 2nd gen (biscuit), an Echo 2nd gen (radar), an "

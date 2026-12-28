@@ -105,6 +105,39 @@ class Patch(unittest.TestCase):
             cbd.make(fake_root(), cbd.TECHO5_PATCH)
 
 
+class Clock(unittest.TestCase):
+    """The Echo Dot 5th gen with clock: its hook goes in whole, in a root-a of its own."""
+
+    def root(self):
+        b = cbd.CHEESECAKE
+        data = bytearray(os.urandom(cbd.IMAGE_SIZE))
+        payload = data[cbd.PAYLOAD_AT:cbd.PAYLOAD_AT + b.payload_len]
+        data[b.hash_at:b.hash_at + 32] = hashlib.sha256(payload).digest()
+        return bytes(data)
+
+    def test_only_the_hook_and_the_hash_change(self):
+        b, root = cbd.CHEESECAKE, self.root()
+        new = cbd.make(root, b.patches['techo5'], pinned=False, board=b)
+        at, hook = cbd.PAYLOAD_AT + 0xD5890, bytes.fromhex(cbd.CHEESECAKE_HOOK)
+        self.assertEqual(len(hook), 454)
+        self.assertIn(b'cheesecake-keys-??-??-?', hook)
+        self.assertEqual(new[at:at + len(hook)], hook)
+        payload = new[cbd.PAYLOAD_AT:cbd.PAYLOAD_AT + b.payload_len]
+        self.assertEqual(new[b.hash_at:b.hash_at + 32], hashlib.sha256(payload).digest())
+        same = bytearray(new)
+        same[at:at + len(hook)] = root[at:at + len(hook)]
+        same[b.hash_at:b.hash_at + 32] = root[b.hash_at:b.hash_at + 32]
+        self.assertEqual(bytes(same), root)
+
+    def test_the_pin_refuses_anything_but_its_root_a(self):
+        with self.assertRaises(techo5lib.Fail):
+            cbd.make(self.root(), cbd.CHEESECAKE.patches['techo5'], board=cbd.CHEESECAKE)
+
+    def test_it_has_no_techo5_only_and_no_probe(self):
+        self.assertEqual(set(cbd.CHEESECAKE.patches), {'techo5'})
+        self.assertEqual(set(cbd.CHEESECAKE.pins), {'techo5'})
+
+
 class Probe(unittest.TestCase):
     def test_the_markers_seen_on_the_first_unit(self):
         self.assertEqual(cbd.decision('cannoli-keys-1e-1e-U'), 'TECHO5 (boot_b)')
@@ -214,7 +247,7 @@ class Write(unittest.TestCase):
         cbd.Ssh = lambda host, key, exe: unit
         a = SimpleNamespace(serial='G0000TEST0000001', adb='adb', force=True, reboot=False, ssh=ssh, ssh_key=None,
                             ssh_exe='ssh', ubiblock=ubiblock)
-        cbd.write(a, imgs, target)
+        cbd.write(a, imgs if isinstance(imgs, list) else [imgs], target)
 
     def test_root_a_to_techo5_and_back(self):
         imgs = made()
@@ -251,6 +284,22 @@ class Write(unittest.TestCase):
         finally:
             cbd.list_consoles = consoles
         self.assertEqual(unit.volume, imgs['fireos'])
+
+    def test_the_set_the_unit_holds_is_the_one_written(self):
+        # A computer that has unlocked both models knows both root-a images: the unit's own decides.
+        cannoli, clock = made(), {k: v for k, v in made().items() if k in ('fireos', 'techo5')}
+        for mine in (cannoli, clock):
+            unit = FakeUnit(mine['fireos'])
+            self.run_write(unit, [cannoli, clock], 'techo5')
+            self.assertEqual(unit.volume, mine['techo5'])
+
+    def test_techo5_only_is_refused_on_the_one_with_a_clock(self):
+        clock = {k: v for k, v in made().items() if k in ('fireos', 'techo5')}
+        unit = FakeUnit(clock['fireos'])
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.run_write(unit, [made(), clock], 'techo5-only')
+        self.assertIn('with clock', str(e.exception))
+        self.assertEqual(unit.writes, 0)
 
     def test_already_there_writes_nothing(self):
         imgs = made()
@@ -333,38 +382,57 @@ class FindRootA(unittest.TestCase):
         d.update(kw)
         return SimpleNamespace(**d)
 
+    def known(self, board, root):
+        old = board.root_a
+        board.root_a = cbd.sha256(root)
+        self.addCleanup(lambda: setattr(board, 'root_a', old))
+
+    def test_both_models_in_the_cache_give_one_each_and_a_stale_one_is_passed_over(self):
+        paths = {}
+        for board in cbd.BOARDS:
+            made_dir = os.path.join(cbd.firebreak_cache(), board.name + '-made')
+            os.makedirs(made_dir)
+            paths[board.name] = os.path.join(made_dir, 'uboot_a.img')
+            root = fake_root()
+            with open(paths[board.name], 'wb') as f:
+                f.write(root)
+            self.known(board, root)
+        unit = os.path.join(self.d, 'unit')
+        self.assertEqual(cbd.find_root_as(self.args(), unit), [paths['cannoli'], paths['cheesecake']])
+        with open(paths['cannoli'], 'ab') as f:
+            f.write(b'x')
+        self.assertEqual(cbd.find_root_as(self.args(), unit), [paths['cheesecake']])
+
     def test_finds_firebreak_cache_without_bundle(self):
         made_dir = os.path.join(cbd.firebreak_cache(), 'cannoli-made')
         os.makedirs(made_dir)
         cached = os.path.join(made_dir, 'uboot_a.img')
         with open(cached, 'wb') as f:
             f.write(b'x')
-        self.assertEqual(cbd.find_root_a(self.args(), os.path.join(self.d, 'unit')), cached)
+        self.assertEqual(cbd.find_root_as(self.args(), os.path.join(self.d, 'unit')), [cached])
 
     def test_finds_matching_m0_backup_when_cache_is_gone(self):
         root = fake_root()
-        saved = cbd.ROOT_A_SHA256
-        cbd.ROOT_A_SHA256 = cbd.sha256(root)
-        self.addCleanup(lambda: setattr(cbd, 'ROOT_A_SHA256', saved))
+        self.known(cbd.CANNOLI, root)
         m0 = os.path.join(self.d, 'backups', 'G0000TEST0000001', 'm0')
         os.makedirs(m0)
         with open(os.path.join(m0, 'u_0.bin'), 'wb') as f:
             f.write(root)
-        self.assertEqual(cbd.find_root_a(self.args(), os.path.join(self.d, 'unit')), os.path.join(m0, 'u_0.bin'))
+        self.assertEqual(cbd.find_root_as(self.args(), os.path.join(self.d, 'unit')), [os.path.join(m0, 'u_0.bin')])
 
     def test_explicit_uboot_a_and_legacy_bundle_both_work(self):
         explicit = os.path.join(self.d, 'my-uboot_a.img')
         with open(explicit, 'wb') as f:
             f.write(b'y')
-        self.assertEqual(cbd.find_root_a(self.args(uboot_a=explicit), os.path.join(self.d, 'unit')), explicit)
+        self.assertEqual(cbd.find_root_as(self.args(uboot_a=explicit), os.path.join(self.d, 'unit')), [explicit])
 
         bundle = os.path.join(self.d, 'bundle')
         os.makedirs(bundle)
         with open(os.path.join(bundle, 'bundle.json'), 'w') as f:
             json.dump({'product': 'cannoli', 'serial': 'G0000TEST0000001', 'build': 'NS6575/8349',
                        'images': {'uboot_a': {'sha256': cbd.ROOT_A_SHA256}}}, f)
-        self.assertEqual(cbd.find_root_a(self.args(bundle=bundle), os.path.join(self.d, 'unit')),
-                         os.path.join(bundle, 'uboot_a.img'))
+        self.assertEqual(cbd.find_root_as(self.args(bundle=bundle), os.path.join(self.d, 'unit')),
+                         [os.path.join(bundle, 'uboot_a.img')])
 
     def test_bundle_for_8888_takes_the_same_root_a(self):
         # 8888 ships 8349's stock U-Boot, so firebreak's root-a and its pin are the same; any other build stops.

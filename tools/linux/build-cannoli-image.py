@@ -330,6 +330,9 @@ def main():
     global FIRE_OS_BUILDS, STOCK_BOOTS, CONFIG
     FIRE_OS_BUILDS, CONFIG = BOARDS[a.board]
     STOCK_BOOTS = {v[3]: build for build, v in FIRE_OS_BUILDS.items()}
+    if a.board == "cheesecake" and os.path.exists(a.hwfixup) and "nodes=" not in a.hwfixup_args:
+        sys.exit("a cheesecake's light ring and display chips differ from unit to unit: name them with --hwfixup-args "
+                 "nodes=... (install-cannoli.py reads them from the unit's Fire OS), or they stay dark")
 
     bundle, m0 = j(a.unit, "bundle"), j(a.unit, "m0")
     boot = a.boot or j(bundle, "boot_a.img")

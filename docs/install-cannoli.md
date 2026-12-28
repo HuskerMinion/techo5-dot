@@ -1,30 +1,15 @@
 # Putting TECHO5 on an Echo Dot 5th gen
 
-## The Echo Dot 5th gen with clock (cheesecake)
+This page is for both Echo Dot 5th gen models:
 
-The Echo Dot 5th gen with clock (`cheesecake`, AEOCZ) is the same MT8519 board family with a 5×21 LED
-display. `install-cannoli.py` takes it too: it reads `ro.product.device` and switches to cheesecake's own
-8349 images (its OTA, boot FIT, BL2 and the TEE, SCP and MCUPM it checks), builds slot B with the
-`cheesecake-pvt-recovery` configuration (`build-cannoli-image.py --board cheesecake`) and names the
-display's three AW21036 (I2C 0, 0x34, 0x35 and 0x37) and its codec alternatives to `cannoli_hwfixup`, since
-U-Boot skips them on a recovery boot as it does the ring. Slot A is rooted by firebreak's cheesecake route
-(`uv run firebreak unlock --device cheesecake`).
+| Your Dot | Model | Also called |
+| --- | --- | --- |
+| Without a clock | C2N6L4 | `cannoli` |
+| With a clock on the front | AEOCZ | `cheesecake` |
 
-What is known, from one unit:
-
-- The install ran from rooted 8349 to TECHO5 in slot B; Wi-Fi, Bluetooth, the speaker, the microphones,
-  the ring and the light sensor work as on a cannoli. The display comes up as `aw21036:frame_0..2`; nothing
-  in TECHO5 draws on it yet.
-- On that unit Volume-Up at power-on did not reach slot B: its slot A had been rooted before firebreak's
-  cheesecake tables gave U-Boot the pins of the button's I2C bus. Slot B was selected by writing `misc`,
-  and the unit then went [TECHO5 only](#techo5-only-no-fire-os-and-the-slots-on-its-volumes-optional).
-  A unit rooted by firebreak's current cheesecake route should take Volume-Up as a cannoli does; that has
-  not been tried with TECHO5.
-- `update-boot.py` and `backup-dot.py` do not know cheesecake's device type id (`A2DS1Q2TPDJ48U`) yet.
-
-
-This page is for the Echo Dot 5th gen without a clock: model **C2N6L4**, also called `cannoli`. The one with
-a clock is a different board, and this won't work on it.
+They run the same TECHO5 and install the same way. A few commands differ for the one with a clock, and each step
+says so. **Use the right ones.** The clock model has its own bootloader. It has been installed on far fewer Dots
+too, so expect more surprises with it.
 
 This is one of the harder installs. You connect a USB cable to the board, and you build two small pieces on
 a Linux computer. Take your time with those. After that the installer does the work.
@@ -97,7 +82,7 @@ own console:
 
 ```
 sudo groupadd -f plugdev
-sudo install -m 644 firebreak/contrib/73-cannoli.rules /etc/udev/rules.d/
+sudo install -m 644 firebreak/contrib/73-cannoli.rules firebreak/contrib/73-cheesecake.rules /etc/udev/rules.d/
 echo 'SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", MODE="0660", GROUP="dialout", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"' | sudo tee /etc/udev/rules.d/72-techo5.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo usermod -aG plugdev,dialout "$USER"
@@ -122,10 +107,16 @@ cd firebreak
 uv run firebreak unlock --device cannoli
 ```
 
+If yours has a clock, run this instead. **Don't run the first one on it:**
+
+```
+uv run firebreak unlock --device cheesecake
+```
+
 Follow what it says. It has you unplug the Dot's power and plug it back in a few times. The USB cable stays
 connected. It asks before it writes anything.
 
-If your Dot has an older Fire OS, it asks to upgrade it to build 8349. **That's one-way.** The old version
+If your Dot has no clock and an older Fire OS, it asks to upgrade it to build 8349. **That's one-way.** The old version
 can't come back.
 
 When it's done, the Dot starts Fire OS as before, but now it's rooted. Check that your computer sees it:
@@ -145,6 +136,11 @@ adb shell getprop ro.build.display.id
 
 You want to see **8349** or **8888** in there. If it's 8149, 8338 or 8344, run the unlock command once more.
 Firebreak then offers to put 8349 on it. Say yes, because TECHO5 needs one of those two.
+
+With a clock, firebreak roots the build your Dot already has. If that isn't 8349 or 8888, put stock 8888 on it with
+`firebreak stock`, then unlock it again.
+[Firebreak's guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cheesecake.md#restore-stock) has the
+steps. That isn't one-way.
 
 ## Step 4: Build the two pieces
 
@@ -205,7 +201,10 @@ it private.
 Right now the Dot still starts Fire OS unless you hold Volume Up. You'll want to turn that around, or it's
 back in Fire OS after every restart and power cut.
 
-Test it first. The test writes nothing. Run it twice, once without touching a button and once holding Volume
+**With a clock,** skip the test, because it doesn't work on that model yet. Go straight to the `techo5` command
+below.
+
+Without a clock, test it first. The test writes nothing. Run it twice, once without touching a button and once holding Volume
 Up as you plug the power in:
 
 ```
@@ -224,7 +223,7 @@ button so it starts Fire OS, and run:
 python3 tools/cannoli-boot-default.py --serial <serial> techo5 --reboot
 ```
 
-It asks you to type `WRITE`. Don't pull the power while it's writing. This changes the part that starts the Dot.
+This is the same command for both models. It asks you to type `WRITE`. Don't pull the power while it's writing. This changes the part that starts the Dot.
 
 From now on the Dot starts TECHO5 by itself. Fire OS is still there if you hold Volume Up.
 

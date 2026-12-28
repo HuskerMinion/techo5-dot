@@ -92,7 +92,7 @@ Slot B is what the Pop starts, because `misc` selects it.
 | --- | --- |
 | `boot_b` | `boot-churro-techo5.fit`: Linux 6.18, its ramdisk `init-churro`, and the `t5-flash` rescue with Wi-Fi and SSH |
 | `tee2` | A small settings block (`T5CONF01`) for the rescue: the key made from your Wi-Fi passphrase, your SSH public key, and an SSH host key made for this Pop. BL2 never loads `tee2` on a Pop. It loads `tee1` for both slots. |
-| `uboot_b` | The Pop's own stock U-Boot, changed to allow `boot_b` and to stop in fastboot if `boot_b` fails (`mtk_boot=run b;fastboot usb 0`). It doesn't fall back to Fire OS. |
+| `uboot_b` | The Pop's own stock U-Boot (with `--flash-boot`, the one from Amazon's 8349 update), changed to allow `boot_b` and to stop in fastboot if `boot_b` fails (`mtk_boot=run b;fastboot usb 0`). It doesn't fall back to Fire OS. |
 | `misc` | The record that selects slot B, written last |
 | `userdata` | `/data`, TECHO5's settings, and root filesystem slot `a` (about 183 MiB) |
 | `system_b` | Root filesystem slot `b` (about 125 MiB) |

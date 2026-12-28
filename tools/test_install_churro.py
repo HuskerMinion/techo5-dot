@@ -1705,6 +1705,9 @@ class EndToEndMockedFlows(unittest.TestCase):
             ic.main(self._flash_boot_install()[:-1])
         self.assertEqual([v for v, _ in self.loads], ['U-Boot 2019.04-tffffffffff', 'U-Boot 2019.04-g566fab8'])
         self.assertNotEqual(self.loads[1][1], self.loads[0][1])
+        techo5b_8349 = ic.sha(pathlib.Path(self.work, 'out', 'techo5b-8349.img').read_bytes())
+        self.assertNotIn(techo5b_8349, [digest for vol, _, digest in flashed if vol == 'uboot_b'])
+        self.assertIn('uboot_b', [vol for vol, _, _ in flashed])
 
     def test_flash_boot_is_limited_to_install_backup_only_and_select_a(self):
         for flag in ('--update-kernel', '--restore'):

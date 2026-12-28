@@ -3989,8 +3989,8 @@ def parse_args(argv=None):
                     help='skip interactive confirmation in non-interactive runs')
     ap.add_argument('--flash-boot', action='store_true',
                     help='boot the read-only kernel from slot B instead of `fastboot boot`; needed on units '
-                         'whose stock U-Boot is 2019.04-g0a0a16d, where an unsigned RAM FIT resets the SoC '
-                         'after 5 s (full install, --backup-only, and --select-a)')
+                         'where an unsigned RAM FIT resets the SoC after 5 s, such as those with stock '
+                         'U-Boot 2019.04-g0a0a16d (full install, --backup-only, and --select-a)')
 
     ap.add_argument('--adb', default='adb', help='adb to look for a rooted Fire OS with (path b)')
     ap.add_argument('--untested-route', action='store_true',

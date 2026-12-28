@@ -1994,7 +1994,7 @@ def ssh_base_cmd(host, identity, known_hosts, connect_timeout=10):
         '-o', 'ServerAliveCountMax=3',
         '-o', 'IdentitiesOnly=yes',
         '-i', identity,
-        '-o', 'UserKnownHostsFile=' + known_hosts,
+        '-o', 'UserKnownHostsFile="%s"' % known_hosts,
         '-o', 'StrictHostKeyChecking=yes',
         'root@' + host,
     ]
@@ -3508,7 +3508,7 @@ def reboot_remote_fire_and_forget(host, identity, known_hosts):
         'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
         '-o', 'ServerAliveInterval=2', '-o', 'ServerAliveCountMax=2',
         '-o', 'IdentitiesOnly=yes', '-i', identity,
-        '-o', 'UserKnownHostsFile=' + known_hosts, '-o', 'StrictHostKeyChecking=yes',
+        '-o', 'UserKnownHostsFile="%s"' % known_hosts, '-o', 'StrictHostKeyChecking=yes',
         'root@' + host, 'sync; reboot -f',
     ]
     with contextlib.suppress(subprocess.TimeoutExpired):

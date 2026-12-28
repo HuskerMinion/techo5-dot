@@ -129,7 +129,7 @@ def main():
     if a.identity:
         cmd += ['-i', a.identity, '-o', 'IdentitiesOnly=yes']
     if a.known_hosts:
-        cmd += ['-o', 'UserKnownHostsFile=' + a.known_hosts, '-o', 'StrictHostKeyChecking=yes']
+        cmd += ['-o', 'UserKnownHostsFile="%s"' % a.known_hosts, '-o', 'StrictHostKeyChecking=yes']
     quoted = "'" + INSTALL.replace("'", "'\\''") + "'"
     cmd += ['root@' + a.host, 'sh -c %s sh %s' % (quoted, 'only' if a.only else '')]
     print('sending %s (%d bytes)' % (a.rootfs, os.path.getsize(a.rootfs)))

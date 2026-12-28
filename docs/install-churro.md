@@ -224,6 +224,7 @@ That means:
 - If your Pop has a Macronix flash chip, the installer only finds out after that first write. It then stops
   and tells you how to start Fire OS again.
 - Nobody has tried losing power during a write. Keep it plugged in.
+- Slot B gets a copy of Amazon's newer U-Boot, not the one from your Pop's slot A.
 
 If that's fine with you, run the command from step 5 with `--flash-boot` at the end. Run it in a normal
 terminal, because it needs you at the prompts. You'll plug the power in twice instead of three times.

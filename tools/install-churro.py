@@ -4396,8 +4396,17 @@ def run(argv=None):
         unit_build, unit_ver, unit_access, unit_techo5b = build_loaders_from_bytes(
             fit_mod, img_mod, sig_mod, unit_uboot_a, unit_bl2, el3_stub
         )
-        note("unit's stock uboot_a is build %s (%s); built matched access (%s) and techo5b (%s)"
-             % (unit_build, unit_ver, sha(unit_access)[:16], sha(unit_techo5b)[:16]))
+        if a.flash_boot:
+            # This run already wrote slot B through the 8349 access loader, and the Pop started from the 8349
+            # techo5b. A Pop can need --flash-boot with a factory 2023 uboot_a (techo5-dot#216): the access
+            # loader built from that does not run its settings there, and without its marker it can't be told
+            # from Amazon's own U-Boot. So both loaders stay the ones this Pop has just run.
+            unit_ver, unit_access, unit_techo5b = ver_8349, access_8349, techo5b_8349
+            note("unit's stock uboot_a is build %s; going on with the 8349 loaders that started slot B: "
+                 "access (%s) and techo5b (%s)" % (unit_build, sha(unit_access)[:16], sha(unit_techo5b)[:16]))
+        else:
+            note("unit's stock uboot_a is build %s (%s); built matched access (%s) and techo5b (%s)"
+                 % (unit_build, unit_ver, sha(unit_access)[:16], sha(unit_techo5b)[:16]))
 
     t5conf_path = None
     host_priv = host_pub = None
@@ -4459,7 +4468,8 @@ def run(argv=None):
     rescue_ip = rescue_known = None
     try:
         if path == 'c':
-            step('3. flashing %s via unit-matched RAM access loader' % ', '.join(v for v, _ in flash_plan))
+            step('3. flashing %s via %s RAM access loader' % (', '.join(v for v, _ in flash_plan),
+                                                              'the same' if a.flash_boot else 'unit-matched'))
             flash_loader = RamLoader('fastboot', expected_serial=serial)
             flash_loader.allow_no_bis = a.flash_boot
             flash_loader.load(unit_access, unit_ver)

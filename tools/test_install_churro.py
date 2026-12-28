@@ -1399,6 +1399,7 @@ class EndToEndMockedFlows(unittest.TestCase):
         self.rebooted = reboot_log
         self.verified_flash = []
         load_detects = self.load_detects = []
+        loads = self.loads = []
 
         class StandInLoader:
             def __init__(self, exe='fastboot', expected_serial=None):
@@ -1407,6 +1408,7 @@ class EndToEndMockedFlows(unittest.TestCase):
             def load(self, access_bytes, expected_version, detect=False):
                 self.serial = SERIAL
                 load_detects.append(detect)
+                loads.append((expected_version, ic.sha(access_bytes)))
                 return 'access-loader'
 
             def boot_ram_fit(self, fit_path):
@@ -1692,6 +1694,17 @@ class EndToEndMockedFlows(unittest.TestCase):
         self.assertEqual(self.verified_flash[0][3]['misc'][1], flashed[7][2])
         self.assertEqual(self.rebooted, ['reboot', 'reboot'])
         self.assertEqual(pushed, [('slot_a_and_b', TEST_IP, 'Office Pop')])
+        # techo5-dot#216: this Pop's uboot_a is the 2023 build, and what started slot B stays in use.
+        self.assertEqual(len(self.loads), 2)
+        self.assertEqual(self.loads[1], self.loads[0])
+        self.assertTrue(self.loads[1][0].startswith('U-Boot 2019.04-t'))
+        self.assertEqual(flashed[6][2], flashed[1][2])
+
+    def test_a_factory_pop_without_flash_boot_keeps_its_own_loaders(self):
+        with self._patched_env() as (flashed, _, _, _):
+            ic.main(self._flash_boot_install()[:-1])
+        self.assertEqual([v for v, _ in self.loads], ['U-Boot 2019.04-tffffffffff', 'U-Boot 2019.04-g566fab8'])
+        self.assertNotEqual(self.loads[1][1], self.loads[0][1])
 
     def test_flash_boot_is_limited_to_install_backup_only_and_select_a(self):
         for flag in ('--update-kernel', '--restore'):

@@ -155,6 +155,27 @@ class EchoInput(unittest.TestCase):
         self.assertEqual(dotimage.donut_partition_mismatches(missing), ['swdl is missing, not mmcblk0p12'])
 
 
+class TrustedRoots(unittest.TestCase):
+    """GitHub's certificate passes beside an expired copy of its root (techo5-dot#215)."""
+
+    # SHA-256 of ISRG Root X1 and X2, from letsencrypt.org/certificates.
+    ROOTS = {'96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6',
+             '69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470'}
+
+    def test_downloads_trust_the_good_roots_and_still_check(self):
+        with mock.patch.object(lib.ssl, 'create_default_context', lambda: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)):
+            context = lib._trust()  # a computer with no certificates of its own
+        self.assertEqual({hashlib.sha256(c).hexdigest() for c in context.get_ca_certs(binary_form=True)}, self.ROOTS)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
+    def test_a_download_uses_them(self):
+        with mock.patch.object(lib.urllib.request, 'urlopen') as urlopen:
+            lib._open('https://example.com/x')
+        self.assertEqual(urlopen.call_args.kwargs['context'].verify_mode, ssl.CERT_REQUIRED)
+        self.assertGreaterEqual(len(urlopen.call_args.kwargs['context'].get_ca_certs()), 2)
+
+
 class DownloadRetries(unittest.TestCase):
     """A download that fails on the way is tried again, then ends with a plain message."""
 

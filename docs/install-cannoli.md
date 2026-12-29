@@ -131,11 +131,13 @@ page says `<serial>`.
 Then check which build it's on:
 
 ```
-adb shell getprop ro.build.display.id
+adb shell getprop ro.build.lab126.build
 ```
 
-You want to see **8349** or **8888** in there. If it's 8149, 8338 or 8344, run the unlock command once more.
-Firebreak then offers to put 8349 on it. Say yes, because TECHO5 needs one of those two.
+You want to see **8349** or **8888**. Don't check `ro.build.display.id` for this — it shows only the Fire OS
+name, e.g. `NS6575`, not the build number. `ro.build.lab126.build` holds the number (so does
+`ro.build.version.serial`). If it's 8149, 8338 or 8344, run the unlock command once more. Firebreak then
+offers to put 8349 on it. Say yes, because TECHO5 needs one of those two.
 
 With a clock, firebreak roots the build your Dot already has. If that isn't 8349 or 8888, put stock 8888 on it with
 `firebreak stock`, then unlock it again.

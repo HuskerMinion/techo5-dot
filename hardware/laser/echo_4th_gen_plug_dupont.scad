@@ -100,7 +100,7 @@ module at_pins() {
 }
 
 module dupont_cutout() {
-    // Housing pocket; the offsets merge neighbours (the wall between would be unprintable)
+    // Housing pocket; the offsets merge neighbors (the wall between would be unprintable)
     translate([0, 0, -0.5]) linear_extrude(pocket_depth + 0.5)
         offset(delta = -0.2) offset(delta = 0.2)
             at_pins() square(pocket_w, center = true);

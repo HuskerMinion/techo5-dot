@@ -126,7 +126,7 @@ What works:
 - Voice with Home Assistant and all seven microphones
 - Wi-Fi and Bluetooth, with a phone playing to it
 - The buttons, light ring and light sensor
-- Optional Linux 6.1 from [LibreEcho](https://github.com/aslater3/LibreEcho-Linux) ([how](docs/dot-details.md#linux-61-on-the-echo-2nd-gen)). Bluetooth and the headphone jack aren't tested on it yet.
+- Optional Linux 6.1 from [LibreEcho](https://github.com/aslater3/LibreEcho-Linux) ([how](docs/dot-details.md#linux-61-on-the-echo-2nd-gen)). Bluetooth is off on it, and the headphone jack isn't tested there yet.
 
 What's different: USB is only on pads inside the case, so you open it and solder.
 

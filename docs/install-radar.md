@@ -150,8 +150,8 @@ Updates come through Home Assistant's update card. They install into the spare s
 on its own if the new one doesn't start properly. They don't change the boot image. To do that, see
 [Updating the boot image](dot-details.md#updating-the-boot-image).
 
-There's also an optional Linux 6.1 kernel for this Echo. Bluetooth and the headphone jack aren't tested on
-it. See [Linux 6.1 on the Echo 2nd gen](dot-details.md#linux-61-on-the-echo-2nd-gen).
+There's also an optional Linux 6.1 kernel for this Echo. Bluetooth is off on it, and the headphone jack isn't
+tested there. For Bluetooth, stay on the normal kernel. See [Linux 6.1 on the Echo 2nd gen](dot-details.md#linux-61-on-the-echo-2nd-gen).
 
 ## If something goes wrong
 

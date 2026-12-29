@@ -52,8 +52,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from techo5lib import (CONSOLE_TECHO5, Adb, confirm, default_dir, fail, interactive, list_consoles, note,  # noqa: E402
-                       run_main, step, tool, wait_for)
+from techo5lib import (CONSOLE_TECHO5, Adb, confirm, default_dir, fail, interactive, is_serial, list_consoles,  # noqa: E402
+                       note, run_main, step, tool, wait_for)
 
 
 def _image_tool():
@@ -453,7 +453,7 @@ def write(a, sets, target):
         if state not in ('device', 'recovery'):
             away = ('the unit is not on adb (%r): boot Fire OS (no button, or Volume-Up held if TECHO5 is already '
                     'the default) or TWRP; from TECHO5, pass --ssh root@<address>' % state)
-            if any(s == a.serial for _, s in list_consoles(CONSOLE_TECHO5)):
+            if any(is_serial(s, a.serial) for _, s in list_consoles(CONSOLE_TECHO5)):
                 fail(away.replace('(%r)' % state, '(it runs TECHO5)'))
             # Fire OS takes about a minute from power-on to adb: a run started as the unit is plugged in waits.
             note('waiting for the unit on adb: Fire OS takes about a minute after power-on')
@@ -571,7 +571,7 @@ def put(unit, node, image, what, stage, writer, previous=None):
 def reboot(a, unit, target):
     # From TECHO5 the unit may be on Wi-Fi only. Over USB it shows as TECHO5's console, not on adb: with
     # no console here, Fire OS will not show on adb either.
-    cabled = not a.ssh or any(s == a.serial for _, s in list_consoles(CONSOLE_TECHO5))
+    cabled = not a.ssh or any(is_serial(s, a.serial) for _, s in list_consoles(CONSOLE_TECHO5))
     unit.reboot()
     if target in ('techo5', 'techo5-only'):
         if a.ssh:
@@ -585,8 +585,12 @@ def reboot(a, unit, target):
         def up():
             if a.ssh:
                 return unit.state() == 'techo5'
-            return any(s == a.serial for _, s in list_consoles(CONSOLE_TECHO5)) or unit.state() == 'recovery'
-        wait_for('TECHO5 with no button held', 180, up)
+            return any(is_serial(s, a.serial) for _, s in list_consoles(CONSOLE_TECHO5)) or unit.state() == 'recovery'
+        # uboot_a was read back before this: only the restart is not seen.
+        away = ('uboot_a is written and checked; this only watches for the unit to come back, %s. If the Dot is up '
+                'on TECHO5 (its ring, or Home Assistant), it worked.'
+                % ('over SSH' if a.ssh else 'as a USB serial port of this computer'))
+        wait_for('TECHO5 with no button held', 180, up, hint=lambda: away)
         print('   slot B (%s) booted by default' % ('TWRP' if not a.ssh and unit.state() == 'recovery' else 'TECHO5'))
     else:
         adb = Adb(a.serial, a.adb)

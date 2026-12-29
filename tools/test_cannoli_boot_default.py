@@ -285,6 +285,23 @@ class Write(unittest.TestCase):
             cbd.list_consoles = consoles
         self.assertEqual(unit.volume, imgs['fireos'])
 
+    def test_the_reboot_knows_the_unit_by_its_console(self):
+        # macOS has the port's number after the serial; another Dot's console is not this one's.
+        was = cbd.list_consoles, cbd.wait_for
+        seen = []
+        cbd.wait_for = lambda what, seconds, test, every=5, hint=None: seen.append((test(), hint()))
+        a = SimpleNamespace(ssh=None, serial='G0000TEST0000001', adb='adb')
+        unit = SimpleNamespace(reboot=lambda: None, state=lambda: '')
+        try:
+            for serial, up in (('G0000TEST0000001', True), ('G0000TEST00000011', True), ('g0000test0000001', True),
+                               ('G0000TEST0000002', False), ('', False)):
+                cbd.list_consoles = lambda ids, s=serial: [('COM9', s)]
+                cbd.reboot(a, unit, 'techo5')
+                self.assertEqual(seen[-1][0], up, serial)
+                self.assertIn('written and checked', seen[-1][1])
+        finally:
+            cbd.list_consoles, cbd.wait_for = was
+
     def test_the_set_the_unit_holds_is_the_one_written(self):
         # A computer that has unlocked both models knows both root-a images: the unit's own decides.
         cannoli, clock = made(), {k: v for k, v in made().items() if k in ('fireos', 'techo5')}
@@ -361,6 +378,82 @@ class Write(unittest.TestCase):
     def test_a_detached_command_has_no_single_quote(self):
         with self.assertRaises(ValueError):
             cbd.detached(FakeUnit(b''), "echo 'x'", '/tmp/rc')
+
+
+class FakeKey:
+    def __init__(self, tree):
+        self.tree = tree
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class FakeWinreg:
+    """Just enough of winreg over a dict: keys are dicts, values anything else. Names ignore case."""
+    HKEY_LOCAL_MACHINE = None
+
+    def __init__(self, tree):
+        self.root = FakeKey(tree)
+
+    def OpenKey(self, key, path):
+        at = (key or self.root).tree
+        for name in path.split('\\'):
+            at = next((v for k, v in at.items() if k.upper() == name.upper() and isinstance(v, dict)), None)
+            if at is None:
+                raise OSError(path)
+        return FakeKey(at)
+
+    def EnumKey(self, key, i):
+        names = [k for k, v in key.tree.items() if isinstance(v, dict)]
+        if i >= len(names):
+            raise OSError('no more')
+        return names[i]
+
+    def EnumValue(self, key, i):
+        values = [(k, v, 1) for k, v in key.tree.items() if not isinstance(v, dict)]
+        if i >= len(values):
+            raise OSError('no more')
+        return values[i]
+
+    def QueryValueEx(self, key, name):
+        if name not in key.tree:
+            raise OSError(name)
+        return key.tree[name], 1
+
+
+class WindowsConsoles(unittest.TestCase):
+    def test_the_port_of_a_composite_device_has_its_serial(self):
+        # As Windows files it: the serial on the device, the port on its interface (techo5-dot#135).
+        def port(name):
+            return {'Device Parameters': {'PortName': name}}
+        usb = {
+            'VID_1D6B&PID_0104': {
+                'G0000TEST0000001': {'ParentIdPrefix': '6&2bd2bfc5&0', 'Device Parameters': {}},
+                'G0000TEST0000002': {'ParentIdPrefix': '6&aaaaaaaa&0'},
+                '5&1234&0&3': {'ParentIdPrefix': '6&bbbbbbbb&0'},
+            },
+            'VID_1D6B&PID_0104&MI_00': {
+                '6&2BD2BFC5&0&0000': port('COM25'), '6&aaaaaaaa&0&0000': port('COM26'),
+                '6&bbbbbbbb&0&0000': port('COM27'), '6&cccccccc&0&0000': port('COM28')},
+            'VID_1234&PID_0104': {'OTHER': port('COM3')},
+        }
+        ports = {'\\Device\\USBSER%d' % i: p for i, p in enumerate(('COM25', 'COM27', 'COM28', 'COM3'))}
+        reg = FakeWinreg({'HARDWARE': {'DEVICEMAP': {'SERIALCOMM': ports}},
+                          'SYSTEM': {'CurrentControlSet': {'Enum': {'USB': usb}}}})
+        was = techo5lib.IS_WINDOWS, sys.modules.get('winreg')
+        techo5lib.IS_WINDOWS, sys.modules['winreg'] = True, reg
+        try:
+            found = techo5lib.list_consoles(techo5lib.CONSOLE_TECHO5)
+        finally:
+            techo5lib.IS_WINDOWS = was[0]
+            if was[1] is None:
+                del sys.modules['winreg']
+            else:
+                sys.modules['winreg'] = was[1]
+        self.assertEqual(found, [('COM25', 'G0000TEST0000001'), ('COM27', ''), ('COM28', '')])
 
 
 class FindRootA(unittest.TestCase):

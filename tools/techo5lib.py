@@ -1151,8 +1151,34 @@ class SerialPort:
             self.fd = None
 
 
+def _windows_usb_serials(winreg, usb, dev):
+    """{ParentIdPrefix: USB serial} for a composite device's keys. Windows gives the COM port to the
+    interface under it (...&MI_00), whose own instance is that prefix and a number, not the serial."""
+    serials = {}
+    try:
+        with winreg.OpenKey(usb, dev) as dk:
+            i = 0
+            while True:
+                try:
+                    inst = winreg.EnumKey(dk, i)
+                except OSError:
+                    break
+                i += 1
+                if '&' in inst:  # made up by Windows: the device gave no serial
+                    continue
+                try:
+                    with winreg.OpenKey(dk, inst) as k:
+                        serials[winreg.QueryValueEx(k, 'ParentIdPrefix')[0].upper()] = inst
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return serials
+
+
 def list_consoles(ids):
-    """The serial ports with these USB ids now present, as (port, USB serial or '')."""
+    """The serial ports with these USB ids now present, as (port, USB serial or ''). On macOS what stands
+    for the serial is the port's name, which has a digit or so after it: compare with is_serial."""
     vid, pid = ids
     found = []
     if IS_WINDOWS:
@@ -1171,6 +1197,7 @@ def list_consoles(ids):
             return []
         base = r'SYSTEM\CurrentControlSet\Enum\USB'
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as usb:
+            serials = _windows_usb_serials(winreg, usb, 'VID_%s&PID_%s' % (vid.upper(), pid.upper()))
             i = 0
             while True:
                 try:
@@ -1194,7 +1221,8 @@ def list_consoles(ids):
                         except OSError:
                             continue
                         if port in present:
-                            found.append((port, '' if '&' in inst else inst))
+                            found.append((port, serials.get(inst.rsplit('&', 1)[0].upper(), '') if '&' in inst
+                                          else inst))
     elif IS_MACOS:
         import glob
         for p in sorted(glob.glob('/dev/cu.usbmodem*')):
@@ -1221,6 +1249,11 @@ def list_consoles(ids):
                     found.append(('/dev/' + os.path.basename(tty), s))
                 break
     return found
+
+
+def is_serial(found, serial):
+    """Whether what list_consoles gave as a port's USB serial is this unit's."""
+    return bool(found) and found.upper().startswith(serial.upper())
 
 
 _ESCAPES = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
@@ -1391,7 +1424,7 @@ class Console:
         if self.port and self.port in [p for p, _ in ports]:
             ports.sort(key=lambda ps: ps[0] != self.port)
         for port, usb_serial in ports:
-            if usb_serial and usb_serial.upper().startswith(self.serial.upper()):
+            if is_serial(usb_serial, self.serial):
                 self.port = port
                 return port
         for port, _ in ports:

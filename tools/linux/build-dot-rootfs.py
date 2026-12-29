@@ -398,7 +398,8 @@ BOARD_PACKAGE_DIRS = {'dot': HOTSPOT_DIRS, 'donut': HOTSPOT_DIRS + (('donut', 'a
                       'brownie': (('brownie', 'apks-brownie-dot'),),
                       # The Echo Pop and the Echo Dot 4th gen on 6.18: mtd-utils' UBI tools, as the Dot 4's.
                       'churro': (('brownie', 'apks-brownie-dot'),),
-                      'lidar': (('brownie', 'apks-brownie-dot'),),
+                      # The Echo Plus 2nd gen: e2fsck, for its ext4 /data (packages-lidar.txt).
+                      'lidar': (('lidar', 'apks-lidar-dot'),),
                       'brownie618': (('brownie', 'apks-brownie-dot'),)}
 
 
@@ -414,7 +415,7 @@ def apk_list(path):
 
 
 # What the Echo Pop's image leaves out of the lists (fetch-churro-inputs.py skips the same): its kernel has no
-# ext4, only UBIFS.
+# ext4, only UBIFS. The Echo Plus 2nd gen gets them from its own list.
 CHURRO_SKIP = ('e2fsprogs-', 'libcom_err-')
 
 
@@ -475,6 +476,8 @@ def main(argv=None):
                          "out when either is missing")
     ap.add_argument('--nqptp', default=None,
                     help="the clock AirPlay 2 needs, bin/techo5-nqptp (arm64: -arm64) from the same build")
+    ap.add_argument('--thread-firmware', default=j(REPO, 'bin', 'lidar-ot-rcp.gbl'),
+                    help="lidar: the radio's Thread firmware, as tools/linux/lidar-rcp/build.sh writes it")
     ap.add_argument('--bluealsa', default=os.environ.get('TECHO5_BLUEALSA') or j(REPO, 'build', 'bluealsa', 'bluealsa'))
     ap.add_argument('--inputs', default=os.environ.get('TECHO5_INPUTS') or j(REPO, 'inputs'))
     ap.add_argument('--out', default=j(REPO, 'bin', 'techo5-dot-rootfs.tar.gz'))
@@ -654,14 +657,18 @@ ARM64_BOARDS = {
     # The Echo Plus 2nd gen on the mainline kernel of github.com/LeagueRaINi/lidar-mainline: its modules and
     # firmware are added by build-lidar-image.sh, not here.
     'lidar': {
-        'parts': (),
+        'parts': ('airplay', 'spotify'),
         'overlay': 'rootfs-lidar',
         'release': 'techo5-lidar',
         'default_out': 'lidar-rootfs.tar.gz',
         'tags': 'dot,lidar',
         'firmware': (),
-        # The radio's Thread firmware (lidar-rcp/build.sh's lidar-ot-rcp.gbl, put in bin/); left out when missing.
-        'radio': ('bin/lidar-ot-rcp.gbl', 'usr/share/techo5/radio/thread.gbl', 'thread-rcp'),
+        # The licenses of the kernel, its modules and wireless rules, which build-lidar-image.sh adds.
+        'licenses': ('linux', 'wireless-regdb'),
+        # What its kernel has to have, for the Security check in Home Assistant (TECHO5 internal/lib/seccheck).
+        'baseline': 'lidar/hardening-baseline.json',
+        # Where the radio's Thread firmware (--thread-firmware) goes, and its licenses.
+        'radio': ('usr/share/techo5/radio/thread.gbl', 'thread-rcp'),
     },
     'brownie618': {
         'parts': ('airplay', 'spotify', 'wake', 'adopt'),
@@ -766,7 +773,8 @@ def main_churro(a, argv=None):
     if len(alpine) != 1:
         sys.exit('want exactly one Alpine aarch64 minirootfs in %s (fetch-churro-inputs.py)' % inputs)
     for lst, d in package_dirs(a.board):
-        problem = apkdir_problem(j(HERE, 'packages-%s.txt' % lst), j(inputs, d), CHURRO_SKIP)
+        problem = apkdir_problem(j(HERE, 'packages-%s.txt' % lst), j(inputs, d),
+                                 () if lst == 'lidar' else CHURRO_SKIP)
         if problem:
             sys.exit(problem)
     firmware = [p for p in sorted(glob.glob(j(inputs, 'firmware', '**', '*'), recursive=True))
@@ -812,15 +820,23 @@ def main_churro(a, argv=None):
             cmd += ['--data', '%s=/lib/firmware/%s' % (p, rel)]
         for m in models:
             cmd += ['--data', '%s=/usr/share/techo5/models/%s' % (m, os.path.basename(m))]
+        if 'baseline' in cfg:
+            dest = 'usr/share/techo5/security/baseline-%s.json' % a.board
+            cmd += ['--data', '%s=/%s' % (j(HERE, cfg['baseline']), dest)]
+            extra_dests.append(dest)
+        licensed = cfg.get('licenses', ())
         if 'radio' in cfg:
-            src, dest, lic = cfg['radio']
-            if os.path.isfile(j(REPO, src)):
-                cmd += ['--data', '%s=/%s' % (j(REPO, src), dest)]
-                extra_dests.append(dest)
-                for f in sorted(glob.glob(j(HERE, 'licenses', lic, '*'))):
-                    cmd += ['--data', '%s=/usr/share/licenses/%s/%s' % (f, lic, os.path.basename(f))]
-            else:
-                print('no %s: the image has no Thread firmware for the radio' % src)
+            dest, lic = cfg['radio']
+            if not os.path.isfile(a.thread_firmware):
+                sys.exit("%s is missing: the radio's Thread firmware, which tools/linux/lidar-rcp/build.sh builds"
+                         % a.thread_firmware)
+            cmd += ['--data', '%s=/%s' % (a.thread_firmware, dest)]
+            extra_dests.append(dest)
+            licensed += (lic,)
+        for lic in licensed:
+            for f in sorted(glob.glob(j(HERE, 'licenses', lic, '*'))):
+                cmd += ['--data', '%s=/usr/share/licenses/%s/%s' % (f, lic, os.path.basename(f))]
+                extra_dests.append('usr/share/licenses/%s/%s' % (lic, os.path.basename(f)))
         cmd += notice_data()
         cmd += extra_args
         cmd += multicall_links(a.daemon, programs)

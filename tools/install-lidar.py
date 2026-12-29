@@ -43,8 +43,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, Console, Release, ask, ask_name, ask_wifi, check_serial_access,  # noqa: E402
-                       confirm, console_exchange, ConsoleGone, fail, hash_file, interactive, list_consoles, need,
-                       new_api_key, note, repo_root, run_main, step, tool, valid_api_key, wifi_conf, write_private)
+                       confirm, console_exchange, ConsoleGone, fail, hash_file, interactive, IS_MACOS, list_consoles,
+                       need, new_api_key, note, repo_root, run_main, serial_access_problems, step,
+                       tool, valid_api_key, wifi_conf, write_private)
 
 
 def _load(name, path):
@@ -66,6 +67,7 @@ KIT_VERSION = '0.2.1'
 
 WRITABLE = ('boot_a', 'system_b')
 SECTOR = 512
+MTK_HEADER = bytes.fromhex('88168858')  # 512 bytes that MediaTek puts before a kernel or ramdisk
 BOOT_SIZE = 32768 * SECTOR  # boot_a, from the partition table of the unit this was made on
 # Partitions as (first sector, sectors), for telling a lidar from another board: the first two are what the
 # unlock kit itself insists on, the others were read from one unit.
@@ -96,6 +98,9 @@ SELECT_B = ('env default -a', 'setenv lidar_slot b', 'saveenv')
 UBOOT_COMMANDS = frozenset((IS_LIDAR, FIND_SYSTEM_A, FIND_SYSTEM_B, FIND_MISC, SET_FIRMWARE, HAS_BOOT, SHOW_RECORD)
                            + HAS_FILE + READ_RECORD + SELECT_B)
 
+# What a fastboot says that has no serial number of its own.
+NO_SERIAL = ('0123456789ABCDEF', '0123456789abcdef')
+
 KAERU_HOW = ('Unplug the Echo\'s power. Hold the Action button (the one with the dot), plug the power in, and keep\n'
              '   holding for about 15 seconds, until the ring is green.')
 UBOOT_HOW = ('Unplug the Echo\'s power. Hold Volume Up, plug the power in, and keep holding for about 20 seconds.')
@@ -117,7 +122,7 @@ def boot_image(data):
     if ramdisk + rsize > len(data):
         fail('it is cut short: %d bytes of at least %d' % (len(data), ramdisk + rsize))
     kernel = data[page:page + ksize]
-    skip = 512 if kernel[:4] == bytes.fromhex('88168858') else 0
+    skip = 512 if kernel[:4] == MTK_HEADER else 0
     good = []
 
     def gunzip(blob, at, what):
@@ -131,8 +136,9 @@ def boot_image(data):
         good.append((at, at + len(blob) - len(d.unused_data)))
         return out, d.unused_data
     image, tail = gunzip(kernel[skip:], page + skip, 'kernel')
-    if data[ramdisk:ramdisk + 2] == b'\x1f\x8b':
-        gunzip(data[ramdisk:ramdisk + rsize], ramdisk, 'ramdisk')
+    if rsize:
+        skip = 512 if data[ramdisk:ramdisk + 4] == MTK_HEADER else 0
+        gunzip(data[ramdisk + skip:ramdisk + rsize], ramdisk + skip, 'ramdisk')
     return image, tail, good
 
 
@@ -145,6 +151,14 @@ def check_stock_boot(data):
         fail('it holds U-Boot, not Fire OS: it was read after an install, so it is no way back')
     if b'Linux version ' not in image or b'amzn,lidar' not in tail:
         fail('it is not Fire OS\'s boot image for an Echo Plus 2nd gen')
+    at = 0
+    while tail[at:at + 4] == b'\xd0\x0d\xfe\xed':  # each device tree begins with its own length
+        size = int.from_bytes(tail[at + 4:at + 8], 'big')
+        if size < 40 or at + size > len(tail):
+            fail('its device tree is cut short')
+        at += size
+    if not at:
+        fail('its device tree is damaged')
     return good
 
 
@@ -164,9 +178,14 @@ def check_uboot_image(path):
 
 def check_system_image(path):
     with open(path, 'rb') as f:
-        f.seek(1080)
-        if f.read(2) != b'\x53\xef':
-            fail('%s is not a TECHO5 system image (no ext4 file system in it)' % path)
+        f.seek(1024)
+        head = f.read(64)
+        size = f.seek(0, 2)
+    if head[56:58] != b'\x53\xef':
+        fail('%s is not a TECHO5 system image (no ext4 file system in it)' % path)
+    blocks, scale = struct.unpack_from('<I', head, 4)[0], struct.unpack_from('<I', head, 24)[0]
+    if scale > 6 or size < blocks * (1024 << scale):
+        fail('%s is cut short: its file system is larger than the file' % path)
 
 
 # ------------------------------------------------------------------------------------------ the slot record
@@ -182,6 +201,8 @@ def slot_record(raw):
     slot, byte = ('a', a) if a & 15 > b & 15 else ('b', b)
     if not byte & 0x80 and not byte >> 4 & 7:
         slot, byte = ('b', b) if slot == 'a' else ('a', a)  # out of tries: LK changes over
+        if not byte & 15:
+            return slot, False  # priority 0: marked as not to be started
     return slot, bool(byte & 0x80)
 
 
@@ -198,32 +219,95 @@ def check_slot(record, back=''):
 
 # ------------------------------------------------------------------------------------------ the backup
 
+def private(path, data):
+    """write_private to a new file that then takes path's place, so a file that others could read does not stay so."""
+    if os.path.exists(path + '.new'):
+        os.remove(path + '.new')
+    write_private(path + '.new', data)
+    os.replace(path + '.new', path)
+
+
+def _echo_marks(work):
+    try:
+        with open(os.path.join(work, 'this-echo.json')) as f:
+            got = json.load(f)
+        bytes.fromhex(got['salt'])
+        return got
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        fail('%s is damaged, so this folder does not say which Echo it is for. Use a new --work folder, with '
+             '--boot-a and the copy of boot_a you know is this Echo\'s' % os.path.join(work, 'this-echo.json'))
+
+
+def _echo_hash(salt, value):
+    return hashlib.pbkdf2_hmac('sha256', value.encode(), bytes.fromhex(salt), 200000).hex()
+
+
+def known_echo(work, kind, value):
+    """Whether this folder is for the Echo with this number (kind: 'fastboot' for its serial number there, 'chip'
+    for its flash chip's): True, False, or None where the folder or the Echo does not say."""
+    marks = _echo_marks(work)
+    if not value or kind not in marks:
+        return None
+    return _echo_hash(marks['salt'], value) == marks[kind]
+
+
+def remember_echo(work, kind, value):
+    """Keeps which Echo this folder is for. Only a salted hash is kept, never the number."""
+    marks = _echo_marks(work) or {'salt': os.urandom(16).hex()}
+    if value and kind not in marks:
+        marks[kind] = _echo_hash(marks['salt'], value)
+        private(os.path.join(work, 'this-echo.json'), json.dumps(marks))
+
+
+def must_ask(lines, word, instead):
+    """A question --force does not answer. instead is what to do where nobody is there to ask."""
+    if not interactive():
+        fail('%s\n   --force does not answer this. %s' % ('\n   '.join(lines), instead))
+    confirm(False, lines, word)
+
+
 def backup_dir(work):
     return os.path.join(work, 'backup')
 
 
+def make_backup_dir(work):
+    folder = backup_dir(work)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    if os.name == 'posix':
+        os.chmod(folder, 0o700)  # one that was copied here can be open to others
+    return folder
+
+
 def _sums(folder):
+    path = os.path.join(folder, 'SHA256SUMS')
     try:
-        with open(os.path.join(folder, 'SHA256SUMS')) as f:
-            return dict(reversed(line.split(None, 1)) for line in f.read().splitlines() if line.strip())
+        with open(path) as f:
+            rows = [line.split(None, 1) for line in f.read().splitlines() if line.strip()]
     except OSError:
         return {}
+    except ValueError:
+        rows = [()]
+    if any(len(row) != 2 for row in rows):
+        fail('%s is damaged. Put your second copy of the backup folder back in its place' % path)
+    return {name: digest for digest, name in rows}
 
 
 def save_backup(work, files):
     """Files (name to bytes) into the backup folder with their checksums, each read back."""
-    folder = backup_dir(work)
-    os.makedirs(folder, mode=0o700, exist_ok=True)
+    folder = make_backup_dir(work)
     sums = _sums(folder)
     for name, data in files.items():
         path = os.path.join(folder, name)
+        if os.path.exists(path + '.new'):
+            os.remove(path + '.new')
         write_private(path + '.new', data)
         sums[name] = hashlib.sha256(data).hexdigest()
         if hash_file(path + '.new') != sums[name]:
             fail('%s did not read back as it was written; is the disk full?' % path)
         os.replace(path + '.new', path)
-    write_private(os.path.join(folder, 'SHA256SUMS.new'), ''.join('%s  %s\n' % (s, n) for n, s in sorted(sums.items())))
-    os.replace(os.path.join(folder, 'SHA256SUMS.new'), os.path.join(folder, 'SHA256SUMS'))
+    private(os.path.join(folder, 'SHA256SUMS'), ''.join('%s  %s\n' % (s, n) for n, s in sorted(sums.items())))
 
 
 def load_backup(work):
@@ -244,15 +328,6 @@ def load_backup(work):
     return path
 
 
-def saved_record(work):
-    """The slot record in the backup's misc, or None without a checked one."""
-    path = os.path.join(backup_dir(work), 'misc.img')
-    if not os.path.exists(path) or hash_file(path) != _sums(backup_dir(work)).get('misc.img'):
-        return None
-    with open(path, 'rb') as f:
-        return slot_record(f.read()[SLOT_AT:SLOT_AT + 8])
-
-
 def import_backup(work, given):
     """A boot_a copy the user has, checked and kept in the backup folder."""
     try:
@@ -268,6 +343,9 @@ def import_backup(work, given):
     if have and hash_file(have) != hashlib.sha256(data).hexdigest():
         fail('--boot-a: %s already holds another copy of boot_a. Use one --work folder for each Echo' % work)
     if not have:
+        if os.path.exists(os.path.join(backup_dir(work), 'partition-table.sha256')):
+            fail('--boot-a: %s already has a copy that was started over USB. Finish that with --unlock-kit, or use '
+                 'another --work folder' % work)
         save_backup(work, {'boot_a.img': data})
 
 
@@ -318,8 +396,7 @@ def brom_backup(dev, kit, work):
     for name, want in LAYOUT.items():
         if parts.get(name) != want:
             fail('partition %s is not where an Echo Plus 2nd gen has it' % name)
-    folder = backup_dir(work)
-    os.makedirs(folder, mode=0o700, exist_ok=True)
+    folder = make_backup_dir(work)
     # Which Echo a half-finished copy came from, so it is never completed from another one.
     table = hashlib.sha256(header + entries).hexdigest()
     mark = os.path.join(folder, 'partition-table.sha256')
@@ -327,6 +404,9 @@ def brom_backup(dev, kit, work):
         with open(mark) as f:
             if f.read().strip() != table:
                 fail('%s was started with another Echo. Use one --work folder for each Echo' % work)
+    elif load_backup(work):
+        fail('%s already holds a copy of boot_a that was given with --boot-a. Use another --work folder to read one '
+             'over USB' % work)
     else:
         write_private(mark, table + '\n')
 
@@ -370,9 +450,10 @@ def brom_backup(dev, kit, work):
     except Exception as e:
         os.remove(part)
         fail('the copy of boot_a is no good: %s. Nothing was written to the Echo' % e)
-    # The kernel and ramdisk carry checksums of their own. Anything else that is not empty is read again.
-    again = [s for s in range(total) if any(data[s * SECTOR:(s + 1) * SECTOR])
-             and not any(a <= s * SECTOR and (s + 1) * SECTOR <= b for a, b in good)]
+    # The kernel and ramdisk carry checksums of their own. The rest is read again, up to 64 sectors past the last
+    # one that is not empty: a sector that reads as zeros can be a bad read too.
+    end = min(total, -(-len(data.rstrip(b'\0')) // SECTOR) + 64)
+    again = [s for s in range(end) if not any(a <= s * SECTOR and (s + 1) * SECTOR <= b for a, b in good)]
     note('checking the copy')
     for s in again:
         if read('boot_a', s, 1) != data[s * SECTOR:(s + 1) * SECTOR]:
@@ -398,7 +479,7 @@ def brom_read(kit_dir, work):
     load_payload.load_payload_file = lambda p: original(
         os.path.join(kit_dir, kit.FILES[os.path.basename(p).split('.')[0]][0]))
     print('   Unplug the Echo\'s power. Hold the Action button, plug the power in, and let go once this says it\n'
-          '   found a device. If you use a short to get into BROM mode instead, do that now.', flush=True)
+          '   found a device. It asks about a short next: there is none, so press Enter.', flush=True)
     try:
         dev = Device().find()
         load_payload.load_payload(dev)
@@ -409,16 +490,20 @@ def brom_read(kit_dir, work):
              'it has' % e)
 
 
-def make_backup(a):
-    """A checked copy of boot_a in the work folder, or a stop."""
+def make_backup(a, unit=None):
+    """A checked copy of boot_a in the work folder, or a stop. After a read over USB, the Echo is asked for its
+    fastboot (unit) once, so that the folder is tied to it."""
     if a.boot_a:
         import_backup(a.work, a.boot_a)
+    make_backup_dir(a.work)
     path = load_backup(a.work)
     if not path or a.backup_only and a.unlock_kit:
         if not a.unlock_kit:
             fail('there is no copy of this Echo\'s boot_a yet, and without one there is no way back to Fire OS. Give '
                  '--unlock-kit with the unlock\'s unpacked folder to read it, or --boot-a with a copy you have')
-        note('reading boot_a from the Echo. This took about 10 minutes on the unit it was tried on')
+        had = bool(path)
+        note('checking the Echo again' if had else
+             'reading boot_a from the Echo. This took about 10 minutes on the unit it was tried on')
         r = subprocess.run([kit_python(a.unlock_kit), os.path.abspath(__file__), '--brom-read', a.unlock_kit,
                             '--work', a.work])
         if r.returncode:
@@ -426,7 +511,13 @@ def make_backup(a):
         path = load_backup(a.work)
         if not path:
             fail('there is no copy of boot_a, so nothing was written to the Echo')
-        note('unplug the Echo\'s power now')
+        note('boot_a is safe in %s' % path)
+        note('now the installer looks at the Echo in fastboot, so that this copy can never go onto another one')
+        unit.wait('kaeru', KAERU_HOW)
+        unit.check_same(sure=not had)
+        note('this copy belongs to the Echo that is connected now')
+        if a.backup_only:
+            note('unplug the Echo\'s power now')
     note('this Echo\'s boot_a is saved and checked: %s' % path)
     note('copy that folder somewhere safe. It is the way back to Fire OS')
     return path
@@ -440,13 +531,15 @@ class Unit:
 
     def __init__(self, exe, work):
         self.base, self.work, self.serials = tool(exe), work, set()
+        self.serial = ''   # of the one Echo that answers now, where its fastboot says: Kaeru's may, U-Boot's does not
+        self.same = None   # that serial, once check_same found the Echo to be this folder's
 
     @staticmethod
     def allowed(args):
         if args[:3] == ('-S', '64M', 'flash'):
-            return len(args) == 5 and args[3] == 'system_b'
+            return len(args) == 5 and args[3] == 'system_b' and not args[4].startswith('-')
         if args[0] == 'flash':
-            return len(args) == 3 and args[1] == 'boot_a'
+            return len(args) == 3 and args[1] == 'boot_a' and not args[2].startswith('-')
         if args[0] == 'getvar':
             return len(args) == 2
         if args[0] == 'oem' and len(args) == 2:
@@ -459,7 +552,8 @@ class Unit:
         if not self.allowed(args):
             fail('refusing to run fastboot %s' % ' '.join(args[:4]))
         try:
-            r = subprocess.run(self.base + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            one = ['-s', self.serial] if self.serial and args != ('devices',) else []
+            r = subprocess.run(self.base + one + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, timeout=timeout)
         except subprocess.TimeoutExpired:
             return -1, 'no answer in %d s' % timeout
@@ -477,12 +571,15 @@ class Unit:
             listed = self.call('devices', timeout=30)[1]
             if 'no permissions' in listed:
                 fail(UDEV_HOW)
+        found = []
         for line in listed.splitlines():
             serial, _, state = line.partition('\t')
             if 'fastboot' in state.lower():
                 n += 1
                 if serial.strip(' ?'):
                     self.serials.add(serial.strip())
+                    found.append(serial.strip())
+        self.serial = found[0] if n == 1 and found else ''
         return n
 
     def getvar(self, name):
@@ -515,6 +612,22 @@ class Unit:
         if not self.is_lidar():
             fail('Kaeru answers, but not on an Echo Plus 2nd gen; nothing was written to it')
         return 'kaeru'
+
+    def check_same(self, sure=False):
+        """In Kaeru's fastboot, before anything is written: stops unless this is the Echo the work folder is for.
+        sure: the user has just said so, or the copy was read a moment ago."""
+        serial = '' if self.serial in NO_SERIAL else self.serial
+        known = known_echo(self.work, 'fastboot', serial)
+        if known is False:
+            fail('this is not the Echo that %s is for. Its copy of boot_a is another Echo\'s, so nothing was written. '
+                 'Use one --work folder for each Echo' % self.work)
+        if known is None and not sure:
+            must_ask(['The installer cannot tell whether the copy of boot_a in this folder is from the Echo that is',
+                      'connected now: %s' % self.work, 'With another Echo\'s copy there is no way back to Fire OS.',
+                      'Is it this Echo\'s own copy?'], 'SAME',
+                     'If the copy is this Echo\'s, give it with --boot-a.')
+        remember_echo(self.work, 'fastboot', serial)
+        self.same = self.serial
 
     def is_lidar(self):
         """Whether Kaeru is on this board: by its product name, else by where its partitions are."""
@@ -564,6 +677,9 @@ class Unit:
         want = 'kaeru' if part == 'boot_a' else 'uboot'
         if self.which() != want:
             fail('the Echo is not in the fastboot that writes %s; nothing was written' % part)
+        # U-Boot has no serial number: there it is the Echo that Kaeru restarted in this same run.
+        if self.same is None or part == 'boot_a' and self.same != self.serial:
+            fail('refusing to write %s: it is not known whether this is the Echo the copy of boot_a is from' % part)
         size = self.getvar('partition-size:' + part)
         try:
             room = int(size, 16)
@@ -584,7 +700,7 @@ class Unit:
         code, text = self.call(*args, timeout=5400)
         if code:
             fail('writing %s failed: %s\n   The Echo can still be reached: %s\n   Then run this again.'
-                 % (part, (text.strip().splitlines() or ['no answer'])[-1], KAERU_HOW if part == 'boot_a' else UBOOT_HOW))
+                 % (part, (text.strip().splitlines() or ['no answer'])[-1], KAERU_HOW))
         note('%s written' % part)
 
     def record(self):
@@ -601,12 +717,12 @@ class Unit:
         """From U-Boot, before system_b is written: Fire OS starts from slot A, and system_a has what TECHO5
         needs from it. U-Boot's own current-slot variable is no use here: it always says a."""
         back = ('\n   Nothing was written to system_b. To start Fire OS again, run this with --restore.')
-        raw = self.record()
-        record = slot_record(raw) if raw else saved_record(self.work)
-        if raw is None and record is None:
-            fail('U-Boot did not show which slot the Echo starts from. Run this once with --backup-only and '
-                 '--unlock-kit, which reads it another way, then again.' + back)
-        check_slot(record, back)
+        # Only what the Echo says now counts: the record in the backup can be from before a Fire OS update.
+        raw = self.record() or self.record()
+        if raw is None:
+            fail('U-Boot did not show which slot the Echo starts from. Run this again. If it stays like this, open '
+                 'an issue.' + back)
+        check_slot(slot_record(raw), back)
         self.need_run(FIND_SYSTEM_A, 'find system_a')
         self.need_run(SET_FIRMWARE, 'be set up')
         for name, command in zip(FIRE_OS_FILES, HAS_FILE):
@@ -649,11 +765,47 @@ class LidarConsole(Console):
         return bool(out) and 'IS-THE-UNIT' in out
 
     def find(self):
-        found = [port for port, _ in list_consoles(self.ids) if self._is_unit(port)]
+        ports = [port for port, _ in list_consoles(self.ids)]
+        if IS_MACOS and len(ports) > 1:  # there they are not told apart by their USB IDs, so nothing is typed
+            fail('more than one USB serial device is connected. Leave only the Echo, and run this again')
+        found = [port for port in ports if self._is_unit(port)]
         if len(found) > 1:
             fail('two Echo Plus 2nd gens run TECHO5 on USB. Leave only one connected, and run this again')
         self.port = found[0] if found else None
         return self.port
+
+    def waiting_hint(self):
+        if self.blocked:
+            return ('The Echo\'s USB console is there but cannot be opened (%s). Close other programs that use it. On\n'
+                    '   Linux, check the udev rules from docs/install-lidar.md, step 2.' % self.blocked)
+        if not list_consoles(self.ids):
+            return 'The Echo\'s USB console has not appeared. Check the three USB wires.'
+        return ''
+
+
+def check_console_access():
+    """check_serial_access, but not for ModemManager alone where the guide's udev rule keeps it off the console."""
+    rules = ''
+    for folder in ('/etc/udev/rules.d', '/usr/lib/udev/rules.d'):
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+            try:
+                with open(os.path.join(folder, name), encoding='utf-8', errors='replace') as f:
+                    rules += f.read() + '\n'
+            except OSError:
+                pass
+    ruled = re.search(r'^(?!\s*#)(?=.*"1d6b")(?=.*"0104").*ID_MM_DEVICE_IGNORE', rules, re.M)
+    if not ruled or any('ModemManager' not in p for p in serial_access_problems()):
+        check_serial_access()
+
+
+def running(console, seconds=150):
+    """Waits a while for a TECHO5 that is already on the Echo to answer on the console."""
+    start = time.monotonic()
+    while time.monotonic() - start < seconds:
+        if LIDAR.release in (console.run('cat /etc/techo5-release', 10) or ''):
+            return True
+        time.sleep(3)
+    return False
 
 
 def wait_answer(console, command, want, seconds, what, every=3):
@@ -676,6 +828,12 @@ def set_up(a, console, name, pub, conf):
     rel = wait_answer(console, 'cat /etc/techo5-release', LIDAR.release, 300, 'TECHO5 to start')
     note('it runs: ' + rel.strip().splitlines()[-1])
     wait_answer(console, 'test -e /run/techo5/ready && echo READY', 'READY', 180, 'the end of its start')
+    chip = re.search(r'\b[0-9a-f]{32}\b', console.run('cat /sys/block/mmcblk*/device/cid', 10) or '')
+    chip = chip.group(0) if chip else ''
+    if known_echo(a.work, 'chip', chip) is False:
+        fail('the Echo on USB is not the one %s is for. Nothing on it was changed. Use one --work folder for each '
+             'Echo' % a.work)
+    remember_echo(a.work, 'chip', chip)
     ib.run_ok(console, "grep -q ' /data ' /proc/mounts", 10, 'finding its settings folder', board=LIDAR)
     if 'yes' not in (console.run('test -e /sys/class/net/wlan0 && echo yes', 10) or ''):
         fail('TECHO5 runs, but its Wi-Fi hardware did not start. dmesg on the USB console says why')
@@ -692,7 +850,7 @@ def set_up(a, console, name, pub, conf):
         key = on_unit
     if not valid_api_key(key):
         key = new_api_key()
-    write_private(keep, key + '\n')
+    private(keep, key + '\n')
     ib.run_ok(console, 'umask 077; mkdir -p %s && chmod 700 %s && printf %%s %s > %s/psk && printf %%s %s > %s/name '
               '&& chmod 600 %s/psk %s/name && sync'
               % (STATE, STATE, shlex.quote(key), STATE, shlex.quote(name), STATE, STATE, STATE), 15,
@@ -713,9 +871,13 @@ def set_up(a, console, name, pub, conf):
              'passphrase, and run this again: it goes straight to this step')
 
     note('restarting the Echo once, to see that everything stays')
+    # Each start has its own boot_id: without that, an answer from before the restart would count.
+    boot = re.search(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',
+                     wait_answer(console, 'cat /proc/sys/kernel/random/boot_id', '-', 30, 'an answer')).group(0)
     console.run('sync; reboot', 5)
     time.sleep(15)
-    wait_answer(console, 'test -e /run/techo5/ready && echo READY', 'READY', 300, 'TECHO5 to start again')
+    wait_answer(console, 'test -e /run/techo5/ready && ! grep -q %s /proc/sys/kernel/random/boot_id && echo READY'
+                % boot, 'READY', 300, 'TECHO5 to start again')
     # The daemon has to keep running: the same process twice, half a minute apart.
     for _ in range(4):
         first = (console.run('pidof echod', 10) or '').strip()
@@ -743,13 +905,13 @@ def load_state(work):
 
 
 def save_state(work, state):
-    write_private(state_path(work) + '.new', json.dumps(state))
-    os.replace(state_path(work) + '.new', state_path(work))
+    private(state_path(work), json.dumps(state))
 
 
 def get_images(a):
     """The U-Boot and system images, checked: the release's, or the files given."""
-    uboot, system = a.uboot, a.system
+    # Whole paths: fastboot would take a name that begins with - as one of its switches.
+    uboot, system = (p and os.path.abspath(os.path.expanduser(p)) for p in (a.uboot, a.system))
     if not (uboot and system):
         rel = Release(REPO, a.release, a.work)
         note('TECHO5 %s' % rel.version)
@@ -766,6 +928,7 @@ def get_images(a):
             with gzip.open(system, 'rb') as src, open(out + '.new', 'wb') as dst:
                 shutil.copyfileobj(src, dst, 1 << 20)
         except (OSError, EOFError, zlib.error) as e:
+            os.remove(out + '.new')
             fail('%s does not unpack: %s' % (system, e))
         os.replace(out + '.new', out)
         system = out
@@ -784,7 +947,7 @@ def get_wifi(a):
             a.wifi = ask('Name of your Wi-Fi network')
         if a.wifi_passphrase_file:
             try:
-                with open(a.wifi_passphrase_file, encoding='utf-8-sig') as f:
+                with open(os.path.expanduser(a.wifi_passphrase_file), encoding='utf-8-sig') as f:
                     text = wifi_conf(a.wifi, f.read().rstrip('\r\n'))
             except OSError as e:
                 fail('--wifi-passphrase-file: %s' % e)
@@ -805,10 +968,13 @@ def restore(a, unit):
     confirm(a.force, ['This Echo will start Fire OS again. TECHO5 stays in system_b until Fire OS writes over it.'],
             'RESTORE')
     unit.wait('kaeru', KAERU_HOW)
+    unit.check_same(sure=bool(a.boot_a))
     save_state(a.work, {})
     unit.flash('boot_a', path, hash_file(path))
-    unit.call('reboot')
-    step('done: boot_a is Fire OS\'s again, and the Echo is restarting')
+    if unit.call('reboot')[0]:
+        step('done: boot_a is Fire OS\'s again. Unplug the power and plug it back in, with no button held')
+    else:
+        step('done: boot_a is Fire OS\'s again, and the Echo is restarting')
     print('   Keep it off Wi-Fi if you want to install TECHO5 again: an update would go into slot B, and could\n'
           '   undo the unlock.')
 
@@ -822,42 +988,67 @@ def install(a, unit):
         ib.check_ssh_key_fits(pub, LIDAR)
     take_wifi_from(a)
     conf = get_wifi(a)
-    check_serial_access()
+    check_console_access()
 
     step('1. TECHO5\'s files')
     uboot, system = get_images(a)
     sums = {'uboot': hash_file(uboot), 'system': hash_file(system)}
     step('2. the way back to Fire OS')
-    make_backup(a)
+    make_backup(a, unit)
     state, console = load_state(a.work), LidarConsole()
-    if state.get('system') == sums['system'] and console.run('cat /etc/techo5-release', 10):
-        note('this version is installed already and running; going on with its settings')
+    if {k: state.get(k) for k in sums} == sums:
+        note('this version is on the Echo already. Waiting up to 3 minutes for it to answer over USB. If the Echo is\n'
+             '   off or in fastboot, unplug its power and plug it back in, with no button held')
+        if running(console):
+            note('it runs; going on with its settings. Nothing is erased')
+            step('5. Wi-Fi and Home Assistant')
+            return set_up(a, console, name, pub, conf)
+        note('it does not answer')
+    erase = ['TECHO5 is on this Echo already. Writing it again ERASES its settings: Wi-Fi, name, alarms and all else.',
+             'To keep them, stop here. Updates come through Home Assistant.']
+    ask_erase = ('ERASE', 'Run this in a terminal to answer it.')
+    asked = bool(state.get('system'))
+    if asked:
+        must_ask(erase, *ask_erase)
     else:
         confirm(a.force, ['This writes boot_a and system_b on the Echo. What is in system_b now is erased: Fire OS\'s',
                           'spare copy, or the settings of an earlier TECHO5. Fire OS itself stays in system_a.'],
                 'INSTALL')
-        step('3. U-Boot')
-        if state.get('uboot') == sums['uboot'] and unit.which() != 'kaeru':
-            note('U-Boot is on boot_a from an earlier run')
-        else:
-            unit.wait('kaeru', KAERU_HOW)
-            save_state(a.work, {})
-            unit.flash('boot_a', uboot, sums['uboot'])
-            save_state(a.work, {'uboot': sums['uboot']})
-            if unit.call('reboot')[0]:
-                note('the Echo did not restart by itself')
-            time.sleep(5)
-        step('4. TECHO5')
+    step('3. U-Boot')
+    # Always through Kaeru, also when U-Boot is there already: only Kaeru can say which Echo this is.
+    unit.wait('kaeru', KAERU_HOW)
+    unit.check_same(sure=bool(a.boot_a))
+    if state.get('uboot') == sums['uboot']:
+        note('U-Boot is on boot_a from an earlier run')
+    else:
+        state.pop('uboot', None)
+        save_state(a.work, state)
+        unit.flash('boot_a', uboot, sums['uboot'])
+        state['uboot'] = sums['uboot']
+        save_state(a.work, state)
+    if unit.call('reboot')[0]:
+        note('the Echo did not restart by itself')
+    time.sleep(5)
+    step('4. TECHO5')
+    if asked:
+        note('waiting for U-Boot\'s fastboot. The Echo would start TECHO5 now, so it needs a button')
+    else:
         note('waiting for U-Boot\'s fastboot. With no system to start, it comes up by itself in about half a minute')
-        unit.wait('uboot', UBOOT_HOW + '\n   If it starts Fire OS even so, it runs from slot B, and this installer '
-                  'cannot do it: run it with --restore.', hint_after=60)
-        unit.check_fire_os()
-        save_state(a.work, {'uboot': sums['uboot']})
-        unit.flash('system_b', system, sums['system'])
-        unit.select_b()
-        save_state(a.work, sums)
-        if unit.call('reboot')[0]:
-            note('the Echo did not restart by itself: unplug its power and plug it back in, with no button held')
+    unit.wait('uboot', UBOOT_HOW + '\n   If it starts Fire OS even so, it runs from slot B, and this installer '
+              'cannot do it: run it with --restore.', hint_after=0 if asked else 60)
+    unit.check_fire_os()
+    # A TECHO5 this folder knows nothing of. One that an earlier run was still writing holds no settings.
+    unit.need_run(FIND_SYSTEM_B, 'find system_b')
+    if not asked and not state.get('writing') and unit.run(HAS_BOOT):
+        must_ask(erase, *ask_erase)
+    state.pop('system', None)
+    state['writing'] = True
+    save_state(a.work, state)
+    unit.flash('system_b', system, sums['system'])
+    unit.select_b()
+    save_state(a.work, sums)
+    if unit.call('reboot')[0]:
+        note('the Echo did not restart by itself: unplug its power and plug it back in, with no button held')
     step('5. Wi-Fi and Home Assistant')
     set_up(a, console, name, pub, conf)
 
@@ -903,8 +1094,12 @@ def main():
         if not good:
             fail('%s is not 32 bytes of base64' % a.key_file)
     os.makedirs(a.work, mode=0o700, exist_ok=True)
+    platform_tools = ('get Android platform-tools from https://developer.android.com/tools/releases/platform-tools, '
+                      'or give its place with --fastboot')
     if a.backup_only:
-        make_backup(a)
+        if a.unlock_kit:
+            need(a.fastboot, platform_tools)
+        make_backup(a, Unit(a.fastboot, a.work) if a.unlock_kit else None)
         return
     if a.dry_run:
         step('dry run: TECHO5\'s files')
@@ -914,8 +1109,7 @@ def main():
         note('the copy of boot_a is good' if load_backup(a.work) else 'there is no copy of boot_a yet')
         step('dry run done; no Echo was touched')
         return
-    need(a.fastboot, 'get Android platform-tools from https://developer.android.com/tools/releases/platform-tools, '
-                     'or give its place with --fastboot')
+    need(a.fastboot, platform_tools)
     unit = Unit(a.fastboot, a.work)
     if a.restore:
         restore(a, unit)

@@ -33,11 +33,15 @@ SLOT_B = bytes.fromhex('0041424201feff00')
 A_NOT_GOOD = bytes.fromhex('00414242013f3e00')  # as LK writes a new record: 3 tries, no good start yet
 
 
-def boot(kernel, dtb=b'\xd0\x0d\xfe\xedamzn,lidar-pvt\0', size=il.BOOT_SIZE):
+def fdt(name):
+    return b'\xd0\x0d\xfe\xed' + (64).to_bytes(4, 'big') + name.ljust(56, b'\0')
+
+
+def boot(kernel, dtb=fdt(b'amzn,lidar-pvt'), size=il.BOOT_SIZE, ramdisk=gzip.compress(b'070701 cpio', mtime=0)):
     """An Android boot image as LK takes it, padded to size."""
     payload = gzip.compress(kernel, mtime=0) + dtb
     k = struct.pack('<II32s', 0x58881688, len(payload), b'KERNEL').ljust(512, b'\xff') + payload
-    r = gzip.compress(b'070701 cpio', mtime=0)
+    r = ramdisk
 
     def pad(b):
         return b + bytes(-len(b) % 2048)
@@ -51,6 +55,7 @@ UBOOT = boot(b'U-Boot 2026.10 lidar', size=8192)
 
 def ext4():
     data = bytearray(64 << 10)
+    struct.pack_into('<I', data, 1024 + 4, 64)  # blocks, of 1024 bytes
     data[1080:1082] = b'\x53\xef'
     return bytes(data)
 
@@ -62,6 +67,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 P = os.path.join(HERE, 'echo.json')
 e = json.load(open(P))
 args = sys.argv[1:]
+if args[0] == '-s':
+    assert args[1] == e['serial']
+    args = args[2:]
 def done(code=0, text=''):
     json.dump(e, open(P, 'w'))
     print(text)
@@ -157,7 +165,11 @@ if e['mode'] != 'techo5':
     sys.exit(1)
 e['typed'].append(c)
 out = ''
-if 'cat /etc/techo5-release' in c: out = 'techo5-lidar v1.0.120 (daemon echod version v1.6.92)'
+if 'device/cid' in c: out = e['cid']
+elif c.endswith('/random/boot_id'): out = '01234567-89ab-cdef-0123-%012d' % e['boots']
+elif 'sync; reboot' in c: e['boots'] += e['restarts']
+elif 'random/boot_id' in c and '%012d' % e['boots'] in c: out = ''  # not restarted yet
+elif 'cat /etc/techo5-release' in c: out = 'techo5-lidar v1.0.120 (daemon echod version v1.6.92)'
 elif 'IS-THE-UNIT' in c: out = 'IS-THE-UNIT'
 elif 'READY' in c: out = 'READY'
 elif 'wlan0 && echo yes' in c: out = 'yes' if e['wlan'] else ''
@@ -195,7 +207,7 @@ class Base(unittest.TestCase):
         self.dump = self.file('dump.bin', STOCK)
         self.wifi = self.file('pass.txt', b'correct horse\n')
         self.echo(mode='fireos', hands=['kaeru'], serial=SERIAL, boot_a='stock', system_b='fireos', env={}, others=[],
-                  log=[], ran=[], writes=[], typed=[], console='', fail_flash=0, shows_record=True, wlan=True, joins=True,
+                  cid='ab' * 16, boots=1, restarts=1, log=[], ran=[], writes=[], typed=[], console='', fail_flash=0, shows_record=True, wlan=True, joins=True,
                   record=SLOT_A.hex(), files=list(il.FIRE_OS_FILES), fdtfile='mediatek/mt8516-amazon-lidar.dtb',
                   table=il.LAYOUT, phone_vars={'version-bootloader': 'x'},
                   kaeru_vars={'unlock_status': 'true', 'product': 'LIDAR', 'partition-size:boot_a': '1000000'},
@@ -301,6 +313,44 @@ class Install(Base):
             self.assertIn(want, why)
         self.assertEqual(self.echo()['log'], [])
 
+    def test_a_system_image_cut_short(self):
+        why, _ = self.run_tool('--boot-a', self.dump, '--system', self.file('cut.ext4', ext4()[:-1024]))
+        self.assertIn('cut short', why)
+
+    def test_nothing_left_of_a_bad_download(self):
+        self.run_tool('--boot-a', self.dump, '--system', self.file('cut.gz', gzip.compress(os.urandom(4000))[:-900]))
+        self.assertFalse(os.path.exists(os.path.join(self.work, 'system.ext4.new')))
+
+    def test_a_file_named_like_a_switch(self):
+        self.file('-w', UBOOT)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.dir)
+        self.assertEqual(self.run_tool('--boot-a', self.dump, '--uboot=-w')[0], '')
+        flashed = [args[-1] for args in self.echo()['log'] if 'boot_a' in args and 'flash' in args]
+        self.assertEqual(flashed, [os.path.join(os.path.realpath(self.dir), '-w')])
+
+    def test_files_others_could_read(self):
+        if os.name != 'posix':
+            return
+        self.run_tool('--boot-a', self.dump, '--backup-only')
+        key = os.path.join(self.work, 'techo5-assistant.key')
+        with open(key, 'w') as f:
+            f.write('x')
+        folder = os.path.join(self.work, 'backup')
+        os.chmod(key, 0o644)
+        os.chmod(folder, 0o755)
+        self.assertEqual(self.run_tool('--boot-a', self.dump)[0], '')
+        self.assertEqual(os.stat(key).st_mode & 0o77, 0)
+        self.assertEqual(os.stat(folder).st_mode & 0o77, 0)
+
+    def test_damaged_checksums(self):
+        self.run_tool('--boot-a', self.dump, '--backup-only')
+        with open(os.path.join(self.work, 'backup', 'SHA256SUMS'), 'w') as f:
+            f.write('cut\n')
+        self.assertIn('SHA256SUMS is damaged', self.run_tool()[0])
+        self.assertEqual(self.echo()['writes'], [])
+
     def test_image_too_large_for_system_b(self):
         self.echo(uboot_vars={'version-bootloader': 'U-Boot 2026.10', 'partition-size:system_b': '0x100'})
         why, _ = self.run_tool('--boot-a', self.dump)
@@ -370,19 +420,19 @@ class FireOsSlot(Base):
         self.kept('has no EEPROM_MT7668.bin', files=['WIFI_RAM_CODE_MT7668.bin'])
 
     def test_record_not_shown(self):
-        self.kept('--backup-only', shows_record=False)
+        self.kept('did not show which slot', shows_record=False)
 
-    def test_record_not_shown_but_read_before(self):
-        misc = bytes(il.SLOT_AT) + SLOT_A
-        il.save_backup(self.work, {'misc.img': misc})
-        self.echo(shows_record=False)
-        self.assertEqual(self.run_tool('--boot-a', self.dump)[0], '')
+    def test_an_older_record_in_the_backup_does_not_count(self):
+        il.save_backup(self.work, {'misc.img': bytes(il.SLOT_AT) + SLOT_A})
+        self.kept('did not show which slot', shows_record=False)
 
     def test_record(self):
         self.assertEqual(il.slot_record(SLOT_A), ('a', True))
         self.assertEqual(il.slot_record(SLOT_B), ('b', True))
         self.assertEqual(il.slot_record(A_NOT_GOOD), ('a', False))
         self.assertEqual(il.slot_record(bytes.fromhex('00414242010fbe00')), ('b', True))  # a: out of tries
+        # b is out of tries and a has priority 0: a is not a slot that will start for good
+        self.assertEqual(il.slot_record(bytes.fromhex('0041424201800f00')), ('a', False))
         self.assertIsNone(il.slot_record(bytes(8)))
         self.assertIsNone(il.slot_record(bytes.fromhex('0041424201ffff00')))
         self.assertIsNone(il.slot_record(b''))
@@ -400,7 +450,7 @@ class Interrupted(Base):
         with mock.patch.object(il.Unit, 'select_b', side_effect=Fail('pulled')):
             self.run_tool('--boot-a', self.dump)
         self.assertEqual(self.echo()['env'].get('saved'), None)
-        self.echo(mode='off', hands=['uboot'], system_b='broken')
+        self.echo(mode='off', hands=['kaeru'], system_b='broken')
         self.assertEqual(self.run_tool()[0], '')
         self.assertEqual([w[1] for w in self.echo()['writes']], ['boot_a', 'system_b', 'system_b'])
 
@@ -424,6 +474,10 @@ class Interrupted(Base):
         self.assertIn("U-Boot's fastboot", out.getvalue())
         self.assertIn('HOW', out.getvalue())
 
+    def test_a_restart_that_did_not_happen(self):
+        self.echo(restarts=0)
+        self.assertIn('TECHO5 to start again', self.run_tool('--boot-a', self.dump)[0])
+
     def test_no_wi_fi_hardware(self):
         self.echo(wlan=False)
         self.assertIn('Wi-Fi hardware', self.run_tool('--boot-a', self.dump)[0])
@@ -441,7 +495,7 @@ class OnlyTwoPartitions(Base):
             self.assertFalse(ok(('flash', part, 'x')), part)
         for part in ('boot_a', 'system_a', 'misc', 'userdata', 'system'):
             self.assertFalse(ok(('-S', '64M', 'flash', part, 'x')), part)
-        for args in (('erase', 'boot_a'), ('erase', 'userdata'), ('format', 'system_b'), ('update', 'x'), ('flashall',),
+        for args in (('flash', 'boot_a', '-w'), ('-S', '64M', 'flash', 'system_b', '--slot=all'), ('erase', 'boot_a'), ('erase', 'userdata'), ('format', 'system_b'), ('update', 'x'), ('flashall',),
                      ('flashing', 'unlock'), ('flashing', 'lock'), ('set_active', 'b'), ('boot', 'x'), ('-w',),
                      ('oem', 'relock'), ('oem', 'flags', 'x'), ('oem', 'mem write 0 0'), ('oem', 'idme'),
                      ('oem', 'run:mmc write 0x44000000 0 1'), ('oem', 'run:saveenv; mmc erase 0 1'),
@@ -486,6 +540,11 @@ class OnlyTwoPartitions(Base):
             with self.assertRaisesRegex(Fail, 'without a checked copy'):
                 unit.flash('boot_a', self.uboot, sha)
             il.import_backup(self.work, self.dump)
+            self.echo(mode='kaeru')
+            with self.assertRaisesRegex(Fail, 'not known whether'):
+                unit.flash('boot_a', self.uboot, sha)
+            self.assertEqual(unit.which(), 'kaeru')
+            unit.check_same(sure=True)
             with self.assertRaisesRegex(Fail, 'changed since'):
                 unit.flash('boot_a', self.uboot, 'x')
             self.echo(mode='uboot')
@@ -495,6 +554,107 @@ class OnlyTwoPartitions(Base):
             with self.assertRaisesRegex(Fail, 'not in the fastboot'):
                 unit.flash('system_b', self.uboot, sha)
         self.assertEqual(self.echo()['writes'], [])
+
+
+class AnotherEcho(Base):
+    """A second Echo with the first one's folder."""
+
+    def swap(self, **changes):
+        self.assertEqual(self.run_tool('--boot-a', self.dump)[0], '')
+        self.echo(serial='G0TESTSERIAL0002', cid='cd' * 16, writes=[], typed=[], mode='off', hands=['kaeru'], **changes)
+
+    def test_never_restored(self):
+        self.swap()
+        for args in ((), ('--boot-a', self.dump)):
+            self.assertIn('not the Echo that', self.run_tool('--restore', *args, install=False)[0])
+        self.assertEqual(self.echo()['writes'], [])
+
+    def test_never_flashed(self):
+        self.swap()
+        il.save_state(self.work, {'uboot': il.hash_file(self.uboot)})
+        self.assertIn('not the Echo that', self.run_tool()[0])
+        self.assertEqual(self.echo()['writes'], [])
+
+    def test_its_running_techo5_is_left_alone(self):
+        self.swap()
+        self.echo(mode='techo5')
+        self.assertIn('not the one', self.run_tool()[0])
+        typed = '\n'.join(self.echo()['typed'])
+        for c in ('psk', 'wifi-set', 'reboot'):
+            self.assertNotIn(c, typed)
+
+    def test_not_known_is_asked_even_with_force(self):
+        il.import_backup(self.work, self.dump)
+        for args, install in (((), True), (('--restore',), False)):
+            why, _ = self.run_tool(*args, install=install)
+            self.assertIn('Is it this Echo\'s own copy?', why)
+        self.assertEqual(self.echo()['writes'], [])
+        with mock.patch.object(il, 'interactive', return_value=True), \
+                mock.patch.object(techo5lib, 'interactive', return_value=True), \
+                mock.patch('builtins.input', return_value='SAME'):
+            self.assertEqual(self.run_tool()[0], '')
+
+    def test_no_serial_number(self):
+        self.echo(serial='????????????')
+        self.assertEqual(self.run_tool('--boot-a', self.dump)[0], '')
+        self.echo(mode='off', hands=['kaeru'], writes=[])
+        self.assertIn('cannot tell', self.run_tool('--restore', install=False)[0])
+        self.assertEqual(self.echo()['writes'], [])
+
+    def test_only_a_hash_is_kept(self):
+        self.run_tool('--boot-a', self.dump)
+        with open(os.path.join(self.work, 'this-echo.json')) as f:
+            text = f.read()
+        self.assertEqual(sorted(json.loads(text)), ['chip', 'fastboot', 'salt'])
+        for plain in (SERIAL, 'ab' * 16, hashlib.sha256(SERIAL.encode()).hexdigest()):
+            self.assertNotIn(plain, text)
+
+    def test_a_damaged_mark_stops(self):
+        self.run_tool('--boot-a', self.dump, '--backup-only')
+        with open(os.path.join(self.work, 'this-echo.json'), 'w') as f:
+            f.write('{')
+        self.assertIn('damaged', self.run_tool()[0])
+        self.assertEqual(self.echo()['writes'], [])
+
+
+class SettingsStay(Base):
+    """After a finished install, nothing erases its settings without its own question."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.run_tool('--boot-a', self.dump)[0], '')
+        self.echo(writes=[])
+
+    def test_off_when_it_is_run_again(self):
+        self.echo(mode='off', hands=[])
+        self.assertIn('ERASES its settings', self.run_tool()[0])
+        self.assertEqual(self.echo()['writes'], [])
+
+    def test_slow_to_start(self):
+        with mock.patch.object(il.LidarConsole, 'run', side_effect=[None, None, 'techo5-lidar v1']):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(il.running(il.LidarConsole()))
+
+    def test_another_version(self):
+        self.system = self.file('newer.ext4', ext4() + b'newer')
+        self.assertIn('ERASES its settings', self.run_tool()[0])
+        self.assertEqual(self.echo()['writes'], [])
+
+    def test_another_version_when_told_to(self):
+        self.system = self.file('newer.ext4', ext4() + b'newer')
+        self.echo(mode='off', hands=['kaeru', 'uboot'])
+        with mock.patch.object(il, 'interactive', return_value=True), \
+                mock.patch.object(techo5lib, 'interactive', return_value=True), \
+                mock.patch('builtins.input', return_value='ERASE') as asked:
+            self.assertEqual(self.run_tool()[0], '')
+        self.assertEqual(asked.call_count, 1)
+        self.assertEqual(self.echo()['writes'], [['uboot', 'system_b']])
+
+    def test_a_techo5_the_folder_knows_nothing_of(self):
+        self.work = os.path.join(self.dir, 'new-folder')
+        self.echo(mode='off', hands=['kaeru', 'uboot'])
+        self.assertIn('ERASES its settings', self.run_tool('--boot-a', self.dump)[0])
+        self.assertEqual(self.echo()['writes'], [['kaeru', 'boot_a']])
 
 
 class Restore(Base):
@@ -524,10 +684,14 @@ class Dumps(Base):
         self.refused(STOCK[:-512], 'whole boot_a partition')
         self.refused(STOCK + b'\0', 'whole boot_a partition')
         self.refused(bytes(il.BOOT_SIZE), 'not an Android boot image')
-        self.refused(boot(b'Linux version', dtb=b'amzn,donut'), 'not Fire OS')
+        self.refused(boot(b'Linux version 4.4.22', dtb=b'amzn,donut'), 'not Fire OS')
         bad = bytearray(STOCK)
         bad[2048 + 512 + 60] ^= 0xFF
         self.refused(bytes(bad), 'damaged')
+        self.refused(boot(b'Linux version 4.4.22', ramdisk=b'\0' * 40), 'ramdisk is damaged')
+        self.refused(boot(b'Linux version 4.4.22', ramdisk=gzip.compress(b'x' * 400)[:-9]), 'ramdisk is cut short')
+        self.refused(boot(b'Linux version 4.4.22', dtb=fdt(b'amzn,lidar-pvt')[:-8]), 'device tree is cut short')
+        self.refused(boot(b'Linux version 4.4.22', dtb=b'\0' * 8 + fdt(b'amzn,lidar-pvt')), 'device tree is damaged')
 
     def test_another_echos_copy(self):
         self.run_tool('--boot-a', self.dump, '--backup-only')
@@ -540,7 +704,7 @@ class FakeDev:
 
     def __init__(self, boot_a=STOCK, record=SLOT_A, dies=None, lies=None):
         self.boot_a, self.record, self.dies, self.lies = boot_a, record, dies, lies
-        self.reads, self.wrote, self.seen = 0, [], set()
+        self.reads, self.wrote, self.seen, self.first = 0, [], set(), None
 
     def emmc_switch(self, part):
         assert part == 0
@@ -561,6 +725,9 @@ class FakeDev:
                 at = (n - first) * 512
                 block = disk[at:at + 512]
                 if n in self.seen and n == self.lies:
+                    return bytes(512)
+                if n == self.first and n not in self.seen:
+                    self.seen.add(n)
                     return bytes(512)
                 self.seen.add(n)
                 return block
@@ -585,7 +752,7 @@ class Brom(Base):
         self.read(dev)
         path = il.load_backup(self.work)
         self.assertEqual(il.hash_file(path), hashlib.sha256(STOCK).hexdigest())
-        self.assertEqual(il.saved_record(self.work), ('a', True))
+        self.assertTrue(os.path.exists(os.path.join(self.work, 'backup', 'misc.img')))
         self.assertEqual(dev.wrote, [])
         self.assertFalse(os.path.exists(path + '.part'))
         if os.name == 'posix':
@@ -624,6 +791,28 @@ class Brom(Base):
             self.read(FakeDev(lies=il.LAYOUT['boot_a'][0]))
         self.assertIsNone(il.load_backup(self.work))
 
+    def test_a_first_read_of_zeros(self):
+        """In a part no checksum covers: here a line at the very end of the partition's used part."""
+        at = il.LAYOUT['boot_a'][0] + 200
+        data = bytearray(STOCK)
+        data[200 * 512:200 * 512 + 9] = b'signature'
+        data[260 * 512:260 * 512 + 3] = b'end'
+        dev = FakeDev(boot_a=bytes(data))
+        dev.first = at
+        with self.assertRaisesRegex(Fail, 'two reads'):
+            self.read(dev)
+
+    def test_a_folder_with_a_copy_that_was_given(self):
+        il.import_backup(self.work, self.dump)
+        with self.assertRaisesRegex(Fail, 'given with --boot-a'):
+            self.read(FakeDev())
+
+    def test_a_copy_given_after_a_read_was_started(self):
+        with self.assertRaises(RuntimeError):
+            self.read(FakeDev(dies=9000))
+        with self.assertRaisesRegex(Fail, 'started over USB'):
+            il.import_backup(self.work, self.dump)
+
     def test_read_after_an_install(self):
         with self.assertRaisesRegex(Fail, 'holds U-Boot'):
             self.read(FakeDev(boot_a=UBOOT.ljust(il.BOOT_SIZE, b'\0')))
@@ -633,7 +822,7 @@ class Brom(Base):
         with self.assertRaisesRegex(Fail, 'not where'):
             self.read(FakeDev(), table=dict(il.LAYOUT, boot_a=(84993, 32768)))
 
-    def test_through_the_kit(self):
+    def kit(self):
         """The whole way: main, the kit's folder, its modules in a second Python."""
         kit = os.path.join(self.dir, 'kit')
         modules = os.path.join(kit, 'third_party', 'kamakiri', 'modules')
@@ -648,9 +837,24 @@ class Brom(Base):
                   b"def load_payload(dev): load_payload_file('../brom-payload/stage1/stage1.bin')\n")
         self.file('kit/third_party/kamakiri/modules/device.py',
                   b'import test_install_lidar as t\nclass Device(t.FakeDev):\n    def find(self): return self\n')
-        why, said = self.run_tool('--unlock-kit', kit)
+        return kit
+
+    def test_through_the_kit(self):
+        why, said = self.run_tool('--unlock-kit', self.kit())
         self.assertEqual(why, '')
         self.assertIn('healthy', said)
+
+    def test_backup_only_ties_the_folder_to_the_echo(self):
+        kit = self.kit()
+        self.assertEqual(self.run_tool('--unlock-kit', kit, '--backup-only', install=False)[0], '')
+        self.assertEqual(self.echo()['writes'], [])
+        # Another Echo, with the same partition table: neither checked again, nor installed on, nor restored.
+        self.echo(serial='G0TESTSERIAL0002')
+        for args, install in ((('--unlock-kit', kit, '--backup-only'), False), ((), True), (('--restore',), False)):
+            self.assertIn('not the Echo that', self.run_tool(*args, install=install)[0])
+        self.assertEqual(self.echo()['writes'], [])
+        self.echo(serial=SERIAL)
+        self.assertEqual(self.run_tool()[0], '')  # with no question: the folder knows this one
 
     def test_not_the_kit(self):
         self.assertIn('is not the unpacked', self.run_tool('--unlock-kit', self.dir)[0])
@@ -677,6 +881,27 @@ class Downloads(Base):
 
 
 class ConsoleFinding(unittest.TestCase):
+    def test_a_mac_with_other_devices_types_nothing(self):
+        with mock.patch.object(il, 'IS_MACOS', True), \
+                mock.patch.object(il, 'list_consoles', return_value=[('A', ''), ('B', '')]), \
+                mock.patch.object(il, 'console_exchange') as typed:
+            with self.assertRaisesRegex(Fail, 'more than one USB serial'):
+                il.LidarConsole().find()
+        typed.assert_not_called()
+
+    def test_modemmanager_with_the_guides_rule(self):
+        with open(os.path.join(HERE, '..', 'docs', 'install-lidar.md'), encoding='utf-8') as f:
+            rule = next(line for line in f if 'ID_MM_DEVICE_IGNORE' in line)
+        for text, problems, asked in ((rule, ['ModemManager is running'], 0), ('# ' + rule, ['ModemManager is running'], 1),
+                                      ('', ['ModemManager is running'], 1), (rule, ['dialout', 'ModemManager'], 1)):
+            with mock.patch.object(il.os.path, 'isdir', side_effect=lambda p: p == '/etc/udev/rules.d'), \
+                    mock.patch.object(il.os, 'listdir', return_value=['72-lidar.rules']), \
+                    mock.patch('builtins.open', mock.mock_open(read_data=text)), \
+                    mock.patch.object(il, 'serial_access_problems', return_value=problems), \
+                    mock.patch.object(il, 'check_serial_access') as ask:
+                il.check_console_access()
+            self.assertEqual(ask.call_count, asked, (text, problems))
+
     def test_two_echos(self):
         with mock.patch.object(il, 'list_consoles', return_value=[('A', ''), ('B', '')]), \
                 mock.patch.object(il, 'console_exchange', return_value='IS-THE-UNIT'):

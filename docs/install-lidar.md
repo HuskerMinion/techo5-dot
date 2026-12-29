@@ -26,14 +26,13 @@ firmware and speaker tuning from Fire OS each time it starts, so Fire OS has to 
 - A Wi-Fi network with a WPA2 password.
 - Home Assistant with the ESPHome integration. It's built in.
 
-Is it really unlocked? Hold the Action button while you plug the power in, until the ring is green. Then run
-`fastboot getvar unlock_status`. Only `unlock_status: true` counts.
-
 ## Step 1: Connect USB to the board
 
 If your wires from the unlock are still on, go to step 2.
 
-Unplug the Echo's power first. The pads are in a small block next to the amplifier's flat cable.
+Unplug the power adapter **and** the USB cable first. Do that every time you touch, move or remove a wire.
+
+The pads are in a small block next to the amplifier's flat cable.
 [This drawing](https://github.com/LeagueRaINi/lidar-mainline/blob/main/docs/test-points.svg) shows which is which.
 
 | Pad | Wire | Usual color |
@@ -52,6 +51,9 @@ meter.
 You can solder the wires, or print
 [LeagueRaINi's pogo-pin jig](https://github.com/LeagueRaINi/lidar-mainline/tree/main/pogo-jig). I haven't tried the
 jig. Keep the wires short, and plug the cable straight into the computer.
+
+Fix the wires so they stay put by themselves. Don't hold them by hand: the power is on for a long time, and you need
+your hands for the buttons.
 
 ## Step 2: Set up your computer
 
@@ -83,6 +85,9 @@ sudo usermod -aG plugdev,dialout "$USER"
 
 Log out and back in. On Arch there's no `dialout` group, so use `uucp` in both places.
 
+Is it really unlocked? With the wires on, hold the Action button while you plug the power in, until the ring is
+green. Then run `fastboot getvar unlock_status`. Only `unlock_status: true` counts.
+
 ## Step 3: Save your way back
 
 The install replaces one part of Fire OS, called `boot_a`. A copy of your own `boot_a` is the only way back, so the
@@ -102,10 +107,15 @@ When it says it's waiting for the device:
 
 1. Hold the Action button and plug the power in.
 2. Let go when it says it found the device.
-3. It asks whether a short is attached. If you needed one for the unlock, take it off now. Press Enter.
-4. Wait until it says `boot_a is saved and checked`. Then unplug the power.
+3. It asks about a short. You don't need one here, so press Enter.
+4. Wait until it says `boot_a is safe`. Then unplug the power, hold the Action button and plug it back in, until the
+   ring is green. The installer notes which Echo the copy is from, so it can't end up on another one.
+5. When it says so, unplug the power.
 
-The copy is in `lidar-work/backup`. Put a second copy of that folder somewhere safe.
+Did you use a short for the unlock? Take it off before you start, with the power and USB unplugged.
+
+The copy is in `lidar-work/backup`. Put a second copy of the whole `lidar-work` folder somewhere safe, and keep it
+private. On Windows, keep it inside your own user folder, so other accounts can't read it.
 
 This step also checks that Fire OS runs from slot A. If it runs from slot B, the installer stops here, because the
 install would erase it.
@@ -113,17 +123,19 @@ install would erase it.
 **On macOS** the unlock has no instructions, and I haven't tried this step there. Do it on Windows or Linux, then
 move the `lidar-work` folder over.
 
-**Already have a copy of your `boot_a`?** Skip this step, and add `--boot-a <your file>` in step 4.
+**Already have a copy of your `boot_a`?** Skip this step, and add `--boot-a <your file>` in step 4. Make sure it's
+from this same Echo. Slot A is then only checked in step 4, after U-Boot is written. If the installer stops there,
+you have to [go back](#going-back-to-fire-os).
 
 ## Step 4: Install TECHO5
 
-Unplug every other fastboot device from the computer. Then run:
+Unplug every other fastboot device from the computer. On macOS, unplug other USB serial devices too. Then run:
 
 ```
 python3 tools/install-lidar.py --wifi "My network"
 ```
 
-It asks what to call the Echo, for your Wi-Fi password, and once more before it writes. Then follow it:
+It asks what to call the Echo and for your Wi-Fi password. Before it writes, you type `INSTALL`. Then follow it:
 
 1. When it says to, unplug the power, **hold the Action button** and plug the power back in. Hold it for about
    15 seconds, until the ring is green. The installer writes U-Boot, the program that starts TECHO5.
@@ -132,7 +144,8 @@ It asks what to call the Echo, for your Wi-Fi password, and once more before it 
 3. It checks Fire OS once more and writes TECHO5. This takes a few minutes, because USB is slow on this Echo.
 4. TECHO5 starts. The installer sets up Wi-Fi over USB and restarts the Echo once.
 
-If anything interrupts it, run the same command again. It goes on from where it was.
+If anything interrupts it, run the same command again. It goes on from where it was. It asks for the Action button
+again, because that's how it knows it's the same Echo.
 
 Already have a TECHO5 device on that Wi-Fi? Use `--wifi-from <its address>` instead of `--wifi`, and you don't type
 the password. That device needs SSH switched on, with your SSH key.
@@ -144,7 +157,8 @@ The installer ends with the Echo's address. Its key is in `lidar-work/techo5-ass
 In Home Assistant, go to **Settings → Devices & services → Add integration → ESPHome**. Enter the address as the host
 and `6053` as the port, then paste in the key from the file.
 
-Now unplug the power, take the wires off and put the Echo back together. It doesn't need USB any more.
+Now unplug the power and the USB cable. Then take the wires off and put the Echo back together.
+It doesn't need USB any more.
 
 Music, wake words and the rest are in [Setting it up](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md).
 
@@ -160,20 +174,20 @@ Bluetooth audio and the 3.5 mm jack haven't been tried. The speaker pops once af
 
 Updates come through Home Assistant. Slot B has room for two copies of TECHO5, so a new version goes beside the old
 one, and Fire OS isn't touched. Running the installer again also puts a newer version on, but it erases your
-settings.
+settings. It asks first, and you have to type `ERASE`.
 
 ## Going back to Fire OS
 
 **Nobody has tried this yet.** It should work, because the install changes nothing else that Fire OS needs.
 
-Connect the USB wires again and run:
+Connect the USB wires again, with the power unplugged, and run:
 
 ```
 python3 tools/install-lidar.py --restore
 ```
 
-Hold the Action button while you plug the power in, as in step 4. The installer writes your own `boot_a` back, and
-the Echo starts Fire OS.
+Type `RESTORE` when it asks. Then hold the Action button while you plug the power in, as in step 4.
+The installer writes your own `boot_a` back, and the Echo starts Fire OS.
 
 Keep it off Wi-Fi under Fire OS if you want TECHO5 back later. A Fire OS update goes into slot B, and it could undo
 the unlock.
@@ -192,10 +206,13 @@ save it.
 | `has not marked slot A as started well` | Start Fire OS once and leave it on for ten minutes. If the installer already wrote `boot_a`, [go back](#going-back-to-fire-os) first. |
 | `This user may not open the Echo's USB` | Add the udev rules from [step 2](#step-2-set-up-your-computer), then plug the USB cable in again. |
 | `more than one fastboot device` | Unplug the others. |
+| `this is not the Echo that` ... `is for` | This folder belongs to another Echo. Use that Echo's own folder with `--work`. |
+| `The installer cannot tell whether the copy` | Type `SAME` only if the copy is from this Echo. If you aren't sure, stop. |
+| `Writing it again ERASES its settings` | Only type `ERASE` if you want to start over. |
 | `the Echo did not show up on USB in time` | Check the three wires. On Windows, check the driver too. |
 | The Echo starts Fire OS after U-Boot was written | It runs from slot B. [Go back](#going-back-to-fire-os). |
-| `writing system_b failed` | Hold Volume Up while you plug the power in, and run it again. |
-| `did not get an address on Wi-Fi` | Check the name and password, and run it again. It goes straight to that step. |
+| `writing system_b failed` | Run it again, and hold the Action button when it says so. |
+| `did not get an address on Wi-Fi` | Check the name and password, and run it again. Leave the Echo on. It goes straight to that step. |
 | Nothing starts any more | Hold the Action button while you plug the power in. That fastboot isn't touched by the install. Then run the installer again, or go back. |
 
 Installing on more than one Echo? Give each its own folder with `--work <folder>`, so their copies don't get mixed

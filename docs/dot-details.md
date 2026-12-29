@@ -209,8 +209,12 @@ The first is for a new install, the second for an Echo already on TECHO5, and th
 An Echo on 6.1 stays on it when you run `update-boot.py` without either flag.
 
 Tested on one unit: Wi-Fi, Home Assistant, the wake word and answers, the speaker, the light ring, the
-buttons and mute. Not tested: the headphone jack and AirPlay 2. Bluetooth is off on 6.1: this kernel has its own
-Bluetooth driver, and ours beside it stops Wi-Fi. For Bluetooth, stay on 3.18. More is in
+buttons, mute, a phone playing over Bluetooth, and the Bluetooth proxy. Not tested: the headphone jack, AirPlay 2,
+a Bluetooth speaker, and proxy connections to devices.
+
+Bluetooth needs the 6.1 kernel from a release after dot-v1.0.119. With an older 6.1 kernel it stays off. Home
+Assistant's updates don't change the kernel, so if you're already on 6.1, run the second command once more.
+If a phone you paired on 3.18 doesn't connect, pair it again. More is in
 [hardware-radar.md](hardware-radar.md#linux-61-optional).
 
 ## Changing Wi-Fi

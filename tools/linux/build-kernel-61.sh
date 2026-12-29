@@ -62,7 +62,7 @@ if [ -n "$SRC_TARBALL" ]; then
 	cat > "$tmp/$top/techo5/README" <<EOT
 The Echo 2nd gen's (radar) Linux 6.1 kernel in TECHO5 Dot releases (techo5-dot-kernel-61-radar.zImage-dtb).
 
-Source: LibreEcho-Linux (GPL-2.0), $REPO, commit $COMMIT, unchanged, in
+Source: LibreEcho-Linux (GPL-2.0), $REPO, commit $COMMIT, in
 LibreEcho-Linux-$COMMIT/, with the patches in kernel-61-patches applied on top. Configuration: its mt8163_arm32_defconfig merged with kernel-61-radar.fragment;
 device tree libreecho-radar-puffin.dtb appended in a 64 KiB slot. build-kernel-61.sh is the script that
 builds it.

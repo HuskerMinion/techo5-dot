@@ -128,11 +128,23 @@ crossover itself, so the 3.18 filter controls are skipped. The Wi-Fi driver read
 `/lib/firmware`, which the initramfs and `boot.sh` link from the vendor partition.
 
 Tested on one unit, 2026-10-25: Wi-Fi, Home Assistant, the wake word and answers, the speaker, the
-light ring, the buttons and the mute (button and Home Assistant). Bluetooth is off on 6.1:
-the kernel has a Bluetooth driver of its own on `/dev/stpbt`, and with `btbridge` there too the chip
-stops answering and Wi-Fi goes with it (seen on a unit, 2026-12-28), so `techo5-bt` leaves it alone.
-Not yet tested on 6.1:
-the headphone jack, AirPlay 2. The Echo Dot 2nd gen doesn't run on this kernel yet: it needs its own
+light ring, the buttons and the mute (button and Home Assistant).
+
+Bluetooth on 6.1 goes through the kernel's own `hci0`, without `btbridge`. The chip may be opened only
+once: with `btbridge` on `/dev/stpbt` too it stops answering, and Wi-Fi goes with it (seen on a unit,
+2026-12-28). `tools/linux/kernel-61-patches` corrects what `btbridge` corrects on 3.18:
+
+- The firmware leaves the LE commands out of its list of supported commands. Without them the kernel asks
+  for no advertising reports, and the proxy hears nothing.
+- The unit's own Bluetooth address is set at every power-on.
+- A paired phone's connection is accepted as peripheral, because the controller doesn't switch roles.
+
+The patched kernel has the module parameter `techo5_hci`. On a 6.1 kernel without it, `techo5-bt` leaves
+Bluetooth off. Tested on one unit, 2026-12-29: a phone paired and played, it reconnected by itself, and the
+proxy heard about 10 adverts a second, as on 3.18, with Wi-Fi up.
+
+Not yet tested on 6.1: the headphone jack, AirPlay 2, a Bluetooth speaker, proxy connections, and a phone's
+pairing made on 3.18. The Echo Dot 2nd gen doesn't run on this kernel yet: it needs its own
 device tree.
 
 ## Unlock and USB

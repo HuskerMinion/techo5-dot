@@ -1,0 +1,56 @@
+usb: musb: mediatek: take maximum-speed from the device tree
+
+musb_start() turns high speed on unless the glue's config says full speed, and
+the MediaTek glue's config is a constant that never says it. Read the standard
+maximum-speed property into a copy of that config, and set it to full speed for
+the Echo Plus 2nd gen: its USB is only on test pads under the base, and over
+wires held there high speed fails with error -71.
+
+A device tree without the property behaves as before.
+
+SPDX-License-Identifier: GPL-2.0
+
+--- a/arch/arm64/boot/dts/mediatek/mt8516-amazon-lidar.dts
++++ b/arch/arm64/boot/dts/mediatek/mt8516-amazon-lidar.dts
+@@ -583,6 +583,8 @@
+ 
+ &usb0 {
+ 	dr_mode = "peripheral";
++	/* Test pads only, reached with hand-held wires: high speed fails there (error -71) */
++	maximum-speed = "full-speed";
+ 	status = "okay";
+ };
+ 
+--- a/drivers/usb/musb/mediatek.c
++++ b/drivers/usb/musb/mediatek.c
+@@ -13,6 +13,7 @@
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
++#include <linux/usb/ch9.h>
+ #include <linux/usb/role.h>
+ #include <linux/usb/usb_phy_generic.h>
+ #include "musb_core.h"
+@@ -400,6 +401,7 @@
+ static int mtk_musb_probe(struct platform_device *pdev)
+ {
+ 	struct musb_hdrc_platform_data *pdata;
++	struct musb_hdrc_config *config;
+ 	struct mtk_glue *glue;
+ 	struct platform_device_info pinfo;
+ 	struct device *dev = &pdev->dev;
+@@ -424,7 +426,13 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	pdata->config = &mtk_musb_hdrc_config;
++	config = devm_kmemdup(dev, &mtk_musb_hdrc_config, sizeof(*config), GFP_KERNEL);
++	if (!config)
++		return -ENOMEM;
++
++	/* musb_start() leaves high speed off for a "full-speed" port */
++	config->maximum_speed = usb_get_maximum_speed(dev);
++	pdata->config = config;
+ 	pdata->platform_ops = &mtk_musb_ops;
+ 	pdata->mode = usb_get_dr_mode(dev);
+ 

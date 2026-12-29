@@ -24,6 +24,21 @@ bm() { _bm_t=$1; shift; { sleep "$_bm_t" & } | timeout "$_bm_t" btmgmt "$@"; }
 # with, however it ends.
 trap 'touch /run/techo5/bt-settled' EXIT
 
+# LibreEcho's 6.1 kernel (the Echo 2nd gen) has a Bluetooth device of its own on the same driver. With
+# btbridge on /dev/stpbt too, the chip is opened twice: 2 s later it stops answering, the driver's
+# reset of it fails, and Wi-Fi goes with it (techo5-dot#211, seen on a unit 2026-12-28). So only the
+# kernel's hci0 is used there, and only on a kernel with TECHO5's patch (kernel-61-patches), which says so
+# in the techo5_hci parameter: without it hci0 has the chip's own address and hears no LE advertising
+# (seen on a unit 2026-12-29), and Bluetooth stays off. A bridge's own hci0 is not under stpbt.
+STP_HCI=
+case $(readlink -f /sys/class/bluetooth/hci0 2>/dev/null) in
+*/stpbt/*)
+	[ "$(cat /sys/module/*/parameters/techo5_hci 2>/dev/null)" = Y ] ||
+		{ say "the kernel has its own Bluetooth on this chip; Bluetooth stays off to keep Wi-Fi"; exit 0; }
+	TECHO5_BT_NATIVE=1 STP_HCI=1
+	;;
+esac
+
 # TECHO5_BT_NATIVE (the Echo Pop on TECHO5's 6.18 kernel): the controller is the kernel's own hci0
 # (btmtksdio), so there is no /dev/stpbt, no btbridge and no /dev/vhci.
 if [ -n "$TECHO5_BT_NATIVE" ]; then
@@ -31,13 +46,6 @@ if [ -n "$TECHO5_BT_NATIVE" ]; then
 else
 	[ -e /dev/vhci ] || { say "no /dev/vhci (kernel without Bluetooth); skipping"; exit 0; }
 	[ -x /usr/local/bin/btbridge ] || { say "no btbridge in this slot"; exit 0; }
-	# LibreEcho's 6.1 kernel (the Echo 2nd gen) has a Bluetooth device of its own on the same driver. With
-	# btbridge on /dev/stpbt too, the chip is opened twice: 2 s later it stops answering, the driver's
-	# reset of it fails, and Wi-Fi goes with it (techo5-dot#211, seen on a unit 2026-12-28; with this
-	# script left out Wi-Fi stayed up). So no Bluetooth on that kernel. A bridge's own hci0 is not under stpbt.
-	case $(readlink -f /sys/class/bluetooth/hci0 2>/dev/null) in
-	*/stpbt/*) say "the kernel has its own Bluetooth on this chip; Bluetooth stays off to keep Wi-Fi"; exit 0;;
-	esac
 fi
 BLUETOOTHD=$(command -v bluetoothd || echo /usr/lib/bluetooth/bluetoothd)
 [ -x "$BLUETOOTHD" ] || { say "no bluetoothd in this slot"; exit 0; }
@@ -135,6 +143,11 @@ if [ -n "$TECHO5_BT_NATIVE" ]; then
 	# running when hci0 appears, and mgmt opened during it left hci0 out of mgmt's index list for good: so
 	# nothing talks mgmt for 3 s, and if mgmt still does not list hci0 the SDIO function is bound again once.
 	sleep 3
+	# The 6.1 driver leaves its first setup to the first power-on, and mgmt lists hci0 only after it.
+	if [ -n "$STP_HCI" ]; then
+		n=0
+		while [ $n -lt 3 ] && ! bm 15 -i hci0 power on 2>/dev/null | grep -q 'complete'; do sleep 2; n=$((n + 1)); done
+	fi
 	bt_listed() { n=0; while [ $n -lt 10 ]; do bm 3 info 2>/dev/null | grep -q '^hci0:' && return 0; sleep 1; n=$((n + 1)); done; return 1; }
 	if ! bt_listed; then
 		f=$(basename "$(readlink -f /sys/class/bluetooth/hci0/device 2>/dev/null)")
@@ -221,8 +234,9 @@ EXPERIMENTAL=
 # them on as it takes the adapter unless its config says off, so here it does. Turned off again later while
 # hci0 is powered, the kernel would only clear its flag and tell the controller nothing
 # (hci_write_sc_support_sync), so hci0 is off when bluetoothd starts and the check below works with it off.
+# Not on the Echo 2nd gen, whose controller keeps the setting Home Assistant has, as on 3.18.
 CONF=
-if [ -n "$TECHO5_BT_NATIVE" ]; then
+if [ -n "$TECHO5_BT_NATIVE" ] && [ -z "$STP_HCI" ]; then
 	sed 's/^#SecureConnections = on$/SecureConnections = off/' /etc/bluetooth/main.conf > /run/techo5-bt-main.conf
 	if grep -q '^SecureConnections = off$' /run/techo5-bt-main.conf; then
 		CONF="-f /run/techo5-bt-main.conf"
@@ -255,7 +269,7 @@ sleep 1
 bm 5 power on > /dev/null 2>&1
 # Secure connections checked (bluetoothd set them off above, with hci0 off), and turned off once more,
 # with hci0 off, if they are on.
-if [ -n "$TECHO5_BT_NATIVE" ]; then
+if [ -n "$TECHO5_BT_NATIVE" ] && [ -z "$STP_HCI" ]; then
 	sleep 2
 	if bm 3 info 2>/dev/null | grep -q "current settings:.*secure-conn"; then
 		bm 5 power off > /dev/null 2>&1

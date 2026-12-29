@@ -39,6 +39,8 @@ Unplug the Dot. The test pads are under the base. Solder:
 
 **Leave the red 5 V wire off.**
 
+TM1 and TM3 are both ground, so either one works for the black wire. The adapter below uses TM3.
+
 Or skip the soldering with our 3D-printable
 [pogo-pin USB adapter](https://makerworld.com/en/models/3908421-echo-dot-3rd-gen-2018-09-usb-pogo-pin-adapter).
 It fits both the 2018 and the 2019 Dot 3, and we've used it on both. It takes three P100-J pins. With the

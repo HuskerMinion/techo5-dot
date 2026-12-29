@@ -6,8 +6,10 @@
 #
 #   tools/linux/build-kernel-61.sh [-o DIR] [--source-tarball FILE]
 #
+# The patches in kernel-61-patches go on top: Bluetooth through the kernel's own driver (techo5-dot#211).
+#
 # --source-tarball FILE also writes the kernel's complete corresponding source: LibreEcho-Linux at the
-# pinned commit (git archive), with this script and the config fragment under techo5/, for the release
+# pinned commit (git archive), with this script, the patches and the config fragment under techo5/, for the release
 # to carry beside the binary (GPL-2.0). With --source-only it writes only that, with no compiler needed.
 #
 # Output: DIR/techo5-dot-kernel-61-radar.zImage-dtb, the zImage with the Echo 2nd gen's (EVT) device
@@ -44,7 +46,8 @@ if [ ! -d "$WORK/src/.git" ]; then
 	git -C "$WORK/src" remote add origin "$REPO"
 fi
 git -C "$WORK/src" fetch -q --depth 1 origin "$COMMIT"
-git -C "$WORK/src" checkout -q --detach FETCH_HEAD
+# -f: the tree is this script's own, and an earlier run left its patches in it.
+git -C "$WORK/src" checkout -q -f --detach FETCH_HEAD
 [ "$(git -C "$WORK/src" rev-parse HEAD)" = "$COMMIT" ] || { echo "not $COMMIT" >&2; exit 1; }
 
 # The complete corresponding source: the pinned tree as git has it, and what this build adds to it.
@@ -54,12 +57,13 @@ if [ -n "$SRC_TARBALL" ]; then
 	trap 'rm -rf "$tmp"' EXIT
 	git -C "$WORK/src" archive --format=tar --prefix="$top/LibreEcho-Linux-$COMMIT/" "$COMMIT" > "$tmp/src.tar"
 	mkdir -p "$tmp/$top/techo5"
-	cp "$ROOT/tools/linux/build-kernel-61.sh" "$ROOT/tools/linux/kernel-61-radar.fragment" "$tmp/$top/techo5/"
+	cp -r "$ROOT/tools/linux/build-kernel-61.sh" "$ROOT/tools/linux/kernel-61-radar.fragment" \
+		"$ROOT/tools/linux/kernel-61-patches" "$tmp/$top/techo5/"
 	cat > "$tmp/$top/techo5/README" <<EOT
 The Echo 2nd gen's (radar) Linux 6.1 kernel in TECHO5 Dot releases (techo5-dot-kernel-61-radar.zImage-dtb).
 
-Source: LibreEcho-Linux (GPL-2.0), $REPO, commit $COMMIT, unchanged, in
-LibreEcho-Linux-$COMMIT/. Configuration: its mt8163_arm32_defconfig merged with kernel-61-radar.fragment;
+Source: LibreEcho-Linux (GPL-2.0), $REPO, commit $COMMIT, in
+LibreEcho-Linux-$COMMIT/, with the patches in kernel-61-patches applied on top. Configuration: its mt8163_arm32_defconfig merged with kernel-61-radar.fragment;
 device tree libreecho-radar-puffin.dtb appended in a 64 KiB slot. build-kernel-61.sh is the script that
 builds it.
 EOT
@@ -69,6 +73,10 @@ EOT
 	sha256sum "$SRC_TARBALL"
 	[ "$SRC_ONLY" = 0 ] || exit 0
 fi
+
+for p in "$ROOT"/tools/linux/kernel-61-patches/*.patch; do
+	git -C "$WORK/src" apply "$p" || { echo "$(basename "$p") does not apply" >&2; exit 1; }
+done
 
 K=$WORK/out
 mk() { make -s -C "$WORK/src" O="$K" ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" LD="${CROSS_COMPILE}ld.bfd" "$@"; }

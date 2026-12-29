@@ -126,7 +126,7 @@ What works:
 - Voice with Home Assistant and all seven microphones
 - Wi-Fi and Bluetooth, with a phone playing to it
 - The buttons, light ring and light sensor
-- Optional Linux 6.1 from [LibreEcho](https://github.com/aslater3/LibreEcho-Linux) ([how](docs/dot-details.md#linux-61-on-the-echo-2nd-gen)). Bluetooth is off on it, and the headphone jack isn't tested there yet.
+- Optional Linux 6.1 from [LibreEcho](https://github.com/aslater3/LibreEcho-Linux) ([how](docs/dot-details.md#linux-61-on-the-echo-2nd-gen)). Bluetooth works on it with the kernel in releases after dot-v1.0.119. The headphone jack isn't tested there yet.
 
 What's different: USB is only on pads inside the case, so you open it and solder.
 
@@ -404,7 +404,7 @@ About the same, not faster. By Linux's own clock, the Dot is on Wi-Fi at 21 s an
 - [docs/building.md](docs/building.md): building the kernel, modules, `wpa_supplicant`, `bluez-alsa`, the daemon and the root filesystems yourself.
 - `tools/`: the device installers (`install-dot.py`, `install-crumpet.py`, `install-cannoli.py`, `install-brownie.py`, `install-ganache.py`, `install-laser.py`, `install-churro.py`), plus `cannoli-boot-default.py`, `set-wifi.py`, `update-boot.py` and `backup-dot.py`.
 - `tools/linux/`: initramfs, root filesystem overlays, slot tool, firewall, kernel, and build scripts and patches for `cannoli_hwfixup`, `wpa_supplicant` and `bluez-alsa`.
-- `hardware/laser/`: a printable pogo-pin plug for the Echo 4th gen's USB pads.
+- `hardware/laser/`: two printable plugs for the Echo 4th gen's USB pads, for pogo pins or jumper wires.
 - `cmd/wmtup`: Wi-Fi chip bring-up without Android, for the Dot 2 and Echo 2.
 - `cmd/ubiblock`: UBI block management and volume updates, for the Dot 5.
 - Daemon source: [TECHO5](https://github.com/HuskerMinion/techo5), branch `main`, built with `-tags dot`. Other targets use:

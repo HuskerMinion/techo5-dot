@@ -1,0 +1,140 @@
+From: HuskerMinion <28571744+HuskerMinion@users.noreply.github.com>
+Subject: [PATCH] mt8163 stpbt: hci0 with the unit's address, LE advertising and paired phones
+
+The MT8163's Bluetooth through the kernel's own HCI device, as TECHO5's btbridge makes it work on the
+3.18 kernel: the LE commands the firmware leaves out of its supported commands, without which the
+kernel asks for no advertising report; the vendor command for the address, at every power-on; and a
+paired phone's connection accepted as peripheral, since the controller does not switch roles. The
+three log lines for every packet become debug ones. The parameter techo5_hci tells userspace.
+
+https://github.com/HuskerMinion/techo5-dot/issues/211
+---
+diff --git a/drivers/misc/mediatek/mt8163-connectivity/conn_soc/common/linux/pub/stp_chrdev_bt.c b/drivers/misc/mediatek/mt8163-connectivity/conn_soc/common/linux/pub/stp_chrdev_bt.c
+index 36d6a13eb..888fec910 100644
+--- a/drivers/misc/mediatek/mt8163-connectivity/conn_soc/common/linux/pub/stp_chrdev_bt.c
++++ b/drivers/misc/mediatek/mt8163-connectivity/conn_soc/common/linux/pub/stp_chrdev_bt.c
+@@ -134,6 +134,74 @@ static struct mtk_hci mtk_hci;
+ 
+ static void mtk_bt_hci_receive(const UINT8 *data, INT32 size);
+ 
++/*
++ * TECHO5: what this controller gets wrong, as its btbridge corrects it on the 3.18 kernel. The
++ * parameter says so to userspace, which leaves hci0 alone on a kernel without it.
++ */
++static bool techo5_hci = true;
++module_param(techo5_hci, bool, 0444);
++MODULE_PARM_DESC(techo5_hci, "hci0 has a settable address and reports LE advertising");
++
++/*
++ * The firmware runs the LE commands but leaves octets 25 to 28 of its Read Local Supported Commands
++ * reply empty. The kernel builds the LE event mask from them: without them it asks for no advertising
++ * report and no LE connection event, and every LE scan comes back empty. Only a reply with all four
++ * octets zero is touched. @evt is the event, from its code on.
++ */
++static void mtk_bt_fix_commands(UINT8 *evt, INT32 len)
++{
++	static const UINT8 le_cmds[4] = { 0xf7, 0xff, 0xff, 0x7f };
++	/* 0e plen ncmd 02 10 status, then 64 octets of commands */
++	UINT8 *le = evt + 6 + 25;
++
++	if (len < 6 + 64 || evt[0] != HCI_EV_CMD_COMPLETE || evt[3] != 0x02 || evt[4] != 0x10 || evt[5])
++		return;
++	if (memchr_inv(le, 0, sizeof(le_cmds)))
++		return;
++	memcpy(le, le_cmds, sizeof(le_cmds));
++}
++
++/*
++ * Accept Connection Request asking to become central: the controller does not switch, and the link is
++ * left unable to authenticate, so no paired phone could connect to play. Accepted as peripheral it is
++ * encrypted at once. Connections the device opens itself are untouched.
++ */
++static int mtk_bt_accept_as_peripheral(struct sk_buff *skb)
++{
++	/* opcode (09 04), length 7, bdaddr[6], role */
++	if (skb->len != 10 || skb->data[0] != 0x09 || skb->data[1] != 0x04 || skb->data[9] != 0x00)
++		return 0;
++	/* The core keeps a clone of the command: the data is copied before it is changed. */
++	if (skb_cow(skb, 1))
++		return -ENOMEM;
++	skb->data[9] = 0x01;
++	return 0;
++}
++
++/* MediaTek's vendor Set_BD_ADDR. */
++static int mtk_bt_hci_set_bdaddr(struct hci_dev *hdev, const bdaddr_t *bdaddr)
++{
++	struct sk_buff *skb = __hci_cmd_sync(hdev, 0xfc1a, sizeof(*bdaddr), bdaddr, HCI_INIT_TIMEOUT);
++
++	if (IS_ERR(skb))
++		return PTR_ERR(skb);
++	kfree_skb(skb);
++	return 0;
++}
++
++/* Runs at every power-on (HCI_QUIRK_NON_PERSISTENT_SETUP): the chip forgets the address when it is off. */
++static int mtk_bt_hci_setup(struct hci_dev *hdev)
++{
++	int err;
++
++	if (!bacmp(&hdev->public_addr, BDADDR_ANY))
++		return 0;
++	err = mtk_bt_hci_set_bdaddr(hdev, &hdev->public_addr);
++	if (err)
++		bt_dev_err(hdev, "setting the address failed (%d)", err);
++	return err;
++}
++
+ static int mtk_bt_hci_open(struct hci_dev *hdev)
+ {
+ 	int result;
+@@ -190,10 +258,10 @@ static void mtk_bt_hci_work(struct work_struct *work)
+ 
+ 		skb_push(skb, 1);
+ 		skb->data[0] = pkt_type;
+-		pr_info("ECHO_BT_HCI_TX: type=0x%02x len=%u\n", pkt_type, skb->len);
++		pr_debug("ECHO_BT_HCI_TX: type=0x%02x len=%u\n", pkt_type, skb->len);
+ 		result = mtk_wcn_stp_send_data(skb->data, skb->len,
+ 					       BT_TASK_INDX);
+-		pr_info("ECHO_BT_HCI_TX: result=%d\n", result);
++		pr_debug("ECHO_BT_HCI_TX: result=%d\n", result);
+ 		if (result <= 0) {
+ 			hci->hdev->stat.err_tx++;
+ 			skb_pull(skb, 1);
+@@ -213,6 +281,8 @@ static int mtk_bt_hci_send(struct hci_dev *hdev, struct sk_buff *skb)
+ 
+ 	switch (bt_cb(skb)->pkt_type) {
+ 	case HCI_COMMAND_PKT:
++		if (mtk_bt_accept_as_peripheral(skb))
++			return -ENOMEM;
+ 		hdev->stat.cmd_tx++;
+ 		break;
+ 	case HCI_ACLDATA_PKT:
+@@ -243,7 +313,7 @@ static void mtk_bt_hci_receive(const UINT8 *data, INT32 size)
+ 
+ 	if (!mtk_hci.hdev || size <= 0)
+ 		return;
+-	pr_info("ECHO_BT_HCI_RX: size=%d type=0x%02x\n", size, data[0]);
++	pr_debug("ECHO_BT_HCI_RX: size=%d type=0x%02x\n", size, data[0]);
+ 
+ 	/* The STP transport delivers a complete HCI frame whose first byte is
+ 	 * the packet type (command/ACL/SCO/event).  Modern kernels removed
+@@ -258,6 +328,8 @@ static void mtk_bt_hci_receive(const UINT8 *data, INT32 size)
+ 	}
+ 	bt_cb(skb)->pkt_type = data[0];
+ 	memcpy(skb_put(skb, size - 1), data + 1, size - 1);
++	if (data[0] == HCI_EVENT_PKT)
++		mtk_bt_fix_commands(skb->data, size - 1);
+ 	skb->dev = (void *)mtk_hci.hdev;
+ 
+ 	result = hci_recv_frame(mtk_hci.hdev, skb);
+@@ -281,6 +353,9 @@ static int mtk_bt_hci_init(void)
+ 	 * a non-success status for Read Local Extended Features.  Those optional
+ 	 * pages are not needed for the BR/EDR transport used by this board. */
+ 	set_bit(HCI_QUIRK_BROKEN_LOCAL_EXT_FEATURES_PAGE_2, &mtk_hci.hdev->quirks);
++	set_bit(HCI_QUIRK_NON_PERSISTENT_SETUP, &mtk_hci.hdev->quirks);
++	mtk_hci.hdev->setup = mtk_bt_hci_setup;
++	mtk_hci.hdev->set_bdaddr = mtk_bt_hci_set_bdaddr;
+ 	mtk_hci.hdev->open = mtk_bt_hci_open;
+ 	mtk_hci.hdev->close = mtk_bt_hci_close;
+ 	mtk_hci.hdev->send = mtk_bt_hci_send;

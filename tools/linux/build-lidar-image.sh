@@ -20,6 +20,9 @@ rootfs=$(realpath "$1") kout=$(realpath "$2") out=$(realpath -m "$3") version=$4
 for f in "$rootfs" "$kout/Image.gz" "$kout/initramfs.gz" "$kout/mt8516-amazon-lidar.dtb"; do
 	[ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
 done
+# One time for every file and a fixed file system id: the same input makes the same two files.
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(stat -c %Y "$rootfs")}
+uuid=7465636f-3500-4c49-8441-520000000001
 T=$(mktemp -d)
 trap 'rm -rf "${T:?}"' EXIT
 slot=$T/fs/boot/slots/a
@@ -43,7 +46,8 @@ INIT
 chmod 755 "$T/root/init"
 
 # --- One slot: everything that has to match, in one folder (rootfs-lidar/usr/local/sbin/slotctl)
-(cd "$T/root" && find . | cpio -o -H newc --quiet | gzip -9n) > "$slot/initramfs.gz"
+find "$T/root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+(cd "$T/root" && find . | LC_ALL=C sort | cpio -o -H newc --reproducible --quiet | gzip -9n) > "$slot/initramfs.gz"
 cp "$kout/Image.gz" "$kout/mt8516-amazon-lidar.dtb" "$slot/"
 cp "$conf/slot.conf" "$slot/extlinux.conf"
 cp "$T/root/etc/techo5-release" "$slot/etc/"
@@ -54,12 +58,13 @@ cp "$T/root/etc/techo5-release" "$slot/etc/"
 chmod -R u=rwX,go=rX "$T/fs/boot"
 files='Image.gz etc/techo5-release extlinux.conf initramfs.gz mt8516-amazon-lidar.dtb'
 (cd "$slot" && sha256sum $files > SHA256SUMS)
-tar -C "$slot" --owner=0 --group=0 --numeric-owner -cf - $files SHA256SUMS | gzip -9n > "$out/techo5-lidar-rootfs-$version.tar.gz"
+tar -C "$slot" --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -cf - $files SHA256SUMS | gzip -9n > "$out/techo5-lidar-rootfs-$version.tar.gz"
 
 # --- The whole of system_b
 cp "$conf/extlinux.conf" "$T/fs/boot/extlinux/"
 echo good > "$T/fs/boot/slots/a.state"
 chmod 700 "$T/fs/data"
-mke2fs -q -t ext4 -L techo5 -E root_owner=0:0 -d "$T/fs" "$T/system.ext4" "$size"
+find "$T/fs" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+mke2fs -q -t ext4 -L techo5 -U "$uuid" -E root_owner=0:0,hash_seed="$uuid" -d "$T/fs" "$T/system.ext4" "$size"
 gzip -9n < "$T/system.ext4" > "$out/techo5-lidar-system-$version.ext4.gz"
 ls -l "$out/techo5-lidar-rootfs-$version.tar.gz" "$out/techo5-lidar-system-$version.ext4.gz" "$slot"

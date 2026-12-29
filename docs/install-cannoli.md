@@ -257,6 +257,10 @@ version replaces the old one, and there's no older version to go back to.
 If the card says there isn't enough room, nothing was changed. See
 [Not enough room for an update](cannoli-details.md#not-enough-room-for-an-update).
 
+Add-ons may not fit either. TECHO5 keeps 80 MB free for updates, and an add-on has to fit in what's left. My
+Dot with a clock had 58 MB free, so it refused a 9 MB add-on. [TECHO5 only](cannoli-details.md#techo5-only)
+makes room by removing Fire OS. It's done by hand, and nobody has tried it on the model with a clock yet.
+
 Did you install dot-v1.0.103 or older? You need
 [one step from a computer](cannoli-details.md#coming-from-dot-v10103-or-older) first.
 

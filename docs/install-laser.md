@@ -39,16 +39,28 @@ says, under "Connect USB". On the first unit the wires went here:
 | TM2 | D− |
 | TM6 | GND |
 
-You can solder the wires, or print our pogo-pin plug and skip the soldering:
+You can solder the wires, or print a plug and skip the soldering. There are two plugs, so pick the one that suits
+the parts you have. Both print cap down, without supports.
+
+Our own plug takes pogo pins:
 
 - [echo_4th_gen_plug.stl](../hardware/laser/echo_4th_gen_plug.stl) has the plug and a spacer that sets how far the
-  pins stick out. It prints cap down, without supports.
+  pins stick out.
 - [echo_4th_gen_plug.scad](../hardware/laser/echo_4th_gen_plug.scad) is the OpenSCAD source, if a size needs
   changing.
 
 It takes three P100-J pogo pins. Lay the cap on the spacer and push the pins in until their tips touch the table.
-Then push the plug into the hole in the cover, with the notch in its cap on the same side as the notch beside
-the hole, and tape it down. The cap is marked D+, D- and G.
+
+A plug by [wfa001](https://github.com/wfa001) takes ordinary jumper wires with male Dupont ends:
+
+- [echo_4th_gen_plug_dupont.stl](../hardware/laser/echo_4th_gen_plug_dupont.stl) is the plug.
+- [echo_4th_gen_plug_dupont.scad](../hardware/laser/echo_4th_gen_plug_dupont.scad) is the OpenSCAD source. It's
+  made for metal pins 6.5 mm long. Measure yours first, and change `pin_len` if they differ.
+
+It takes three single connectors. Push them in from the cap side until they stop. The pins then stick out 4 mm.
+
+With either plug, push it into the hole in the cover, with the notch in its cap on the same side as the notch
+beside the hole, and tape it down. The cap is marked D+, D- and G.
 
 Keep the wires short, under a foot (30 cm). With about 6 feet of loose wire, one Echo's slot B kept
 restarting and the rescue system never appeared. Shorter wires fixed it

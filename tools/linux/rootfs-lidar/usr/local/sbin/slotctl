@@ -1,0 +1,333 @@
+#!/bin/sh
+# slotctl for the Echo Plus 2nd gen (lidar): two TECHO5 slots inside system_b, chosen by U-Boot.
+#
+# The other Dots' slotctl keeps two root file systems in a store, and a ramdisk picks one. Here U-Boot
+# starts a slot directly, so a slot is one folder with everything that belongs together:
+#
+#   /bootpart/boot/slots/a, b    Image.gz, the DTB, initramfs.gz (the root file system with this
+#                                kernel's modules), the slot's own extlinux.conf, SHA256SUMS
+#   /bootpart/boot/slots/<x>.state   good | trial | bad | installing   (absent: never installed)
+#   /bootpart/boot/extlinux/extlinux.conf   what U-Boot starts while its environment names no slot
+#
+# U-Boot's environment decides what starts; the state files only say what is known about a slot.
+#   t5_slot                      the slot to start
+#   t5_prev                      the slot to go back to
+#   upgrade_available=1          t5_slot is on trial: U-Boot counts its starts in bootcount, and after
+#                                bootlimit of them runs altbootcmd, which puts t5_prev back
+# It is two copies at the top of misc, each with a checksum. A change goes into the copy that is not in
+# use, so a cut in the power leaves the old one valid.
+#
+# The daemon runs `slotctl install <tar>` and `slotctl rollback` (TECHO5 echod/internal/update), boot.sh
+# runs reconcile at every start and commit once the daemon has stayed up.
+
+BOOT=${BOOT:-/bootpart/boot}
+SLOTS=$BOOT/slots
+SLOT_FILE=${SLOT_FILE:-/run/techo5/slot}
+UPDATE_LOCK=${UPDATE_LOCK:-/store/techo5/.update.lock}
+ENV_LOCK=${ENV_LOCK:-/run/techo5/ubootenv.lock}
+FIXED_CONF=${FIXED_CONF:-/usr/share/techo5/lidar-boot/extlinux.conf}
+# Writes ext4's journal back to where the files live (echod/cmd/internal/ext4fs). U-Boot reads ext4 without
+# its journal. sync does nearly the same, but not for a block that something else changes at that moment.
+CHECKPOINT=${CHECKPOINT:-/usr/local/bin/echod ext4fs flush}
+DROP_CACHES=${DROP_CACHES:-/proc/sys/vm/drop_caches}
+TRIES=3
+FILES="Image.gz etc/techo5-release extlinux.conf initramfs.gz mt8516-amazon-lidar.dtb"
+ENV_BYTES=65536
+
+# What U-Boot runs. Kept in its environment, so U-Boot itself needs no change. ${...} is U-Boot's to fill in.
+BOOT_SLOT='if part number mmc 0 system_${lidar_slot} lidar_part; then if test -n "${t5_slot}"; then echo "techo5: starting slot ${t5_slot}"; sysboot mmc 0:${lidar_part} any ${pxefile_addr_r} /boot/slots/${t5_slot}/extlinux.conf; fi; sysboot mmc 0:${lidar_part} any ${pxefile_addr_r} /boot/extlinux/extlinux.conf; fi; echo "lidar: slot ${lidar_slot} did not boot"'
+ALT_BOOT='echo "techo5: slot ${t5_slot} did not come up, going back to ${t5_prev}"; setenv t5_slot ${t5_prev}; setenv upgrade_available 0; setenv bootcount 0; saveenv; run bootcmd'
+
+usage() {
+	cat <<USAGE
+usage: slotctl <command>
+  status                  the slots, their state, and what U-Boot starts next
+  install <rootfs.tar.gz> put a release into the slot that is not running, check it, and try it at the next start
+  commit                  the running slot is good: end its trial
+  rollback                mark the running slot bad and start the other, good, one next
+  reconcile               at boot: settle what the last start came to; prints "trial" if this slot is on trial
+USAGE
+	exit 1
+}
+
+die() { echo "slotctl: $*" >&2; exit 1; }
+note() { echo "slotctl: $*" >&2; }
+
+BBX=/bin/busybox.static
+bx() { if [ -x $BBX ]; then $BBX "$@"; else "$@"; fi; }
+
+W=
+work() {
+	[ -n "$W" ] && return
+	W=$(bx mktemp -d "${TMPDIR:-/run}/slotctl.XXXXXX") || die "no room for work files"
+	trap 'rm -r "${W:?}"' EXIT
+	trap 'exit 1' INT TERM HUP
+}
+
+booted() { cat "$SLOT_FILE" 2>/dev/null; }
+other() { [ "$1" = a ] && echo b || echo a; } # of a unit from before the slots ("") it is a
+state() { cat "$SLOTS/$1.state" 2>/dev/null || echo none; }
+set_state() {
+	[ "$(state "$1")" = "$2" ] && return
+	mkdir -p "$SLOTS" && echo "$2" > "$SLOTS/$1.state.new" && mv -f "$SLOTS/$1.state.new" "$SLOTS/$1.state" && bx sync
+}
+# empty_slot <a|b>: remove that slot's folder, and nothing that is not one
+empty_slot() {
+	case "$1" in a | b) ;; *) return 1 ;; esac
+	rm -rf "${SLOTS:?}/${1:?}"
+}
+name() { echo "${1:-the system from before the slots}"; }
+
+# --- U-Boot's environment: 4 bytes of CRC-32, one byte that counts up with every write, then name=value
+# strings with a zero byte after each and one more at the end.
+
+misc() {
+	[ -n "$MISC" ] && { echo "$MISC"; return; }
+	for u in /sys/class/block/mmcblk*p*/uevent; do
+		if bx grep -qx PARTNAME=misc "$u"; then u=${u%/uevent}; echo "/dev/${u##*/}"; return; fi
+	done
+}
+hex() { bx od -An -v -tx1 | bx tr -d ' \n'; }
+# gzip ends with the CRC-32 of its input, low byte first, as U-Boot stores it, and then the length.
+crc() { bx gzip -c | bx tail -c 8 | bx head -c 4; }
+copy_ok() {
+	[ "$(bx wc -c < "$1")" -eq $ENV_BYTES ] &&
+		[ "$(bx head -c 4 "$1" | hex)" = "$(bx tail -c +6 "$1" | crc | hex)" ]
+}
+copy_flag() { bx od -An -tu1 -j4 -N1 "$1" | bx tr -d ' '; }
+read_copy() { bx dd if="$DEV" bs=$ENV_BYTES skip="$1" count=1 2>/dev/null; }
+
+# env_load: the copy U-Boot would use (its env_check_redund) as lines in $W/env. NEXT is the place, in
+# units of 64 KiB, of the other copy, which the next write goes to.
+env_load() {
+	work
+	DEV=$(misc)
+	[ -n "$DEV" ] && [ -r "$DEV" ] || { note "no misc partition"; return 1; }
+	if [ -b "$DEV" ]; then n=$(bx blockdev --getsize64 "$DEV"); else n=$(bx wc -c < "$DEV"); fi
+	# misc holds Amazon's own data at its start, and is 512 KiB.
+	[ "$n" -ge 524288 ] 2>/dev/null || { note "misc is not as expected ($n bytes)"; return 1; }
+	c0=$((n / ENV_BYTES - 1)) c1=$((n / ENV_BYTES - 2))
+	read_copy $c0 > "$W/c0"; read_copy $c1 > "$W/c1"
+	ok0= ok1=
+	copy_ok "$W/c0" && ok0=1
+	copy_ok "$W/c1" && ok1=1
+	f0=$(copy_flag "$W/c0") f1=$(copy_flag "$W/c1")
+	case "$ok0$ok1" in
+	'') note "U-Boot has no valid environment in misc"; return 1 ;;
+	1) [ -n "$ok0" ] && use=0 || use=1 ;;
+	*)
+		use=0
+		if [ "$f0" -eq 255 ] && [ "$f1" -eq 0 ]; then use=1
+		elif [ "$f1" -eq 255 ] && [ "$f0" -eq 0 ]; then use=0
+		elif [ "$f1" -gt "$f0" ]; then use=1; fi
+		;;
+	esac
+	if [ $use = 0 ]; then NEXT=$c1 FLAG=$f0; else NEXT=$c0 FLAG=$f1; fi
+	bx tail -c +6 "$W/c$use" > "$W/data"
+	# A value with a line break in it would be taken apart below. U-Boot's own have none.
+	[ "$(bx tr -cd '\n' < "$W/data" | bx wc -c)" -eq 0 ] || { note "U-Boot's environment has a line break in it"; return 1; }
+	bx tr '\0' '\n' < "$W/data" | bx sed '/^$/,$d' > "$W/env"
+	bx grep -q '^bootcmd=.*run lidar_boot_slot' "$W/env" ||
+		{ note "U-Boot's environment is not lidar's: no bootcmd that runs lidar_boot_slot"; return 1; }
+}
+env_get() { bx sed -n "s/^$1=//p" "$W/env" | bx head -n 1; }
+
+# env_set name=value...: all of them in one write, or none. An empty value removes the name. Nothing is
+# written when nothing changes.
+env_set() {
+	(
+		exec 8>> "$ENV_LOCK" || exit 1
+		bx flock -x 8 || exit 1
+		env_load || exit 1
+		cp "$W/env" "$W/new"
+		for kv; do
+			k=${kv%%=*}
+			bx grep -v "^$k=" "$W/new" > "$W/new2"
+			[ -z "${kv#*=}" ] || printf '%s\n' "$kv" >> "$W/new2"
+			mv "$W/new2" "$W/new"
+		done
+		bx sort "$W/env" > "$W/s1"; bx sort "$W/new" > "$W/s2"
+		bx cmp -s "$W/s1" "$W/s2" && exit 0
+		{ bx tr '\n' '\0' < "$W/new"; printf '\0'; } > "$W/data"
+		n=$(bx wc -c < "$W/data")
+		[ "$n" -le $((ENV_BYTES - 5)) ] || { note "U-Boot's environment is full"; exit 1; }
+		bx head -c $((ENV_BYTES - 5 - n)) /dev/zero >> "$W/data"
+		{
+			crc < "$W/data"
+			printf "\\$(printf %03o $(((FLAG + 1) % 256)))"
+			cat "$W/data"
+		} > "$W/out"
+		copy_ok "$W/out" || { note "could not make a new environment"; exit 1; }
+		bx dd if="$W/out" of="$DEV" bs=$ENV_BYTES seek="$NEXT" conv=notrunc,fsync 2>/dev/null ||
+			{ note "could not write U-Boot's environment"; exit 1; }
+		[ ! -b "$DEV" ] || bx blockdev --flushbufs "$DEV" 2>/dev/null
+		read_copy "$NEXT" | bx cmp -s - "$W/out" || { note "U-Boot's environment did not read back as written"; exit 1; }
+	) && env_load
+}
+
+# --- Slots
+
+# slot_ok <slot>: every file is there and reads back, from the flash, as its release made it
+slot_ok() {
+	bx sync
+	echo 1 2>/dev/null > "$DROP_CACHES" || true
+	[ -f "$SLOTS/$1/SHA256SUMS" ] || return 1
+	[ "$(bx awk '{ print $2 }' "$SLOTS/$1/SHA256SUMS" | bx sort | bx tr '\n' ' ')" = "$(printf '%s\n' $FILES | bx sort | bx tr '\n' ' ')" ] || return 1
+	(cd "$SLOTS/$1" && bx sha256sum -c SHA256SUMS > /dev/null 2>&1)
+}
+
+take_update_lock() {
+	[ -n "$T5_LOCK_FD" ] && return # the daemon holds it and waits for this command
+	exec 7>> "$UPDATE_LOCK" || die "cannot open the update lock"
+	bx flock -x -n 7 || die "another update is running; nothing was changed"
+}
+
+on_trial() { [ "$(env_get upgrade_available)" = 1 ] && [ "$(env_get t5_slot)" = "$1" ]; }
+
+arm() { # <slot> <the one to go back to>
+	env_set "t5_slot=$1" "t5_prev=$2" upgrade_available=1 bootcount=0 bootlimit=$TRIES \
+		"lidar_slot=$PART" "lidar_boot_slot=$BOOT_SLOT" "altbootcmd=$ALT_BOOT"
+}
+pin() { # <slot>: start this one, no trial
+	env_set "t5_slot=$1" t5_prev= upgrade_available=0 bootcount=0 \
+		"lidar_boot_slot=$BOOT_SLOT" "altbootcmd=$ALT_BOOT"
+}
+
+# The partition this system was started from. Slot a is Fire OS, and nothing here writes for it.
+part_slot() {
+	PART=$(bx sed -n 's/.*lidar\.slot=\([ab]\).*/\1/p' "${CMDLINE:-/proc/cmdline}")
+	[ "$PART" != a ] || die "not started from system_b; nothing was changed"
+	PART=b
+}
+
+cmd_install() {
+	tar=$1
+	[ -f "$tar" ] || die "no file $tar"
+	part_slot
+	[ -d "$BOOT" ] || die "$BOOT is not there; nothing was changed"
+	take_update_lock
+	B=$(booted)
+	[ -n "$B" ] || [ -f "$BOOT/initramfs.gz" ] || die "cannot tell which slot is running; nothing was changed"
+	T=$(other "$B")
+	env_load || die "no update without U-Boot's saved environment, which holds the way back; nothing was changed"
+	on_trial "$B" && die "slot $B is itself still on trial; try again in a few minutes"
+	[ -z "$B" ] || [ "$(state "$B")" = good ] || die "the running slot $B is $(state "$B"), not good; nothing was changed"
+
+	bx tar -tzf "$tar" 2>/dev/null | bx sed 's,^\./,,; /\/$/d; /^$/d; /^\.$/d' | bx sort > "$W/names"
+	printf '%s\n' $FILES SHA256SUMS | bx sort | bx cmp -s - "$W/names" ||
+		die "$tar is not a release for the Echo Plus 2nd gen; nothing was changed"
+	need=$(($(bx gzip -dc "$tar" | bx wc -c) / 1024 + 16384))
+	free=$(bx df -Pk "$BOOT" | bx awk 'END { print $4 }')
+	held=$(bx du -sk "$SLOTS/$T" 2>/dev/null | bx awk '{ print $1 }')
+	[ $((free + ${held:-0})) -ge $need ] ||
+		die "not enough room for slot $T: $(((free + ${held:-0}) / 1024)) MB, needs $((need / 1024)) MB; nothing was changed"
+
+	# Nothing may lead U-Boot to the slot that is about to be emptied.
+	if [ "$(env_get upgrade_available)" = 1 ] || { [ -n "$(env_get t5_slot)" ] && [ "$(env_get t5_slot)" != "$B" ]; }; then
+		pin "$B" || die "could not write U-Boot's environment; nothing was changed"
+	fi
+	set_state "$T" installing || die "could not write to $SLOTS"
+	fail() { empty_slot "$T"; rm -f "${SLOTS:?}/${T:?}.state"; bx sync; die "$*; $(name "${B:+slot $B}") stays"; }
+	empty_slot "$T" && mkdir -p "$SLOTS/$T" || fail "could not empty slot $T"
+	bx tar -xzf "$tar" -C "$SLOTS/$T" || fail "could not unpack into slot $T"
+	slot_ok "$T" || fail "slot $T does not match its checksums"
+	bx grep -q lidar "$SLOTS/$T/etc/techo5-release" || fail "$tar is a release for another device"
+	$CHECKPOINT "$BOOT" || fail "could not write slot $T through to the flash"
+	set_state "$T" trial || fail "could not write to $SLOTS"
+	# Not fail: U-Boot may have been told already, and the slot is whole. The next boot settles which it was.
+	arm "$T" "$B" || die "could not write U-Boot's environment; slot $T may or may not start next"
+	echo "slotctl: $(cat "$SLOTS/$T/etc/techo5-release") is in slot $T, on trial at the next start"
+}
+
+# The files from before the slots, once a slot has proved itself. U-Boot starts that slot by its own
+# extlinux.conf (t5_slot), so a cut in the power while the fixed one is replaced does no harm.
+drop_old() {
+	[ -f "$BOOT/initramfs.gz" ] || return 0
+	[ "$(env_get t5_slot)" = "$1" ] && [ -s "$FIXED_CONF" ] || return 0
+	cp "$FIXED_CONF" "$BOOT/extlinux/extlinux.conf.new" && bx sync &&
+		mv -f "$BOOT/extlinux/extlinux.conf.new" "$BOOT/extlinux/extlinux.conf" && bx sync &&
+		$CHECKPOINT "$BOOT" || { note "the system from before the slots stays for now"; return 0; }
+	# initramfs.gz goes last: it is what says there is still something to do.
+	rm -f "${BOOT:?}/dtbs/mediatek/mt8516-amazon-lidar.dtb" "${BOOT:?}/Image.gz" \
+		"${BOOT:?}/initramfs.old" "${BOOT:?}/initramfs.new"
+	rmdir "${BOOT:?}/dtbs/mediatek" "${BOOT:?}/dtbs" 2>/dev/null
+	rm -f "${BOOT:?}/initramfs.gz"
+	bx sync
+	echo "slotctl: removed the system from before the slots"
+}
+
+cmd_commit() {
+	B=$(booted)
+	[ -n "$B" ] || { echo "slotctl: this system is from before the slots; nothing to commit"; return; }
+	[ -d "$SLOTS/$B" ] || die "$SLOTS/$B is not there"
+	env_load || die "U-Boot's environment cannot be read"
+	if on_trial "$B"; then
+		env_set upgrade_available=0 bootcount=0 || die "could not end the trial of slot $B"
+		echo "slotctl: slot $B is good"
+	fi
+	set_state "$B" good
+	drop_old "$B"
+}
+
+cmd_rollback() {
+	part_slot
+	take_update_lock
+	B=$(booted)
+	[ -n "$B" ] || die "this system is from before the slots: there is no other one"
+	O=$(other "$B")
+	[ "$(state "$O")" = good ] || die "slot $O is $(state "$O"), not good; nothing was changed"
+	env_load || die "U-Boot's environment cannot be read; nothing was changed"
+	slot_ok "$O" || die "slot $O does not match its checksums; nothing was changed"
+	arm "$O" "$B" || die "could not write U-Boot's environment"
+	set_state "$B" bad
+	echo "slotctl: slot $O starts next, on trial; slot $B is marked bad"
+}
+
+# What the last start came to. U-Boot has already chosen: this only writes down what it did, and only
+# when there is something to write.
+cmd_reconcile() {
+	B=$(booted)
+	env_load || return 1
+	if on_trial "$B"; then echo trial; return; fi
+	[ -d "$BOOT" ] || return 1
+	S=$(env_get t5_slot)
+	O=$(other "$B")
+	# A trial whose files did not load, or a slot gone bad: U-Boot went on to this one by itself.
+	if [ "$S" != "$B" ] && [ -n "$S" ]; then
+		note "slot $S did not start; staying on $(name "$B")"
+		pin "$B" || note "could not write U-Boot's environment"
+		[ "$S" != "$O" ] || [ "$(state "$O")" = none ] || set_state "$O" bad
+	elif [ "$(env_get upgrade_available)" = 1 ] || { [ -z "$S" ] && [ "$B" = b ]; }; then
+		pin "$B" || note "could not write U-Boot's environment"
+	fi
+	case "$(state "$O")" in trial | installing)
+		note "slot $O did not make it; it is marked bad"
+		set_state "$O" bad
+		;;
+	esac
+	[ -z "$B" ] || [ ! -d "$SLOTS/$B" ] || set_state "$B" good
+}
+
+cmd_status() {
+	B=$(booted)
+	echo "running: $(name "$B")"
+	for s in a b; do
+		echo "slot $s: $(state $s)  $(cat "$SLOTS/$s/etc/techo5-release" 2>/dev/null || echo -)"
+	done
+	env_load || return 1
+	S=$(env_get t5_slot)
+	echo "U-Boot starts: ${S:-its fixed choice}"
+	[ "$(env_get upgrade_available)" != 1 ] ||
+		echo "on trial: start $(env_get bootcount) of $(env_get bootlimit), then back to $(name "$(env_get t5_prev)")"
+}
+
+c=$1
+[ $# -eq 0 ] || shift
+case "$c" in
+status) cmd_status ;;
+install) [ $# -eq 1 ] || usage; cmd_install "$1" ;;
+commit) cmd_commit ;;
+rollback) cmd_rollback ;;
+reconcile) cmd_reconcile ;;
+*) usage ;;
+esac

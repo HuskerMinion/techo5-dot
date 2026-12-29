@@ -30,7 +30,7 @@ The Echo Input (`cupcake`) is this board without a speaker, and runs the same im
 | LED ring | ISSI IS31FL3236, 12 RGB LEDs, the same driver as the Dot 2. Segment 0 sits between volume down and mute; the ring runs clockwise |
 | Light sensor | `tsl2572` |
 | Buttons | volume up 115, volume down 114, action 138; mute 113 |
-| Mute | `gpio-privacy`: software can turn mute on but never off. Only the button unmutes |
+| Mute | `gpio-privacy`, the button's latch: software can set it, only the button releases it. Home Assistant's mute is a software one beside it, which Home Assistant can turn off again ([techo5#1373](https://github.com/HuskerMinion/techo5/pull/1373)) |
 | Wi-Fi / Bluetooth | MediaTek MT7668 on SDIO, through Amazon's own kernel modules |
 | USB | none on the case. D− and D+ are on test pads TM4 and TM5, ground on TM1 (or TM3); power comes from the barrel adapter only |
 

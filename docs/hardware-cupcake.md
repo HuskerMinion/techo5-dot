@@ -33,7 +33,7 @@ props but device type id … in idme"): please open an issue with the id.
 | Microphones | 4, on two TI TLV320ADC3101 at i2c 0-0018 and 0-001a, 16 kHz (Fire OS's `AFE.cfg`) | yes |
 | Wi-Fi / Bluetooth | MT7668 on SDIO: `wlan_mt76x8_sdio.ko` (its own build of the Dot 3's gen4m driver) and `btmtksdio.ko` (`/dev/stpbt`) | same chip and layout; another build of the driver |
 | Kernel modules | vermagic `4.4.22+ SMP preempt mod_unload aarch64`, as the Dot 3's: the release's Bluetooth modules load | yes |
-| Mute | `gpio-privacy`, the state in `/sys/devices/platform/gpio-privacy/state`: software can mute, only the button unmutes. The latch's GPIO differs by board revision, inside the device tree | the same files |
+| Mute | `gpio-privacy`, the state in `/sys/devices/platform/gpio-privacy/state`: software can set the latch, only the button releases it. Home Assistant's mute is a software one beside it, which Home Assistant can turn off again ([techo5#1373](https://github.com/HuskerMinion/techo5/pull/1373)). The latch's GPIO differs by board revision, inside the device tree | the same files |
 | Light sensor | TSL2572 at 0-0039 | yes |
 | Thermal zone | `mtktscpu` | yes |
 
@@ -90,6 +90,8 @@ A used unit from eBay, unlocked with kamakiri-cupcake v1.0.0 and installed with 
 - [x] The LED: `ls /sys/bus/i2c/devices/0-0030/leds/` shows `R`, `G` and `B`.
 - [x] The action button starts a turn; a mute tap mutes and unmutes. Holding mute offers Improv,
       but afterwards the unit stays muted until the next tap, since only the button can unmute.
+- [x] Home Assistant mutes and unmutes. It can't undo a mute made with the button, which comes back in
+      hardware after a press that stops a timer or a hold for Improv.
 - [x] Bluetooth: `hci0` comes up.
 - [ ] The LED's colors for each state.
 - [ ] Bluetooth pairing (hold action 5 s) and a phone playing to it; the Home Assistant Bluetooth proxy.

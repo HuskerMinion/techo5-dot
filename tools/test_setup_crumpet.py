@@ -71,18 +71,28 @@ json.dump({'state': 'incomplete' if fault('half-copy') else 'complete',
 print('Partition backup completed: ' + folder)
 if fault('unknown-firmware'):
     stop('Bootchain patch installation: installation requires the qualified stock preloader and TEE1')
-event('write', region='boot0')
+parts = ['tee1-block0', 'tee1-block11', 'brhgptpl_0-block0']
+event('write', region=parts[0])
 if fault('slow-write'):
     open(root + '/writing', 'w').close()
     time.sleep(3)
 if fault('dies'):
     sys.exit(1)
-if fault('rolls-back') or fault('no-way-back'):
-    if fault('rolls-back'):
-        event('rollback-verified', region='boot0')
-        stop('Bootchain patch installation: readback mismatch: boot0')
-    stop('Bootchain patch installation: ROLLBACK FAILED; keep RAM recovery powered: boot0')
-event('verified', region='boot0')
+event('verified', region=parts[0])
+for part in parts[1:]:
+    event('write', region=part)
+    if part != parts[-1]:
+        event('verified', region=part)
+if fault('rolls-back') or fault('no-way-back') or fault('dies-putting-back'):
+    for part in reversed(parts):
+        if part == parts[0] and not fault('rolls-back'):
+            if fault('no-way-back'):
+                stop('Bootchain patch installation: ROLLBACK FAILED; keep RAM recovery powered: ' + part)
+            os.kill(os.getpid(), 9)
+        event('rollback-verified', region=part)
+    stop('Bootchain patch installation: readback mismatch: ' + parts[-1])
+event('verified', region=parts[-1])
+event('install-complete', reboot=False)
 for name, part in (('unlocked-tee1', 'mtd12'), ('unlocked-preloader', 'mtd0')):
     open(root + '/dev/mtd/' + part, 'wb').write(open(root + '/' + name, 'rb').read())
 if fault('stays-on'):
@@ -125,7 +135,7 @@ class Person(unittest.TestCase):
         for p in (mock.patch.object(sc, 'WIZARD_SHA256', hashlib.sha256(WIZARD.encode()).hexdigest()),
                   mock.patch.object(sc, 'prepare_unlock', lambda folder, python: None),
                   mock.patch.object(sc, 'get_python', lambda a, folder: sys.executable),
-                  mock.patch.object(sc, 'keep_awake', lambda: None), mock.patch.object(sc, 'right_python', lambda: None), mock.patch.object(sc, 'interactive', lambda: True),
+                  mock.patch.object(sc, 'keep_awake', lambda pid: None), mock.patch.object(sc, 'right_python', lambda: None), mock.patch.object(sc, 'interactive', lambda: True),
                   mock.patch.object(ic, 'interactive', lambda: True), mock.patch.object(techo5lib, 'interactive', lambda: True),
                   mock.patch.object(sc, 'wait_for', self.waiting), mock.patch.object(sc, 'serial_access_problems', lambda: []),
                   mock.patch.object(ic, 'check_serial_access', lambda must: None),
@@ -194,7 +204,7 @@ class Whole(Person):
         # The unlock's own questions were answered for the person, and its events said in words.
         self.assertFalse([q for q in self.asked if 'YES' in q or 'Back up' in q])
         self.assertIn('copying tee1 (5 MB)', out)
-        self.assertIn('writing boot0', out)
+        self.assertIn('writing tee1-block0', out)
         self.assertNotIn('{"event"', out)
         self.assertNotIn('without holding', out)
         copies = [f for f in os.listdir(self.tmp + '/backups') if f.startswith('crumpet-full-')]
@@ -337,13 +347,30 @@ class Stops(Person):
     def test_a_failed_unlock_that_was_put_back(self):
         self.dot().fault('rolls-back')
         out, stopped = self.stops('put the Dot back as it was', 'readback mismatch')
-        self.assertIn('put back boot0', out)
+        for part in ('tee1-block0', 'tee1-block11', 'brhgptpl_0-block0'):
+            self.assertIn('put back ' + part, out)
         self.assertNotIn('DO NOT UNPLUG', stopped)
 
     def test_a_failed_unlock_that_was_not(self):
-        for fault in ('no-way-back', 'dies'):
+        for fault in ('no-way-back', 'dies', 'dies-putting-back'):
             self.dot(fault).fault(fault)
-            self.stops('DO NOT UNPLUG THE DOT', args=('--backups', self.tmp + '/backups-' + fault))
+            out, stopped = self.stops('DO NOT UNPLUG THE DOT', args=('--backups', self.tmp + '/backups-' + fault,
+                                                                     '--work', self.tmp + '/work-' + fault))
+            self.assertNotIn('You can unplug', stopped)
+
+    def test_run_again_after_one_that_was_not(self):
+        d = self.dot()
+        d.fault('dies-putting-back')
+        self.stops('DO NOT UNPLUG THE DOT')
+        os.remove(d.root + '/faults/dies-putting-back')
+        self.answers['Has that Dot been unplugged'] = 'n'
+        self.waits.clear()
+        self.stops('DO NOT UNPLUG THE DOT', 'crumpet-unlock-')
+        self.assertEqual(self.waits, [])  # nobody was told to touch the plug
+        self.answers['Has that Dot been unplugged'] = 'y'
+        out, stopped = self.go('--backups', self.tmp + '/backups-2')
+        self.assertIsNone(stopped, out)
+        self.assertTrue(self.unlocked())
 
     def test_unlocked_and_still_on(self):
         self.dot().fault('stays-on')
@@ -435,6 +462,53 @@ class Runner(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = self.w.run()
         return code, out.getvalue()
+
+    def test_the_computer_stays_awake_for_as_long_as_the_unlock_runs(self):
+        kept = []
+        with mock.patch.object(sc, 'keep_awake', lambda pid: kept.append((pid, int(read(self.tmp + '/self'))))):
+            self.w.cmd[1:1] = ['-c', 'import os, runpy, sys; open(%r, "w").write(str(os.getpid())); sys.argv = sys.argv[1:]; '
+                                     'runpy.run_path(sys.argv[0])' % (self.tmp + '/self')]
+            real = subprocess.Popen
+
+            def popen(*args, **kw):
+                p = real(*args, **kw)
+                while not (os.path.exists(self.tmp + '/self') and read(self.tmp + '/self')):
+                    time.sleep(0.02)
+                return p
+            with mock.patch.object(sc.subprocess, 'Popen', popen):
+                self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual([a for a, _ in kept], [b for _, b in kept])
+        self.assertEqual(len(kept), 1)
+
+    def test_what_keeps_it_awake_follows_that_process(self):
+        for mac in (True, False):
+            with mock.patch.object(sc, 'IS_MACOS', mac), mock.patch.object(sc.shutil, 'which', lambda name: name), \
+                    mock.patch.object(sc.subprocess, 'Popen') as popen:
+                sc.keep_awake(4321)
+            self.assertIn('4321' if mac else '--pid=4321', popen.call_args[0][0])
+
+    def test_nobody_else_can_read_the_copy(self):
+        before = os.umask(0o022)
+        self.addCleanup(os.umask, before)
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(os.stat(self.tmp + '/copy').st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(self.tmp + '/copy/tee1.bin').st_mode & 0o777, 0o600)
+
+    def test_what_a_cut_short_unlock_left(self):
+        def said(*events):
+            return ''.join(json.dumps(dict(event=e, **({'region': r} if r else {}))) + '\n' for e, r in events)
+        a, b = 'tee1-block0', 'tee1-block11'
+        for events, half in (((), False),
+                             ((('write', a),), True),
+                             ((('write', a), ('verified', a)), True),
+                             ((('write', a), ('verified', a), ('write', b), ('rollback-verified', b)), True),
+                             ((('write', a), ('write', b), ('rollback-verified', b), ('rollback-verified', a)), False),
+                             ((('write', a), ('verified', a), ('install-complete', None)), False)):
+            self.assertEqual(sc.half_changed(said(*events)), half, events)
+        whole = said(('write', a), ('rollback-verified', a))
+        self.assertTrue(sc.half_changed(whole + '{"event": "write", "regi'))
+        self.assertTrue(sc.half_changed(said(('write', a)) + '{"event": "rollback-verified", "region": "tee1-bl'))
+        self.assertTrue(sc.half_changed(whole + 'ROLLBACK FAILED; keep RAM recovery powered'))
 
     def test_ctrl_c_while_it_copies_stops_it(self):
         write(self.tmp + '/faults/slow-copy', '')

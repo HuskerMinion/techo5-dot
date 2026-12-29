@@ -15,7 +15,8 @@ been run on a real Dot.
   seconds, nobody can bring it back. The script says so again, and waits for you to type `UNLOCK`.
 - **Alexa goes away.** The Dot becomes a speaker and microphone for [Home Assistant](https://www.home-assistant.io/),
   which you need to have running at home.
-- **You have to solder three wires.** There is no USB socket on this Dot.
+- **You have to solder three wires**, or print the [pogo-pin adapter](install-crumpet.md#the-pogo-pin-adapter) and use it
+  instead. There is no USB socket on this Dot.
 
 ## Is it the right Dot?
 
@@ -101,7 +102,7 @@ Then cut the wires off, or fold them in, and close the case. The way back to Fir
 | What you see | What to try |
 |---|---|
 | The ring never stays green | Hold the button before you plug it in, and keep holding |
-| Green ring, and the script keeps waiting | Green and white are the wrong way round, or a wire is loose. Or the cable only charges. Plug it straight into the computer, not a hub |
+| Green ring, and the script keeps waiting | Green and white are the wrong way round, or a wire is loose. Or the cable only charges. If the wires are right, try a USB 2.0 hub between the Dot and the computer: it was the cure for one Dot |
 | Linux: "does not let you use the Dot" | Paste the three lines it shows |
 | "the unlock does not know this Dot, or the version of Fire OS in it" | It stops there on purpose, with nothing written. Ask at [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer/issues) with what it said |
 | The release "was not made for this Dot" | Wait for the next one. Your Dot has not been touched |

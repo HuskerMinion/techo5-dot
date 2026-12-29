@@ -97,6 +97,9 @@ ASK_GO = 'Type YES to install bootchain support, or anything else to cancel: '
 ASK_LOST = ('Press Enter to check again, or Q to quit: ',
             'Press Enter to check Fastboot, R to check RAM recovery instead, or Q to quit: ')
 
+# What it prints once every part is written and read back.
+DONE = '"event": "install-complete"'
+
 BUTTON = ('   1. Unplug the power from the Dot.\n'
           '   2. Hold down its Action button, the one with the dot on it.\n'
           '   3. Keep holding it and plug the power back in.\n'
@@ -127,12 +130,12 @@ def yes(question, default=None):
         print('   Please type y or n.')
 
 
-def keep_awake():
-    """Keeps this computer from falling asleep for as long as this runs."""
+def keep_awake(pid):
+    """Keeps this computer from falling asleep for as long as that process runs."""
     if IS_MACOS:
-        cmd = ['caffeinate', '-ims', '-w', str(os.getpid())]
+        cmd = ['caffeinate', '-ims', '-w', str(pid)]
     else:
-        cmd = ['systemd-inhibit', '--what=sleep:idle', '--why=Writing to an Echo Dot', 'tail', '--pid=%d' % os.getpid(),
+        cmd = ['systemd-inhibit', '--what=sleep:idle', '--why=Writing to an Echo Dot', 'tail', '--pid=%d' % pid,
                '-f', '/dev/null']
     if shutil.which(cmd[0]):
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -380,7 +383,8 @@ WIRING = ('The Dot has not shown up yet. The usual reasons, likeliest first:\n'
           '     - the button was let go too early: unplug, hold it, plug in, and wait for a ring that stays green\n'
           '     - a green ring and still nothing here: the green and white wires are the wrong way round, or one is loose.\n'
           '       Green goes to TM5, white to TM4, black to TM1\n'
-          '     - the USB cable only charges, or goes through a hub: try another cable, straight into the computer')
+          '     - the USB cable only charges, or this USB port does not get on with the Dot: try another cable, or a USB\n'
+          '       2.0 hub between the Dot and the computer')
 
 
 class Board:
@@ -471,7 +475,7 @@ class Wizard:
             line, _, _ = self.text[self.shown:].partition('\n')
             self.shown += len(line) + 1
             m = re.match(r'Backing up (\S+): (\d+) bytes', line)
-            event = re.match(r'\{"event": "([\w-]+)"(?:, "region": "(\w+)")?', line)
+            event = re.match(r'\{"event": "([\w-]+)"(?:, "region": "([^"]+)")?', line)
             if m:
                 note('copying %s (%d MB)' % (m[1], int(m[2]) // 10 ** 6 or 1))
             elif event:
@@ -488,8 +492,10 @@ class Wizard:
     def run(self):
         """Its exit code."""
         with open(self.log, 'wb') as out:
-            p = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
+            # The umask is for its copy of the Dot, which has passwords in it: only this user gets to read it.
+            p = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT, umask=0o077,
                                  env=dict(ic.usb_env(), PYTHONUNBUFFERED='1'), start_new_session=True)
+        keep_awake(p.pid)  # it can outlive this script
         with open(self.pid, 'w') as f:
             f.write(str(p.pid))
         still = time.time()
@@ -565,6 +571,35 @@ def wait_for_an_unlock(a):
         wait_for('that unlock', 3600, lambda: not running())
 
 
+def half_changed(said):
+    """Whether an unlock that said this may have left the Dot's start half changed. It names each part before writing it, up
+    to seven of them, and again once it is put back and read: every one that was written needs that."""
+    if DONE in said:
+        return False
+    open_, events = set(), re.findall(r'"event": "(write|rollback-verified)"(?:, "region": "([^"\n]+)")?', said)
+    for event, region in events:
+        if event == 'write':
+            open_.add(region)
+        elif region:
+            open_.discard(region)
+    return 'ROLLBACK FAILED' in said or bool(open_)
+
+
+def check_last_unlock(a):
+    """Stops when the last unlock ended halfway and the Dot has had power since. The unlock itself would only say that it
+    does not know this firmware, which sounds as if nothing had been written."""
+    logs = sorted(glob.glob(os.path.join(glob.escape(a.work), 'crumpet-unlock-*.log')))
+    if not logs:
+        return
+    with open(logs[-1], encoding='utf-8', errors='replace') as f:
+        if not half_changed(f.read()):
+            return
+    print('   The last unlock from this computer stopped halfway, and may have left a Dot that does not start again.')
+    if not yes('Has that Dot been unplugged since then, or is this another one?'):
+        fail('DO NOT UNPLUG THE DOT, or this computer. While it has power it can still be saved.\n'
+             '   Ask for help at %s\n   and attach %s (it can have the Dot\'s serial number).' % (UNLOCK_ISSUES, logs[-1]))
+
+
 def unlock(a, folder, python):
     backup = os.path.join(a.backups, time.strftime('crumpet-full-%Y%m%d-%H%M%S'))
     print('   This Dot is not unlocked: it starts only what Amazon signed. Next, echo-mt8167-installer\n'
@@ -612,13 +647,13 @@ def why_not(said, log):
              '   DO NOT UNPLUG THE DOT, or this computer. While it has power it can still be saved.\n'
              '   Ask for help at %s\n   and attach %s (it has no passwords in it, but it can have the Dot\'s serial number).'
              % (UNLOCK_ISSUES, log))
-    if 'Bootchain patch succeeded' in said:
+    if 'Bootchain patch succeeded' in said or DONE in said:
         fail('the Dot is unlocked, but it did not turn itself off. Wait a minute, unplug it, and run this again: it goes on '
              'from there.\n   ' + last)
     if '"event": "write"' not in said:
         fail('the unlock stopped before writing anything. Unplug the Dot, plug it in again, and it is as before.\n'
              '   What it said: %s\n   All of it is in %s' % (last, log))
-    if '"event": "rollback-verified"' in said:
+    if not half_changed(said):
         fail('the unlock failed, and put the Dot back as it was. You can unplug it and run this again.\n'
              '   What it said: %s\n   All of it is in %s' % (last, log))
     fail('the unlock stopped halfway, and it is not clear what it left. DO NOT UNPLUG THE DOT. Ask for help at %s\n'
@@ -711,7 +746,7 @@ def main():
 
     stage(1, 'this computer')
     check_computer(a)
-    keep_awake()
+    keep_awake(os.getpid())
     a.adb = get_adb(a)
     folder = get_unlock(a)
     python = get_python(a, folder)
@@ -727,6 +762,7 @@ def main():
 
     stage(3, 'connecting to the Dot')
     wait_for_an_unlock(a)
+    check_last_unlock(a)
     tools = ic.unlock_tools(folder)[1]
     u = ic.Rescue(a.adb)
     flash = ic.Flash(u, tools)

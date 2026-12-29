@@ -292,6 +292,7 @@ the Pop, and it flashes nothing on one.
 | `TECHO5's RAM loader is still running` | It's left over from an earlier try. Unplug the power, wait 5 seconds and leave it unplugged. Run the installer again, and plug the power in when it asks. |
 | `Macronix flash chip` | Not supported yet. The message says whether anything was written, and how to start Fire OS again if it was. Please say so on an issue. |
 | The Pop sits in fastboot after the install | TECHO5's kernel didn't start. See [Going back and repairs](churro-details.md#if-techo5-doesnt-start). |
+| Home Assistant can't find the Pop after an update | Since dot-v1.0.117 each Pop has its own Wi-Fi MAC address, so your router may give it a new IP address after that update. Look the new address up in your router. In Home Assistant, open the Pop's ESPHome entry, choose **Reconfigure** and type it in. If you reserved an address for the Pop in your router, reserve it again for the new MAC address. |
 | You were installing from a rooted Fire OS and it stopped | **Leave the Pop powered. Don't restart it.** Follow [this](churro-details.md#if-path-b-stops). |
 
 Stuck on something else? Open an issue. Post only the `== unit state` block, the `chosen:` line and the line

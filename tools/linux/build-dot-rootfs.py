@@ -398,6 +398,7 @@ BOARD_PACKAGE_DIRS = {'dot': HOTSPOT_DIRS, 'donut': HOTSPOT_DIRS + (('donut', 'a
                       'brownie': (('brownie', 'apks-brownie-dot'),),
                       # The Echo Pop and the Echo Dot 4th gen on 6.18: mtd-utils' UBI tools, as the Dot 4's.
                       'churro': (('brownie', 'apks-brownie-dot'),),
+                      'lidar': (('brownie', 'apks-brownie-dot'),),
                       'brownie618': (('brownie', 'apks-brownie-dot'),)}
 
 
@@ -440,11 +441,11 @@ def main(argv=None):
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--daemon', required=True, help='echod built with -tags dot (-tags dot,donut for the Dot 3)')
-    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie', 'brownie618', 'laser', 'churro'), default='dot',
+    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie', 'brownie618', 'laser', 'churro', 'lidar'), default='dot',
                     help='dot: the Echo Dot 2nd gen (biscuit, radar); donut: the Echo Dot 3rd gen and the Echo Input; '
                          'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen (4.9); '
                          'brownie618: the Echo Dot 4th gen on Linux 6.18 (arm64); laser: the Echo 4th gen; '
-                         'churro: the Echo Pop (arm64)')
+                         'churro: the Echo Pop (arm64); lidar: the Echo Plus 2nd gen (arm64)')
     ap.add_argument('--wpa-supplicant', default=j(REPO, 'build', 'wpa_supplicant', 'wpa_supplicant'),
                     help="with --board donut or cannoli: build-wpa-supplicant.sh's")
     ap.add_argument('--bt-modules', default=j(REPO, 'build', 'bt-modules'),
@@ -648,6 +649,19 @@ ARM64_BOARDS = {
         'release': 'techo5-churro',
         'default_out': 'churro-rootfs.tar.gz',
         'tags': 'dot,cannoli,churro',
+        'firmware': ('mt7663pr2h.bin', 'mt7663_n9_v3.bin', 'LICENCE.mediatek'),
+    },
+    # The Echo Plus 2nd gen on the mainline kernel of github.com/LeagueRaINi/lidar-mainline: its modules and
+    # firmware are added by build-lidar-image.sh, not here.
+    'lidar': {
+        'parts': (),
+        'overlay': 'rootfs-lidar',
+        'release': 'techo5-lidar',
+        'default_out': 'lidar-rootfs.tar.gz',
+        'tags': 'dot,lidar',
+        'firmware': (),
+        # The radio's Thread firmware (lidar-rcp/build.sh's lidar-ot-rcp.gbl, put in bin/); left out when missing.
+        'radio': ('bin/lidar-ot-rcp.gbl', 'usr/share/techo5/radio/thread.gbl', 'thread-rcp'),
     },
     'brownie618': {
         'parts': ('airplay', 'spotify', 'wake', 'adopt'),
@@ -655,6 +669,7 @@ ARM64_BOARDS = {
         'release': 'techo5-brownie',
         'default_out': 'brownie618-rootfs.tar.gz',
         'tags': 'dot,cannoli,brownie',
+        'firmware': ('mt7663pr2h.bin', 'mt7663_n9_v3.bin', 'LICENCE.mediatek'),
     },
 }
 
@@ -687,12 +702,13 @@ def arm64_extras(a, parts):
         pryon_stream, vendorwake_exec = resolve_vendorwake(a.pryon_stream, a.vendorwake_exec, a.techo5)
     build_vw = "TECHO5's tools/vendorwake/build.sh (Android NDK; NDK=/path/to/ndk)"
     build_ap = "TECHO5's tools/linux/build-shairport-sync.sh -a arm64"
-    programs = [
-        # source, image path, the kind it must be, how to make it
-        (shairport, 'usr/local/bin/techo5-shairport-sync', ELF_ARM64, build_ap),
-        (nqptp, 'usr/local/bin/techo5-nqptp', ELF_ARM64, build_ap),
-        (a.librespot, 'usr/local/bin/techo5-librespot', ELF_ARM, "TECHO5's tools/linux/build-librespot.sh"),
-    ]
+    programs = []  # source, image path, the kind it must be, how to make it
+    if 'airplay' in parts:
+        programs += [(shairport, 'usr/local/bin/techo5-shairport-sync', ELF_ARM64, build_ap),
+                     (nqptp, 'usr/local/bin/techo5-nqptp', ELF_ARM64, build_ap)]
+    if 'spotify' in parts:
+        programs.append((a.librespot, 'usr/local/bin/techo5-librespot', ELF_ARM,
+                         "TECHO5's tools/linux/build-librespot.sh"))
     if 'wake' in parts:
         programs += [(pryon_stream, VENDORWAKE_DESTS[0][1].lstrip('/'), ELF_ARM, build_vw),
                      (vendorwake_exec, VENDORWAKE_DESTS[1][1].lstrip('/'), ELF_ARM, build_vw)]
@@ -714,7 +730,9 @@ def arm64_extras(a, parts):
         dests.append('usr/local/lib/techo5/' + name)
     if problems:
         sys.exit('the %s image is not built without all of its parts:\n  %s' % (a.board, '\n  '.join(problems)))
-    for name in ('shairport-sync', 'ffmpeg', 'nqptp', 'librespot'):  # ffmpeg: linked into shairport-sync
+    licensed = (('shairport-sync', 'ffmpeg', 'nqptp') if 'airplay' in parts else ()) + (
+        ('librespot',) if 'spotify' in parts else ())
+    for name in licensed:  # ffmpeg: linked into shairport-sync
         for f in sorted(glob.glob(j(HERE, 'licenses', name, '*'))):
             args += ['--data', '%s=/usr/share/licenses/%s/%s' % (f, name, os.path.basename(f))]
     if 'adopt' in parts:
@@ -751,8 +769,9 @@ def main_churro(a, argv=None):
         problem = apkdir_problem(j(HERE, 'packages-%s.txt' % lst), j(inputs, d), CHURRO_SKIP)
         if problem:
             sys.exit(problem)
-    firmware = [p for p in sorted(glob.glob(j(inputs, 'firmware', '**', '*'), recursive=True)) if os.path.isfile(p)]
-    if not all(any(p.endswith(n) for p in firmware) for n in ('mt7663pr2h.bin', 'mt7663_n9_v3.bin', 'LICENCE.mediatek')):
+    firmware = [p for p in sorted(glob.glob(j(inputs, 'firmware', '**', '*'), recursive=True))
+                if os.path.isfile(p)] if cfg['firmware'] else []
+    if not all(any(p.endswith(n) for p in firmware) for n in cfg['firmware']):
         sys.exit('no MT7663 firmware in %s/firmware (fetch-churro-inputs.py)' % inputs)
     models = [m for m in sorted(glob.glob(j(inputs, 'models', '*.tflite')) + glob.glob(j(inputs, 'models', '*.json')))
               if os.path.basename(m) not in ('terminator.tflite', 'terminator.json')]
@@ -793,6 +812,15 @@ def main_churro(a, argv=None):
             cmd += ['--data', '%s=/lib/firmware/%s' % (p, rel)]
         for m in models:
             cmd += ['--data', '%s=/usr/share/techo5/models/%s' % (m, os.path.basename(m))]
+        if 'radio' in cfg:
+            src, dest, lic = cfg['radio']
+            if os.path.isfile(j(REPO, src)):
+                cmd += ['--data', '%s=/%s' % (j(REPO, src), dest)]
+                extra_dests.append(dest)
+                for f in sorted(glob.glob(j(HERE, 'licenses', lic, '*'))):
+                    cmd += ['--data', '%s=/usr/share/licenses/%s/%s' % (f, lic, os.path.basename(f))]
+            else:
+                print('no %s: the image has no Thread firmware for the radio' % src)
         cmd += notice_data()
         cmd += extra_args
         cmd += multicall_links(a.daemon, programs)

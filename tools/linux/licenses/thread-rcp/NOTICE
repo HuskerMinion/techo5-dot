@@ -1,0 +1,17 @@
+Echo Plus (lidar) Thread radio firmware
+=======================================
+
+The Echo Plus 2nd gen image contains firmware for its EFR32MG12 radio: an OpenThread radio
+co-processor, built by tools/linux/lidar-rcp from Silicon Labs' Gecko SDK 4.4.3. The build leaves
+out the SDK's source files and libraries that are under the Silicon Labs Master Software License
+Agreement, and fails if one gets in. It contains:
+
+- OpenThread, Copyright (c) The OpenThread Authors: BSD 3-Clause (OpenThread-LICENSE).
+- Mbed TLS: Apache License 2.0 (mbedTLS-LICENSE).
+- Arm CMSIS startup code, Copyright (c) Arm Limited: Apache License 2.0.
+- Silicon Labs' radio library (RAIL) and device and driver code, Copyright Silicon Laboratories
+  Inc.: zlib License (text in GeckoSDK-License.txt).
+- newlib and the GCC runtime library (the latter under the GCC Runtime Library Exception).
+
+The build also reads some SDK header files (names and constants) that carry the Silicon Labs
+license; see GeckoSDK-License.txt.

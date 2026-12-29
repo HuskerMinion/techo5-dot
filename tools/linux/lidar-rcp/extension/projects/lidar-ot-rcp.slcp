@@ -1,0 +1,35 @@
+# The SDK's ot-rcp sample (Thread radio co-processor over UART) for lidar.
+project_name: lidar-ot-rcp
+label: lidar OpenThread RCP
+package: OpenThread
+description: Thread RCP for the Echo Plus 2nd gen
+category: OpenThread Examples
+quality: production
+component:
+  - id: ot_stack_rcp
+  - id: ot_crash_handler
+  - id: uartdrv_usart
+    instance:
+      - vcom
+  - id: bootloader_interface
+  - id: bootloader_app_properties
+  - id: lidar_board
+    from: lidar
+include:
+  - path: ../../../protocol/openthread/sample-apps/ot-ncp
+    file_list:
+      - path: app.h
+  - path: ../../../util/third_party/openthread/src/lib/platform
+    file_list:
+      - path: reset_util.h
+source:
+  - path: ../../../protocol/openthread/sample-apps/ot-ncp/main.c
+  - path: ../../../protocol/openthread/sample-apps/ot-ncp/app.c
+configuration:
+  - name: SL_BOARD_ENABLE_VCOM
+    value: 1
+  - name: OPENTHREAD_CONFIG_HEAP_EXTERNAL_ENABLE
+    value: 0
+sdk_extension:
+  - id: lidar
+    version: 0.0.1

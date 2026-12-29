@@ -3,7 +3,7 @@
 The Echo (2nd Generation) is a biscuit (the Echo Dot 2, [hardware.md](hardware.md)) in a bigger
 cabinet: the same SoC, partition table and boot chain, a woofer and tweeter behind an external amp, and
 no USB port on the outside. **Status: supported, tested on one unit so far.** Install steps are in
-the [README](../README.md#echo-2nd-gen). This page collects what has been found on it.
+[the install guide](install-radar.md). This page collects what has been found on it.
 
 The tables are read off the first unit on 2026-10-16 (TWRP, read only) unless a line names another
 source. Per-unit values (serials, MAC addresses, calibrations) are not recorded here.
@@ -24,8 +24,7 @@ Tested on one unit, 2026-10-16, on the radar kernel below:
   Dot's.
 - Light sensor: the `tsl2540` is found.
 
-Not yet: the vendor's speaker tuning files (`audio-algorithms/`, below) are not used. It plays
-without them.
+The speaker uses the vendor's tuning files (`audio-algorithms/`, below), read from the unit.
 
 ## Identity
 
@@ -72,6 +71,10 @@ without them.
   `coefs_FBFV2_*`, `coefs_FilterBank_*`; not all named as on biscuit), plus the speaker tuning radar
   adds: `EQ_<n>.cfg` (one per volume step), `ParametricEQ.cfg`, `MBCL.cfg` and
   their VOIP variants, `UserEQ.cfg`.
+
+`boot.sh` looks for a whole Fire OS on `system_b` first, then on `system_a`, then for the same files on a
+partition without the `system/` folder. One unit had that on `system_b`, with its Wi-Fi firmware in
+`etc/firmware` ([#178](https://github.com/HuskerMinion/techo5-dot/issues/178)).
 
 ## Partitions
 
@@ -125,7 +128,10 @@ crossover itself, so the 3.18 filter controls are skipped. The Wi-Fi driver read
 `/lib/firmware`, which the initramfs and `boot.sh` link from the vendor partition.
 
 Tested on one unit, 2026-10-25: Wi-Fi, Home Assistant, the wake word and answers, the speaker, the
-light ring, the buttons and the mute (button and Home Assistant). Not yet tested on 6.1: Bluetooth,
+light ring, the buttons and the mute (button and Home Assistant). Bluetooth is off on 6.1:
+the kernel has a Bluetooth driver of its own on `/dev/stpbt`, and with `btbridge` there too the chip
+stops answering and Wi-Fi goes with it (seen on a unit, 2026-12-28), so `techo5-bt` leaves it alone.
+Not yet tested on 6.1:
 the headphone jack, AirPlay 2. The Echo Dot 2nd gen doesn't run on this kernel yet: it needs its own
 device tree.
 

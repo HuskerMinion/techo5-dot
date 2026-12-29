@@ -8,6 +8,8 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -247,6 +249,43 @@ class PushHint(unittest.TestCase):
             self.assertIn('nothing was sent', str(e.exception.code))
 
 
+class KnownHostsPath(unittest.TestCase):
+    """ssh splits UserKnownHostsFile at spaces unless it is quoted: a folder with a space in its name then
+    gave "No ED25519 host key is known" (techo5-dot#112)."""
+
+    # Two spaces: ssh prints the paths it understood with one between them, so a split one shows.
+    PATH = '/tmp/my  folder/known_hosts'
+
+    def understood(self, cmd):
+        """The option as ssh itself reads it from cmd, without connecting."""
+        opt = [a for a in cmd if a.startswith('UserKnownHostsFile=')]
+        self.assertEqual(len(opt), 1)
+        if not shutil.which('ssh'):
+            self.assertEqual(opt[0], 'UserKnownHostsFile="%s"' % self.PATH)
+            return self.PATH
+        out = subprocess.run(['ssh', '-F', 'none', '-G', '-o', opt[0], 'h'], capture_output=True, text=True, check=True).stdout
+        return [x.split(' ', 1)[1] for x in out.splitlines() if x.startswith('userknownhostsfile ')][0]
+
+    def test_push(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for board in ('brownie', 'churro'):
+                push = _load('push_%s_rootfs' % board, os.path.join(HERE, 'linux', 'push-%s-rootfs.py' % board))
+                tar = rootfs(os.path.join(tmp, board + '.tar.gz'), 'techo5-%s v1 (abc)' % board)
+                with self.subTest(board=board), \
+                        mock.patch.object(sys, 'argv', ['push', '--host', 'h', '--known-hosts', self.PATH, tar]), \
+                        mock.patch.object(push.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    push.main()
+                self.assertEqual(self.understood(run.call_args[0][0]), self.PATH)
+
+    def test_churro_installer(self):
+        ic = _load('install_churro', os.path.join(HERE, 'install-churro.py'))
+        self.assertEqual(self.understood(ic.ssh_base_cmd('h', '/k', self.PATH)), self.PATH)
+        with mock.patch.object(ic.subprocess, 'run') as run:
+            ic.reboot_remote_fire_and_forget('h', '/k', self.PATH)
+        self.assertEqual(self.understood(run.call_args[0][0]), self.PATH)
+
+
 def misc_block(slot, recovery=False):
     """firebreak's laser.misc_image, as its source writes it."""
     block = bytearray(0x80000)
@@ -410,6 +449,7 @@ class Install(unittest.TestCase):
                 mock.patch.object(ib, 'RamLoader', return_value=loader) as m.ram_loader, \
                 mock.patch.object(ib, 'rescue_setup', return_value=('192.0.2.1', 'k', 'known')) as m.rescue, \
                 mock.patch.object(ib, 'wait_healthy', return_value=True) as m.healthy, \
+                mock.patch.object(ib, 'say_done') as m.done, \
                 mock.patch.object(il.subprocess, 'run', return_value=mock.Mock(returncode=0)) as m.run, \
                 contextlib.redirect_stdout(io.StringIO()):
             il.main()
@@ -425,6 +465,7 @@ class Install(unittest.TestCase):
                                            ('misc', self.images['misc_b'])])
         self.assertIs(m.rescue.call_args.args[-1], il.LASER)
         self.assertIs(m.healthy.call_args.args[-1], il.LASER)
+        self.assertEqual(m.done.call_args.args[-2:], ('Echo', 'Echo'))
         push = m.run.call_args.args[0]
         self.assertIn('push-brownie-rootfs.py', push[1])
         self.assertEqual(push[2:6], ['--board', 'laser', '--only', '--installer'])
@@ -448,6 +489,27 @@ class Install(unittest.TestCase):
         with self.assertRaises(techo5lib.Fail) as e:
             self.run_main('--rootfs', brownie, '--ssh-key', self.key + '.pub')
         self.assertIn('not an Echo 4th gen root filesystem', str(e.exception))
+
+
+class FetchOta(unittest.TestCase):
+    def test_the_cache_folder_is_made_before_the_download(self):
+        """On a computer where firebreak never ran, its cache folder is not there yet (#210)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, 'new', 'firebreak')
+            ota = os.path.join(folder, 'ota.bin')
+
+            def download(build, builds):
+                with open(ota, 'wb'):  # fails without the folder, as firebreak's own does
+                    return ota
+            root, cache, updates = (types.ModuleType(n) for n in ('firebreak', 'firebreak.cache', 'firebreak.updates'))
+            cache.make_cache = lambda: os.makedirs(folder, exist_ok=True)
+            updates.download = download
+            root.cache, root.updates = cache, updates
+            device = SimpleNamespace(BUILDS={il.BUILD: SimpleNamespace(name='ota.bin')})
+            with mock.patch.dict(sys.modules, {'firebreak': root, 'firebreak.cache': cache, 'firebreak.updates': updates}), \
+                    mock.patch.object(il, 'firebreak_pins', return_value=(None, device)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(il.fetch_ota(), ota)
 
 
 if __name__ == '__main__':

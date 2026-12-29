@@ -317,6 +317,90 @@ class Firebreak(unittest.TestCase):
             ic.check_cannoli(SERIAL, {'ro.product.device': 'checkers', 'ro.build.product': 'checkers'})
         ic.check_cannoli(SERIAL, {'ro.product.device': 'cannoli'})
 
+    def test_cheesecake_takes_its_own_images(self):
+        pinned = ('BOARD',) + tuple(ic.CHEESECAKE)
+        saved = {k: getattr(ic, k) for k in pinned}
+        self.addCleanup(lambda: [setattr(ic, k, v) for k, v in saved.items()])
+        ic.check_cannoli(SERIAL, {'ro.product.device': 'cheesecake'})
+        self.assertEqual(ic.BOARD, 'cheesecake')
+        for k, v in ic.CHEESECAKE.items():
+            self.assertEqual(getattr(ic, k), v, k)
+        self.assertNotEqual(ic.STOCK_BOOT_SHA256, saved['STOCK_BOOT_SHA256'])
+        self.assertIn('cheesecake', ic.OTA_NAME)
+        # Read again later in the same run: the same board passes, a cannoli would be another unit.
+        ic.check_cannoli(SERIAL, {'ro.build.product': 'cheesecake'})
+        with self.assertRaises(techo5lib.Fail) as e:
+            ic.check_cannoli(SERIAL, {'ro.product.device': 'cannoli'})
+        self.assertIn('not the cheesecake it was', str(e.exception))
+
+    def test_cannoli_keeps_its_images(self):
+        saved = {k: getattr(ic, k) for k in ('BOARD',) + tuple(ic.CHEESECAKE)}
+        self.addCleanup(lambda: [setattr(ic, k, v) for k, v in saved.items()])
+        ic.check_cannoli(SERIAL, {'ro.product.device': 'cannoli'})
+        self.assertEqual(ic.BOARD, 'cannoli')
+        self.assertEqual(ic.STOCK_BOOT_SHA256, saved['STOCK_BOOT_SHA256'])
+        self.assertNotIn('cheesecake', ic.OTA_NAME)
+
+
+def i2c(*lights, unbound=()):
+    """What read_cheesecake_hwfixup() reads: each i2c device's uevent, those in unbound with no driver."""
+    out = ['==', 'DRIVER=tas2764', 'OF_NAME=tas2764', 'OF_FULLNAME=/soc/i2c@11007000/tas2764@3e', '==', 'DEVTYPE=i2c_adapter']
+    for n in lights + tuple(unbound):
+        out += ['=='] + (['DRIVER=' + n.split('@')[0]] if n in lights else [])
+        out += ['OF_NAME=' + n.split('@')[0], 'OF_FULLNAME=/soc/i2c@10019100/' + n, 'MODALIAS=x']
+    return '\n'.join(out)
+
+
+class ClockChips(unittest.TestCase):
+    """The Dot with a clock comes with different light ring and display chips, on addresses they share."""
+
+    def nodes(self, *lights, **kw):
+        args = ic.cheesecake_hwfixup(i2c(*lights, **kw))
+        return args and args[len('nodes='):].split(',')
+
+    def test_the_mix_of_the_first_unit(self):
+        self.assertEqual(self.nodes('aw21036@34', 'aw21036@35', 'aw21036@37', 'lp5036@31'), [
+            '/soc/i2c@11007000/max98396@38|/soc/i2c@11007000/tas2764@3e',
+            '/soc/i2c@11008000/tlv320adc5140@4c|/soc/i2c@11008000/ak5704@10',
+            '/soc/i2c@10019100/lp5036@31', '/soc/i2c@10019100/aw21036@34', '/soc/i2c@10019100/aw21036@35',
+            '/soc/i2c@10019100/aw21036@37'])
+
+    def test_every_ring_with_every_display(self):
+        for ring in ic.CHEESECAKE_RINGS:
+            for display in ic.CHEESECAKE_DISPLAYS:
+                got = self.nodes(*(display + (ring,)))
+                self.assertEqual([n.rsplit('/', 1)[1] for n in got[2:]], [ring] + list(display))
+                self.assertLessEqual(len(got), 8)  # cannoli_hwfixup.c's MAX_NODES
+
+    def test_a_chip_without_a_driver_is_not_there(self):
+        # The device tree lists parts of other units too: only one Fire OS drives counts.
+        got = self.nodes('is31fl3246@31', 'lp5036@30', 'lp5036@32', 'lp5036@33', unbound=('lp5036@31', 'aw21036@34'))
+        self.assertEqual(got[2], '/soc/i2c@10019100/is31fl3246@31')
+
+    def test_what_is_not_one_ring_and_one_display_is_not_guessed(self):
+        self.assertIsNone(self.nodes())
+        self.assertIsNone(self.nodes('lp5036@31'))
+        self.assertIsNone(self.nodes('lp5036@31', 'aw21036@34', 'aw21036@35'))
+        self.assertIsNone(self.nodes('aw21036@34', 'aw21036@35', 'aw21036@37'))
+        self.assertIsNone(self.nodes('lp5036@31', 'is31fl3246@31', 'aw21036@34', 'aw21036@35', 'aw21036@37'))
+
+    def test_the_installer_stops_when_it_cannot_tell(self):
+        adb = SimpleNamespace(sh=lambda cmd: i2c('lp5036@31', 'other@40'))
+        with self.assertRaises(techo5lib.Fail) as e:
+            ic.read_cheesecake_hwfixup(adb)
+        self.assertIn('lp5036@31, other@40', str(e.exception))
+        self.assertIn('--hwfixup-args', str(e.exception))
+
+    def test_the_image_is_not_built_without_them(self):
+        with tempfile.TemporaryDirectory() as d:
+            ko = os.path.join(d, 'h.ko')
+            open(ko, 'wb').close()
+            for extra in ([], ['--hwfixup-args', 'ring=none']):
+                r = subprocess.run([sys.executable, os.path.join(HERE, 'linux', 'build-cannoli-image.py'), '--unit', d,
+                                    '--board', 'cheesecake', '--hwfixup', ko] + extra, capture_output=True, text=True)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn('--hwfixup-args', r.stderr)
+
 
 class Manifest(unittest.TestCase):
     def test_round_trip_in_volume_order(self):
@@ -463,8 +547,9 @@ class Simulated(unittest.TestCase):
         with open(os.path.join(bundle, 'bundle.json'), 'w') as f:
             json.dump({k: v for k, v in m.items() if v is not None}, f)
 
-    def run_installer(self, state, *extra, build='NS6575/8349', number='0013323246980', name='Test'):
-        env = dict(self.env, TECHO5_SIM_STATE=state, TECHO5_SIM_BUILD=build, TECHO5_SIM_NUMBER=number)
+    def run_installer(self, state, *extra, build='NS6575/8349', number='0013323246980', name='Test', product='cannoli'):
+        env = dict(self.env, TECHO5_SIM_STATE=state, TECHO5_SIM_BUILD=build, TECHO5_SIM_NUMBER=number,
+                   TECHO5_SIM_PRODUCT=product)
         r = subprocess.run([sys.executable, os.path.join(HERE, 'install-cannoli.py'), '--adb', SIM, '--serial', SERIAL,
                             '--unit', os.path.join(self.d, 'unit'), '--inputs', self.inputs, '--firebreak', self.d,
                             '--dry-run'] + (['--name', name] if name else []) + list(extra),
@@ -477,6 +562,17 @@ class Simulated(unittest.TestCase):
         self.assertIn('newer than NS6575/8349', out)
         self.assertIn('off Wi-Fi', out)
         self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
+
+    def test_the_one_with_a_clock_is_sent_to_firebreaks_own_route(self):
+        # Never cannoli's unlock or its one-way upgrade: stock on any build, or rooted on an older one.
+        for state, build, number in (('stock', 'NS6575/8349', '0013323246980'), ('stock', 'NS65751/8888', '0013759592580'),
+                                     ('stock', 'NS6574/8149', ''), ('rooted', 'NS6574/8149', '')):
+            code, out = self.run_installer(state, build=build, number=number, product='cheesecake')
+            self.assertEqual(code, 1, out)
+            self.assertIn('firebreak unlock --device cheesecake', out)
+            self.assertNotIn('--device cannoli', out)
+            self.assertNotIn('ONE-WAY', out)
+            self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
 
     def test_stock_unit_is_unlocked_by_firebreak_without_bundle(self):
         code, out = self.run_installer('stock')
@@ -655,6 +751,12 @@ class Simulated(unittest.TestCase):
             self.assertEqual(code, 1, (extra, out))
             self.assertIn('--for-someone-else', out, extra)
             self.assertIn(extra[0], out, extra)
+
+    def test_a_missing_ssh_key_file_is_said_plainly(self):
+        code, out = self.run_installer('stock', '--ssh-key', '/no/such/key.pub')
+        self.assertEqual(code, 1, out)
+        self.assertIn('nothing at /no/such/key.pub', out)
+        self.assertNotIn('Traceback', out)
 
     def test_unauthorized_stock_unit_goes_to_the_unlock(self):
         # A factory-reset unit: stock adb is secure and nothing can accept this computer's key.
@@ -1123,7 +1225,7 @@ class PushText(unittest.TestCase):
 class Gift(unittest.TestCase):
     def args(self, **kw):
         import argparse
-        d = dict(for_someone_else=False, wifi_ssid=None, wifi_passphrase_file=None, key_file=None, name=None,
+        d = dict(for_someone_else=False, wifi_ssid=None, wifi_copied=None, wifi_passphrase_file=None, key_file=None, name=None,
                  serial=SERIAL)
         d.update(kw)
         return argparse.Namespace(**d)
@@ -1195,6 +1297,12 @@ class RingId(unittest.TestCase):
         spec.loader.exec_module(img)
         self.assertEqual(img.hwfixup_args(' ring=/soc/i2c@10019100/lp5036@31 '), 'ring=/soc/i2c@10019100/lp5036@31')
         self.assertEqual(img.hwfixup_args('ring=none nodes=/a@1,/b@2'), 'ring=none nodes=/a@1,/b@2')
+        # The Echo Dot 5th gen with clock names alternatives with '|' and its display's three chips.
+        clock = ic.cheesecake_hwfixup(i2c('lp5036@31', 'aw21036@34', 'aw21036@35', 'aw21036@37'))
+        self.assertEqual(img.hwfixup_args(clock), clock)
+        self.assertEqual(img.BOARDS['cheesecake'][1], 'cheesecake-pvt-recovery')
+        self.assertEqual(img.BOARDS['cannoli'], (img.FIRE_OS_BUILDS, img.CONFIG))
+        self.assertEqual(sorted(img.BOARDS['cheesecake'][0]), sorted(img.FIRE_OS_BUILDS))
         for bad in ('ring=x;reboot', 'ring=$(id)', 'foo=1', 'ring'):
             with self.assertRaises(Exception):
                 img.hwfixup_args(bad)
@@ -1231,6 +1339,11 @@ class BootDefault(unittest.TestCase):
         self.assertNotIn('Volume-Up', ic.slot_b_power_on())
         self.assertIn('with Volume-Up held', ic.fireos_power_on())
         self.assertEqual(ic.slot_b_button(), 'with no button')
+
+    def test_the_one_with_a_clock_is_read_the_same(self):
+        clock = ic.boot_default_tool().CHEESECAKE
+        self.assertEqual(ic.read_boot_default(self.FakeUnit(clock.root_a)), 'fireos')
+        self.assertEqual(ic.read_boot_default(self.FakeUnit(clock.pins['techo5'])), 'techo5')
 
     def test_an_unknown_uboot_a_is_taken_as_firebreaks(self):
         self.assertEqual(ic.read_boot_default(self.FakeUnit('0' * 64)), 'fireos')

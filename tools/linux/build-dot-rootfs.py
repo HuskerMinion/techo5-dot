@@ -22,7 +22,7 @@ The Echo Input (cupcake) is the Dot 3's board and runs this same root filesystem
 (build-cannoli-bt-modules.sh, with their load-order) and ubiblock (through which boot.sh adopts the unit's
 speaker tuning from system_a); no wmtup. Its Wi-Fi and Bluetooth driver and
 firmware are the unit's own and stay out: the slot-B ramdisk, built from the unit's backup, adopts them
-into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's when built, else Alpine's.
+into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's.
 --board churro builds the Echo Pop's (MT8519, arm64) for TECHO5's own Linux 6.18 kernel: an aarch64 Alpine
 base and packages (fetch-churro-inputs.py, in inputs-churro/), echod built for arm64 with -tags
 dot,cannoli,churro, its boot scripts (rootfs-churro, over the Dot 2's) and the MT7663 Wi-Fi/Bluetooth firmware
@@ -39,6 +39,9 @@ The image leaves out what its packages bring that nothing on the board uses (DRO
 busybox: /bin/busybox is a hard link to /bin/busybox.static. After the build, check_image() reads the
 tarball back: every library a program needs is there, nothing left in it names a library left out, and
 the links are links.
+
+--board laser builds the Echo 4th gen's: the Echo Dot 4th gen's with rootfs-laser over it, and three small
+programs for its Zigbee and Thread radio, compiled here from tools/linux/rcp with the Android NDK (--ndk).
 
 --board brownie618 builds the Echo Dot 4th gen's (MT8512, arm64) for TECHO5's Linux 6.18 kernel from the
 same aarch64 inputs (inputs-churro/), with echod built for arm64 (-tags dot,cannoli,brownie) and its own
@@ -160,20 +163,62 @@ DROP_UNUSED = (
     ('usr/lib/libss.so*', ('libss.so',)),
     # The Alpine base's zlib, left behind by the zlib package's newer one: libz.so.1 names the newer.
     ('usr/lib/libz.so.1.3.*', ()),
+    # Alpine's package manager and the keys it checks packages with: an image is built whole and nothing on
+    # the board installs packages (the add-ons bring their own apk). lib/apk/db stays: it says what is in here.
+    ('sbin/apk', ()),
+    ('usr/lib/libapk.so*', ('libapk.so',)),
+    ('etc/apk/keys/*', ()),
+    ('usr/share/apk/keys/*', ()),
+    # e2fsprogs' filesystem maker and its settings, and the settings of e2scrub, which isn't in the image:
+    # nothing on the board makes an ext4. e2fsck is another matter (DROP_NO_EXT4).
+    ('sbin/mke2fs', ()),
+    ('sbin/mkfs.ext[234]', ()),
+    ('etc/mke2fs.conf', ()),
+    ('etc/e2scrub.conf', ()),
+)
+
+# Left out too where userdata is UBIFS (the Echo Dot 5th gen, the Echo Dot 4th gen): e2fsck and its libraries.
+# The Echo Dot 2nd gen's and 3rd gen's boot.sh check their ext4 userdata with it (lib/techo5-fsck.sh). The
+# Echo 4th gen has ext4 as well: its boot.sh doesn't check it today, and its eMMC has the room.
+DROP_NO_EXT4 = (
+    ('sbin/e2fsck', ()),
+    ('sbin/fsck.ext[234]', ()),
+    ('usr/lib/libext2fs.so*', ('libext2fs.so',)),
+    ('usr/lib/libe2p.so*', ('libe2p.so',)),
+    ('usr/lib/libcom_err.so*', ('libcom_err.so',)),
+)
+NO_EXT4_BOARDS = ('cannoli', 'brownie')
+
+# Left out of the armv7 images: spandsp and what only it needs. Alpine's bluealsa uses it to hide lost packets
+# in mSBC, wideband speech on Bluetooth calls; build-bluealsa.sh's has no mSBC, as the Dots run A2DP only. The
+# arm64 images carry Alpine's bluealsa, so they keep these.
+DROP_NO_MSBC = (
+    ('usr/lib/libspandsp.so*', ('libspandsp.so',)),
+    ('usr/lib/libtiff.so*', ('libtiff.so',)),
+    ('usr/lib/libjpeg.so*', ('libjpeg.so',)),
+    ('usr/lib/libwebp.so*', ('libwebp.so',)),
+    ('usr/lib/libsharpyuv.so*', ('libsharpyuv.so',)),
+    ('usr/lib/libzstd.so*', ('libzstd.so',)),
 )
 
 
-def drop_unused_args():
+def drop_list(board):
+    """What the board's image leaves out."""
+    return (DROP_UNUSED + (DROP_NO_EXT4 if board in NO_EXT4_BOARDS else ())
+            + (() if board in ARM64_BOARDS else DROP_NO_MSBC))
+
+
+def drop_unused_args(board):
     out = []
-    for pattern, _ in DROP_UNUSED:
+    for pattern, _ in drop_list(board):
         out += ['--drop-unused', pattern]
     return out
 
 
-def check_image(path, links):
+def check_image(path, links, board):
     """Reads the built tarball back and stops the build when something left out was still needed: a
     library a program in it needs through DT_NEEDED that is not there, a file still naming a library
-    DROP_UNUSED left out, or one of links ({path: file it is a hard link to}) not a hard link to it."""
+    drop_list(board) left out, or one of links ({path: file it is a hard link to}) not a hard link to it."""
     import tarfile
     sys.path.insert(0, HERE)
     import elfdeps
@@ -184,7 +229,7 @@ def check_image(path, links):
         for n in elfs[p].needed:
             if n not in elfdeps.MUSL_BUILTIN and not any(elfdeps.resolve(tree, d + '/' + n) for d in elfdeps.LIBDIRS):
                 problems.append('%s needs %s, which is not in the image' % (p, n))
-    gone = [so.encode() for _, sonames in DROP_UNUSED for so in sonames]
+    gone = [so.encode() for _, sonames in drop_list(board) for so in sonames]
     for p, (kind, data) in sorted(tree.items()):
         if kind != 'file' or p == 'lib/apk/db/installed':
             continue
@@ -301,6 +346,46 @@ def vendorwake_adds(pryon_stream, vendorwake_exec):
     return out
 
 
+# The Echo 4th gen's Zigbee and Thread radio (rootfs-laser's techo5-rcp): TECHO5's own three small programs from
+# tools/linux/rcp, installed in RADIO_DIR. Everything else of the radio's is the unit's own Fire OS's.
+RADIO_DIR = '/usr/local/lib/techo5/rcp'
+# file: its source, its mode's mkrootfs.py argument, and what clang needs besides RADIO_FLAGS.
+RADIO_PROGRAMS = (
+    ('libpwrsvc.so', 'pwrsvc.c', '--data', ('-shared', '-fPIC', '-Wl,-soname,libpwrsvc.so')),
+    ('libpwr_timer.so', 'pwr_timer.c', '--data', ('-shared', '-fPIC', '-Wl,-soname,libpwr_timer.so')),
+    ('rcp-exec', 'rcp-exec.c', '--add', ('-static', '-ffreestanding', '-marm')),
+)
+# No build id, compiler name or path goes in, so one NDK makes the same files every time.
+RADIO_FLAGS = ('--target=armv7a-linux-androideabi25', '-Wall', '-Wextra', '-Werror', '-Os', '-fno-stack-protector',
+               '-fno-ident', '-nostdlib', '-s', '-Wl,--build-id=none', '-Wl,--hash-style=both',
+               '-Wl,-z,max-page-size=4096')
+
+
+def ndk_clang(ndk=None):
+    """The Android NDK's clang: from ndk, or $NDK, $ANDROID_NDK_HOME or the version release-dot.ps1 names."""
+    ndk = (ndk or os.environ.get('NDK') or os.environ.get('ANDROID_NDK_HOME')
+           or os.path.join(os.path.expanduser('~'), 'Android', 'Sdk', 'ndk', '28.2.13676358'))
+    found = sorted(glob.glob(os.path.join(ndk, 'toolchains', 'llvm', 'prebuilt', '*', 'bin', 'clang'))
+                   + glob.glob(os.path.join(ndk, 'toolchains', 'llvm', 'prebuilt', '*', 'bin', 'clang.exe')))
+    if not found:
+        sys.exit("no Android NDK in %s: the Echo 4th gen's radio programs are built with it, as the vendor-wake "
+                 'helpers are (set NDK=/path/to/ndk or pass --ndk)' % ndk)
+    return found[0]
+
+
+def radio_programs(out_dir, ndk=None):
+    """Builds RADIO_PROGRAMS into out_dir and returns mkrootfs.py's arguments for them."""
+    clang = ndk_clang(ndk)
+    args = []
+    for name, src, kind, flags in RADIO_PROGRAMS:
+        out = os.path.join(out_dir, name)
+        rc = subprocess.run([clang] + list(RADIO_FLAGS + flags) + ['-o', out, os.path.join(HERE, 'rcp', src)]).returncode
+        if rc != 0:
+            sys.exit('building %s from tools/linux/rcp/%s failed' % (name, src))
+        args += [kind, '%s=%s/%s' % (out, RADIO_DIR, name)]
+    return args
+
+
 # Each package list and the inputs folder that holds it.
 PACKAGE_DIRS = (('rescue', 'apks-dot'), ('bt', 'apks-bt-dot'), ('rootfs', 'apks-rootfs-dot'))
 
@@ -376,6 +461,9 @@ def main(argv=None):
                     help='vendor-wake Pryon helper binary (default: bin/pryon_stream, else <techo5>/tools/vendorwake/out/pryon_stream)')
     ap.add_argument('--vendorwake-exec', default=None,
                     help='vendor-wake sandbox launcher binary (default: bin/vendorwake-exec, else <techo5>/tools/vendorwake/out/vendorwake-exec)')
+    ap.add_argument('--ndk', default=None,
+                    help="with --board laser: the Android NDK that builds the radio's small programs (default: $NDK, "
+                         '$ANDROID_NDK_HOME or ~/Android/Sdk/ndk/28.2.13676358)')
     ap.add_argument('--librespot', default=j(REPO, 'bin', 'techo5-librespot'),
                     help="Spotify Connect's receiver: techo5's tools/linux/build-librespot.sh writes it as "
                          "bin/techo5-librespot-arm there; left out when missing")
@@ -411,7 +499,7 @@ def main(argv=None):
             a.bt_modules = j(REPO, 'build', a.board + '-bt-modules')  # each kernel's own, never another board's
         order_file = j(a.bt_modules, 'load-order')
         if brownie and not os.path.exists(order_file):
-            print('no %s: the image has no Bluetooth stack (tools/linux/build-brownie-bt-modules.sh builds the Echo Dot 4th gen\'s)' % order_file)
+            print('no %s: the image has no Bluetooth stack (tools/linux/build-brownie-bt-modules.sh builds the one for the Echo Dot 4th gen and the Echo 4th gen)' % order_file)
             order, modules = [], []
         elif not os.path.exists(order_file):
             sys.exit('missing %s (tools/linux/build-cannoli-bt-modules.sh)' % order_file)
@@ -419,14 +507,14 @@ def main(argv=None):
             with open(order_file) as f:
                 order = [l.strip() for l in f if l.strip()]
             modules = [j(a.bt_modules, m + '.ko') for m in order] + [order_file]
-        if a.board == 'brownie':
+        if brownie:
             # Built beside the Bluetooth modules, not in their load-order: boot.sh loads it by name, on the
-            # model with clock only. Never the Echo 4th gen's (laser), which has another kernel.
+            # Echo Dot 4th gen with clock and on the Echo 4th gen (laser).
             dsphold = j(a.bt_modules, 't5_dsphold.ko')
             if os.path.exists(dsphold):
                 modules.append(dsphold)
             else:
-                print('no %s: the image has no restart hold for the Echo Dot 4th gen with clock (tools/linux/build-brownie-bt-modules.sh builds it)' % dsphold)
+                print('no %s: the image has no restart hold (tools/linux/build-brownie-bt-modules.sh builds it)' % dsphold)
     else:
         modules = [j(a.bt_modules, m + '.ko') for m in ('cmac', 'bluetooth', 'hci_vhci', 'rfcomm')]
     # The 2019 Echo Dot 3 (crumpet) runs the 2018 one's image on a 32-bit kernel: boot.sh loads its own four from
@@ -436,13 +524,12 @@ def main(argv=None):
         print('no %s: the image has no Bluetooth stack for the 2019 Echo Dot 3 '
               '(tools/linux/build-crumpet-bt-modules.sh builds it)' % a.crumpet_bt_modules)
         crumpet_modules = []
-    bluealsa = [] if cannoli and not os.path.exists(a.bluealsa) else [a.bluealsa]
-    if not bluealsa:
-        print("no %s: Alpine's bluez-alsa 4.3.1 goes in (build-bluealsa.sh has the AAC fix)" % a.bluealsa)
-    needs = [a.daemon, busybox] + bluealsa + ([a.wpa_supplicant] + modules + crumpet_modules if donut or cannoli else [a.wmtup])
+    needs = [a.daemon, busybox, a.bluealsa] + ([a.wpa_supplicant] + modules + crumpet_modules if donut or cannoli else [a.wmtup])
     for f in needs:
         if not os.path.exists(f):
             sys.exit('missing %s (docs/building.md says how to fetch or build it)' % f)
+    if laser:
+        ndk_clang(a.ndk)  # stops here without one
     pryon_stream, vendorwake_exec = resolve_vendorwake(a.pryon_stream, a.vendorwake_exec, a.techo5)
     vw_adds = vendorwake_adds(pryon_stream, vendorwake_exec) + vendorwake_reader_data(pryon_stream)
     # btbridge on every one of these boards, ubiblock on the Echo Dot 5th gen: echod, through a hard link.
@@ -499,12 +586,11 @@ def main(argv=None):
             '--overlay', overlay,
             # avahi announces only what the AirPlay and Spotify Connect receivers register, not SSH.
             '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
-            ] + drop_unused_args() + [
+            ] + drop_unused_args(a.board) + [
             '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'cannoli': 'techo5-cannoli',
                                           'brownie': 'techo5-brownie', 'laser': 'techo5-laser'}.get(a.board, 'techo5-dot'),
                                          a.release, commit), '-o', a.out]
-    for b in bluealsa:
-        cmd += ['--add', b + '=/usr/bin/bluealsa']
+    cmd += ['--add', a.bluealsa + '=/usr/bin/bluealsa']
     if donut or cannoli:
         cmd += ['--add', a.wpa_supplicant + '=/sbin/wpa_supplicant']
         for m in modules:
@@ -535,13 +621,19 @@ def main(argv=None):
         cmd += ['--data', '%s=/usr/share/techo5/models/%s' % (m, os.path.basename(m))]
     # TECHO5's own NOTICE: the open-source code, fonts, models and programs the image carries and their licenses.
     cmd += notice_data()
+    if laser:
+        radio = j(tmp, 'radio')
+        os.mkdir(radio)
+        cmd += radio_programs(radio, a.ndk)
     rc = subprocess.run(cmd).returncode
     if tmp:
         shutil.rmtree(tmp, ignore_errors=True)
     if rc != 0:
         sys.exit('building the root filesystem failed')
     check_image(a.out, dict({'usr/local/bin/%s' % n: 'usr/local/bin/echod' for n in programs},
-                            **{'bin/busybox': 'bin/busybox.static'}))
+                            **{'bin/busybox': 'bin/busybox.static'}), a.board)
+    if laser:
+        check_has(a.out, ['usr/local/sbin/techo5-rcp'] + [RADIO_DIR.lstrip('/') + '/' + p[0] for p in RADIO_PROGRAMS])
     print('rootfs for release %s -> %s' % (a.release, a.out))
 
 
@@ -694,7 +786,7 @@ def main_churro(a, argv=None):
                 '--link', '/bin/busybox=/bin/busybox.static',
                 '--overlay', overlay,
                 '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
-                ] + drop_unused_args() + [
+                ] + drop_unused_args(a.board) + [
                 '--release', '%s %s (%s)' % (cfg['release'], a.release, commit), '-o', out]
         for p in firmware:
             rel = os.path.relpath(p, j(inputs, 'firmware')).replace(os.sep, '/')
@@ -710,7 +802,7 @@ def main_churro(a, argv=None):
     if rc != 0:
         sys.exit('building the root filesystem failed')
     links = {'usr/local/bin/' + p: 'usr/local/bin/echod' for p in programs}
-    check_image(out, dict(links, **{'bin/busybox': 'bin/busybox.static'}))
+    check_image(out, dict(links, **{'bin/busybox': 'bin/busybox.static'}), a.board)
     check_has(out, extra_dests)
     print('rootfs (%s, arm64) for release %s -> %s' % (a.board, a.release, out))
 

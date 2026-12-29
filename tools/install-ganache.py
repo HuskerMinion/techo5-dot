@@ -58,6 +58,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, Console, Fail, ask_keep_vendor_wake, ask_name,  # noqa: E402
                        ask_wifi, check_console_line, check_serial_access, check_ssh_identity,
                        convert_techo5_only, fail, interactive, new_api_key, note, repo_root,
@@ -425,6 +426,24 @@ def address(text):
     return got[-1] if got else None
 
 
+def say_done(console, keep, name, what='Dot'):
+    """The last lines: where the unit is now, or that it has no address. Never the rescue's address, which was the
+    unit's before its last restart and may be nobody's now (techo5-dot#196)."""
+    for n in range(4):
+        ip = address(console.run(ADDRESS, 10))
+        if ip:
+            step('done: healthy at %s' % ip)
+            print('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'
+                  '   with the encryption key in %s. It is "%s" there.' % (ip, keep, name))
+            return
+        if n < 3:
+            time.sleep(10)
+    step('done: installed and healthy, but the %s has no network address yet' % what)
+    print('   It got no IPv4 address on your Wi-Fi after its last restart. Unplug it, wait a few seconds and plug it in\n'
+          '   again. Home Assistant then finds it under Settings > Devices & services as "%s", with the encryption key\n'
+          '   in %s. If it does not show up, look for it in your router\'s list of devices.' % (name, keep))
+
+
 def read_pubkey(path):
     """The SSH public key, one line, checked before anything is written: it goes over the console."""
     try:
@@ -537,7 +556,7 @@ def rescue_setup(a, serial, console, pub, name):
 
     wifi_key = None
     if a.wifi:
-        conf = dict(l.split('=', 1) for l in ask_wifi(a.wifi).strip().splitlines())
+        conf = dict(l.split('=', 1) for l in (getattr(a, 'wifi_copied', None) or ask_wifi(a.wifi)).strip().splitlines())
         wifi_key = conf['psk']
         first = console.run('wifi-set --hex %s %s' % (shlex.quote(conf['ssid']), shlex.quote(conf['psk'])), 90) or ''
         ip = address(first)
@@ -603,6 +622,7 @@ def main():
     ap.add_argument('--work', default=os.path.join(repo_root(), 'ganache-work'), help='where the OTA and the built images go')
     ap.add_argument('--name', help='the name Home Assistant shows (default: asked, "Echo Dot")')
     ap.add_argument('--wifi', help="the Wi-Fi network's name; its passphrase is asked for (default: the one the rescue already has)")
+    ap.add_argument('--wifi-from', metavar='ADDRESS', help=WIFI_FROM_HELP)
     ap.add_argument('--key-file', help="a Home Assistant key to use (32 bytes of base64); default: the Dot's own, else a new one")
     ap.add_argument('--ssh-key', help='an SSH public key allowed in as root; its private key pushes the root filesystem')
     ap.add_argument('--identity', help='the private key for the push (default: --ssh-key without .pub)')
@@ -655,6 +675,7 @@ def main():
         if not a.identity or not os.path.isfile(a.identity):
             fail('the private key for the push was not found; give --identity')
         check_ssh_identity(a.identity, pub)
+        take_wifi_from(a)
         if a.key_file and os.path.exists(a.key_file):
             with open(a.key_file) as f:
                 if not valid_api_key(f.read().strip()):
@@ -704,7 +725,6 @@ def main():
     if not healthy:
         fail('the root filesystem did not report healthy in 5 minutes. The unit falls back to the rescue on '
              'its own; its USB console and /data/techo5-linux/*.log say why. The key is in %s.' % keep)
-    ip = address(console.run(ADDRESS, 10)) or ip
     if a.techo5_only:
         step('5. TECHO5 only: both boot slots, Fire OS\'s system as the second root filesystem slot')
         convert_techo5_only(console, a.keep_vendor_wake, 'docs/install-ganache.md')
@@ -724,9 +744,7 @@ def main():
         if not healthy or nums[1] == 0:
             fail('after techo5-only the Dot did not come back healthy with slot b on system_a; its USB console '
                  'and /data/techo5-linux/first-boot.log say why')
-    step('done: healthy at %s' % ip)
-    print('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'
-          '   with the encryption key in %s. It is "%s" there.' % (ip, keep, name))
+    say_done(console, keep, name)
 
 
 if __name__ == '__main__':

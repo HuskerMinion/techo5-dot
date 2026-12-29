@@ -45,8 +45,8 @@
                                       and their indexes (TECHO5 cmd/mkpack), so a unit fetches only the
                                       files that changed; the manifest names them with the tarballs
     echod-arm-laser                   the Echo 4th gen's daemon (-tags dot,cannoli,brownie,laser)
-    techo5-laser-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board laser),
-                                      without a Bluetooth stack yet
+    techo5-laser-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board laser), with
+                                      the Echo Dot 4th gen's Bluetooth modules (its kernel takes the same)
     echod-arm64-churro                the Echo Pop 1st gen's daemon (-tags dot,cannoli,churro, arm64)
     techo5-churro-rootfs-<version>.tar.gz  its root filesystem (build-dot-rootfs.py --board churro, from
                                       the aarch64 inputs fetch-churro-inputs.py fetches)
@@ -112,6 +112,10 @@ param(
     # --source-tarball, copied to build/brownie-bt-modules and build/techo5-brownie-bt-modules-source.tar.xz).
     [string]$BrownieBtModules = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'brownie-bt-modules'),
     [string]$BrownieBtModulesSource = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'techo5-brownie-bt-modules-source.tar.xz'),
+    # Spotify Connect's receiver for the Echo Dot 4 and 5: TECHO5's tools/linux/build-librespot.sh as it is now, built for
+    # size (about 5 MB), because beside Fire OS their images only just fit. The other devices keep bin/techo5-librespot,
+    # until somebody has played music with this one.
+    [string]$LibrespotSmall = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'bin') 'techo5-librespot-small'),
     # The build inputs (docs/building.md): $env:TECHO5_INPUTS, else inputs/ in this repository.
     [string]$Inputs = $(if ($env:TECHO5_INPUTS) { $env:TECHO5_INPUTS } else { Join-Path (Join-Path $PSScriptRoot '..') 'inputs' }),
     # Android NDK for building pryon_stream (TECHO5 tools/vendorwake/build.sh): $env:NDK, $env:ANDROID_NDK_HOME, or ~/Android/Sdk/ndk/28.2.13676358.
@@ -256,6 +260,9 @@ foreach ($opt in 'CONFIG_SECCOMP', 'CONFIG_SECCOMP_FILTER') {
     if ($LASTEXITCODE -ne 0 -or $v -ne 'y') { throw "-KernelRadar61 $KernelRadar61 has no $opt=y: rebuild it with tools/linux/build-kernel-61.sh" }
 }
 if (-not (Test-Path (Join-Path $Techo5 'echod'))) { throw "no TECHO5 checkout at ${Techo5}: set TECHO5 or pass -Techo5" }
+if (-not (Test-Path $LibrespotSmall -PathType Leaf)) { throw "no techo5-librespot built for size at ${LibrespotSmall}: build it (TECHO5's tools/linux/build-librespot.sh -o bin/techo5-librespot-small) or pass -LibrespotSmall" }
+$librespotBytes = (Get-Item $LibrespotSmall).Length
+if ($librespotBytes -gt 6000000) { throw "$LibrespotSmall is $librespotBytes bytes, so it is not the one built for size (about 5.3 MB): the Echo Dot 5's update would not fit beside Fire OS" }
 if (-not (Test-Path $WpaSupplicant)) { throw "no Echo Dot 3 wpa_supplicant at ${WpaSupplicant}: build it (tools/linux/build-wpa-supplicant.sh) or pass -WpaSupplicant" }
 foreach ($m in 'cmac', 'bluetooth', 'hci_vhci', 'rfcomm') {
     if (-not (Test-Path (Join-Path $BtModules "$m.ko"))) { throw "no $m.ko in ${BtModules}: build them (tools/linux/build-bt-modules.sh) or pass -BtModules" }
@@ -514,7 +521,9 @@ if ($IsLinux) {
     $env:GOOS = 'linux'; $env:GOARCH = 'arm'; $env:GOARM = '7'; $env:CGO_ENABLED = '0'
     try {
         Push-Location (Join-Path $Techo5 'echod')
-        & $Go build -trimpath -ldflags '-s -w' -o $execBuilt ./cmd/vendorwake-exec
+        # Built for size, with the flags TECHO5's tools/vendorwake/build-exec.sh uses (build.sh above runs it).
+        $execFlags = @(Get-Content (Join-Path $vwDir 'exec-flags.txt') -ErrorAction Stop | Where-Object { $_ })
+        & $Go build -trimpath -ldflags '-s -w' @execFlags -o $execBuilt ./cmd/vendorwake-exec
         if ($LASTEXITCODE -ne 0) { throw 'vendorwake-exec build failed' }
         Pop-Location
     } finally {
@@ -587,7 +596,7 @@ foreach ($m in 'cmac', 'bluetooth', 'hci_vhci', 'rfcomm') {
 Copy-Item -Force $BtModulesSource (Join-Path $out 'techo5-donut-bt-modules-source.tar.xz')
 Copy-Item -Force $CrumpetBtModulesSource (Join-Path $out 'techo5-crumpet-bt-modules-source.tar.xz')
 $rootfsCannoli = Join-Path $out "techo5-cannoli-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board cannoli --daemon (Join-Path $out 'echod-arm-cannoli') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --bt-modules $CannoliBtModules --out $rootfsCannoli
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board cannoli --daemon (Join-Path $out 'echod-arm-cannoli') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --bt-modules $CannoliBtModules --librespot $LibrespotSmall --out $rootfsCannoli
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 5 root filesystem failed' }
 $release = (& tar -xzOf $rootfsCannoli ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-cannoli $([regex]::Escape($Version)) ") { throw "the Echo Dot 5 root filesystem says '$release', not $Version" }
@@ -601,7 +610,7 @@ foreach ($h in 'pryon_stream', 'vendorwake-exec') {
 if ($inCannoli -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsCannoli has no usr/local/sbin/techo5-vendor-wake-adopt" }
 Copy-Item -Force $CannoliBtModulesSource (Join-Path $out 'techo5-cannoli-bt-modules-source.tar.xz')
 $rootfsBrownie = Join-Path $out "techo5-brownie-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board brownie --bt-modules $BrownieBtModules --daemon (Join-Path $out 'echod-arm-brownie') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --out $rootfsBrownie
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board brownie --bt-modules $BrownieBtModules --daemon (Join-Path $out 'echod-arm-brownie') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --librespot $LibrespotSmall --out $rootfsBrownie
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 4 root filesystem failed' }
 $release = (& tar -xzOf $rootfsBrownie ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-brownie $([regex]::Escape($Version)) ") { throw "the Echo Dot 4 root filesystem says '$release', not $Version" }
@@ -627,7 +636,7 @@ $brownie618Names = @()
 if (-not $NoBrownie618) {
     # Linux 6.18: the tarball is only the way to the image, which is what a slot there holds, so it is not published.
     $rootfsBrownie618Tar = Join-Path $out "brownie618-rootfs-$Version.tar.gz"
-    & $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board brownie618 --daemon (Join-Path $out 'echod-arm64-brownie') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $InputsChurro --out $rootfsBrownie618Tar
+    & $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board brownie618 --daemon (Join-Path $out 'echod-arm64-brownie') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $InputsChurro --librespot $LibrespotSmall --out $rootfsBrownie618Tar
     if ($LASTEXITCODE -ne 0) { throw 'building the Echo Dot 4 6.18 root filesystem failed' }
     $release = (& tar -xzOf $rootfsBrownie618Tar ./etc/techo5-release) -join ''
     if ($release -notmatch "techo5-brownie $([regex]::Escape($Version)) ") { throw "the Echo Dot 4 6.18 root filesystem says '$release', not $Version" }
@@ -657,14 +666,17 @@ if (-not $NoBrownie618) {
     $brownie618Names = @('echod-arm64-brownie', "techo5-brownie618-rootfs-$Version.sqfs", "techo5-boot-brownie618-$Version.fit", 'linux-6.18.56-techo5-mt8512-source.tar.xz')
 }
 $rootfsLaser = Join-Path $out "techo5-laser-rootfs-$Version.tar.gz"
-& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board laser --bt-modules (Join-Path $out 'no-bt-modules-for-laser') --daemon (Join-Path $out 'echod-arm-laser') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --out $rootfsLaser
+& $py (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'build-dot-rootfs.py') --board laser --bt-modules $BrownieBtModules --ndk $Ndk --daemon (Join-Path $out 'echod-arm-laser') --pryon-stream $pryonOut --vendorwake-exec $vwExecOut --release $Version --inputs $Inputs --bluealsa $Bluealsa --wpa-supplicant $WpaSupplicant --out $rootfsLaser
 if ($LASTEXITCODE -ne 0) { throw 'building the Echo 4th gen root filesystem failed' }
 $release = (& tar -xzOf $rootfsLaser ./etc/techo5-release) -join ''
 if ($release -notmatch "techo5-laser $([regex]::Escape($Version)) ") { throw "the Echo 4th gen root filesystem says '$release', not $Version" }
 $inLaser = @(& tar -tzf $rootfsLaser) -replace '^\./', ''
-# The Echo 4th gen: the Echo Dot 4th gen's platform and kernel, so likewise no Bluetooth stack yet.
-$btInLaser = @($inLaser | Where-Object { $_ -match '(^|/)(bluetooth|hci_vhci|rfcomm|cmac|btmtk[^/]*|ecdh_generic|ecc|t5_dsphold)\.ko$' -or $_ -match '^usr/lib/techo5/modules/load-order$' })
-if ($btInLaser.Count) { throw "$rootfsLaser carries the Echo Dot 4th gen's modules ($($btInLaser -join ', ')), but the Echo 4th gen ships none" }
+# The Echo Dot 4th gen's Bluetooth modules, which fit this kernel too (build-brownie-bt-modules.sh compares every
+# import with it), and t5_dsphold: none missing, and no other. Their source ships above.
+$wantKoLaser = @(($brownieBt + 't5_dsphold') | ForEach-Object { "usr/lib/techo5/modules/$_.ko" })
+$koInLaser = @($inLaser | Where-Object { $_ -match '\.ko$' })
+if (Compare-Object $wantKoLaser $koInLaser) { throw "$rootfsLaser carries these kernel modules: $($koInLaser -join ', '), not $($wantKoLaser -join ', ')" }
+if ($inLaser -notcontains 'usr/lib/techo5/modules/load-order') { throw "$rootfsLaser has no usr/lib/techo5/modules/load-order: Bluetooth would not start" }
 foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot') {
     if ($inLaser -notcontains "usr/local/bin/$b") { throw "$rootfsLaser has no usr/local/bin/${b}" }
 }
@@ -768,7 +780,7 @@ if ($DryRun) {
     return
 }
 Write-Host "== release $tag on $repo"
-$Notes += "`n`nThe Bluetooth kernel (techo5-dot-kernel-bt.zImage-dtb, Linux 3.18.19, GPL-2.0) is built by tools/linux/build-kernel.sh from Amazon's GPL source for the Echo Dot 2nd gen (Echo_Dot_src-6.5.7.1) with the configuration and backports in tools/linux. The Echo 2nd gen's (techo5-dot-kernel-bt-radar.zImage-dtb) is built the same way, by build-kernel.sh --board radar, from Amazon's GPL source for the Echo 2nd gen (Echo_v2_src-6.5.7.1). The Echo 2nd gen's Linux 6.1 kernel (techo5-dot-kernel-61-radar.zImage-dtb, GPL-2.0) is LibreEcho's (https://github.com/aslater3/LibreEcho-Linux, commit 56a648f00166012bb1dce18ef9636adb5c8dcafc) with the configuration in tools/linux/kernel-61-radar.fragment, built by tools/linux/build-kernel-61.sh. The Echo Dot 3rd gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, cmac.ko in techo5-donut-rootfs, Linux 4.4.22, GPL-2.0) are built by tools/linux/build-bt-modules.sh from Amazon's GPL source for the Echo Input (Echo_Input_src-6.5.4.7) with the Bluetooth code of the Civil Infrastructure Platform's 4.4 kernel (v4.4.302-cip116) and the other sources it lacks from mainline 4.4.22; their complete source is techo5-donut-bt-modules-source.tar.xz. The 2019 Echo Dot 3rd gen's (the same four in modules/crumpet there, for its 32-bit kernel) are built by tools/linux/build-crumpet-bt-modules.sh from the same sources; their complete source is techo5-crumpet-bt-modules-source.tar.xz. The Echo Dot 5th gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, ecdh_generic.ko, ecc.ko in techo5-cannoli-rootfs, Linux 5.4.86, GPL-2.0) are built by tools/linux/build-cannoli-bt-modules.sh from Amazon's GPL sources for the Echo Dot 5th gen (Echo_Dot_5th_Gen_src-6.5.7.1-20251027 and Echo_Dot_5th_Gen_src-6.5.5.5-20221208); their complete source is techo5-cannoli-bt-modules-source.tar.xz. The Echo Dot 4th gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko in techo5-brownie-rootfs, Linux 4.9.77, GPL-2.0) are built by tools/linux/build-brownie-bt-modules.sh from Amazon's GPL source for the Echo Dot 4th gen (Echo_Dot_4th_Gen_src-6.5.6.4-20240803) with the Bluetooth code of mainline 4.9.337; the same script builds t5_dsphold.ko (TECHO5's own, GPL-2.0, tools/linux/dsphold), the restart fix for the Echo Dot 4th gen with clock. The complete source of all four is techo5-brownie-bt-modules-source.tar.xz. Each unit keeps its own kernel, Wi-Fi/Bluetooth driver, and firmware. The Echo 4th gen's root filesystem (techo5-laser-rootfs) is built by build-dot-rootfs.py --board laser with no Bluetooth modules yet. The Echo Pop 1st gen's kernels (boot-churro-techo5.fit and boot-churro-flash.fit, Linux 6.18.56, GPL-2.0) are built by TECHO5's tools/linux/mt8519/kernel/build.sh from mainline Linux 6.18.56 with the patches, device trees and configuration in that folder; their complete source is linux-6.18.56-techo5-mt8519-source.tar.xz.$(if (-not $NoBrownie618) { " The Echo Dot 4th gen's Linux 6.18 kernel (techo5-boot-brownie618-$Version.fit, Linux 6.18.56, GPL-2.0) is built the same way by TECHO5's tools/linux/mt8512/kernel/build.sh; its complete source is linux-6.18.56-techo5-mt8512-source.tar.xz." })`n`nEcho Dot 4th gen known limits: with Fire OS kept, Home Assistant updates replace the one slot on userdata in place (no automatic rollback); a Dot 4 installed from this release needs nothing more, one installed before it updates boot_b and stages the new release once with tools/update-boot.py --stage (docs/install-brownie.md). A Dot 4 running TECHO5 only updates A/B with rollback as usual.`n`nEcho 4th gen known limits: Bluetooth is not working yet.`n`nEcho Dot 5th gen with Fire OS kept: updates now run in place. A Dot 5 on dot-v1.0.103 or earlier takes one step from a computer first, tools/update-boot.py --stage with this release's techo5-cannoli-rootfs (docs/install-cannoli.md, Updates with Fire OS kept); after that Home Assistant updates it in place. Its speaker plays Fire OS's own tuning, which the root filesystem adopts from the unit at its first start."
+$Notes += "`n`nThe Bluetooth kernel (techo5-dot-kernel-bt.zImage-dtb, Linux 3.18.19, GPL-2.0) is built by tools/linux/build-kernel.sh from Amazon's GPL source for the Echo Dot 2nd gen (Echo_Dot_src-6.5.7.1) with the configuration and backports in tools/linux. The Echo 2nd gen's (techo5-dot-kernel-bt-radar.zImage-dtb) is built the same way, by build-kernel.sh --board radar, from Amazon's GPL source for the Echo 2nd gen (Echo_v2_src-6.5.7.1). The Echo 2nd gen's Linux 6.1 kernel (techo5-dot-kernel-61-radar.zImage-dtb, GPL-2.0) is LibreEcho's (https://github.com/aslater3/LibreEcho-Linux, commit 56a648f00166012bb1dce18ef9636adb5c8dcafc) with the configuration in tools/linux/kernel-61-radar.fragment, built by tools/linux/build-kernel-61.sh. The Echo Dot 3rd gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, cmac.ko in techo5-donut-rootfs, Linux 4.4.22, GPL-2.0) are built by tools/linux/build-bt-modules.sh from Amazon's GPL source for the Echo Input (Echo_Input_src-6.5.4.7) with the Bluetooth code of the Civil Infrastructure Platform's 4.4 kernel (v4.4.302-cip116) and the other sources it lacks from mainline 4.4.22; their complete source is techo5-donut-bt-modules-source.tar.xz. The 2019 Echo Dot 3rd gen's (the same four in modules/crumpet there, for its 32-bit kernel) are built by tools/linux/build-crumpet-bt-modules.sh from the same sources; their complete source is techo5-crumpet-bt-modules-source.tar.xz. The Echo Dot 5th gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, ecdh_generic.ko, ecc.ko in techo5-cannoli-rootfs, Linux 5.4.86, GPL-2.0) are built by tools/linux/build-cannoli-bt-modules.sh from Amazon's GPL sources for the Echo Dot 5th gen (Echo_Dot_5th_Gen_src-6.5.7.1-20251027 and Echo_Dot_5th_Gen_src-6.5.5.5-20221208); their complete source is techo5-cannoli-bt-modules-source.tar.xz. The Echo Dot 4th gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko in techo5-brownie-rootfs, Linux 4.9.77, GPL-2.0) are built by tools/linux/build-brownie-bt-modules.sh from Amazon's GPL source for the Echo Dot 4th gen (Echo_Dot_4th_Gen_src-6.5.6.4-20240803) with the Bluetooth code of mainline 4.9.337; the same script builds t5_dsphold.ko (TECHO5's own, GPL-2.0, tools/linux/dsphold), the restart fix for the Echo Dot 4th gen with clock and the Echo 4th gen. The complete source of all four is techo5-brownie-bt-modules-source.tar.xz. Each unit keeps its own kernel, Wi-Fi/Bluetooth driver, and firmware. The Echo 4th gen's root filesystem (techo5-laser-rootfs) is built by build-dot-rootfs.py --board laser and carries the same four modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, t5_dsphold.ko) as the Echo Dot 4th gen's, from the same source archive. The Echo Pop 1st gen's kernels (boot-churro-techo5.fit and boot-churro-flash.fit, Linux 6.18.56, GPL-2.0) are built by TECHO5's tools/linux/mt8519/kernel/build.sh from mainline Linux 6.18.56 with the patches, device trees and configuration in that folder; their complete source is linux-6.18.56-techo5-mt8519-source.tar.xz.$(if (-not $NoBrownie618) { " The Echo Dot 4th gen's Linux 6.18 kernel (techo5-boot-brownie618-$Version.fit, Linux 6.18.56, GPL-2.0) is built the same way by TECHO5's tools/linux/mt8512/kernel/build.sh; its complete source is linux-6.18.56-techo5-mt8512-source.tar.xz." })`n`nEcho Dot 4th gen known limits: with Fire OS kept, Home Assistant updates replace the one slot on userdata in place (no automatic rollback); a Dot 4 installed from this release needs nothing more, one installed before it updates boot_b and stages the new release once with tools/update-boot.py --stage (docs/install-brownie.md). A Dot 4 running TECHO5 only updates A/B with rollback as usual.`n`nEcho 4th gen known limits: sending its sound to a Bluetooth speaker and the Bluetooth proxy have not been tried. The Zigbee and Thread radio is new, off by default, and was tried with one device.`n`nEcho Dot 5th gen with Fire OS kept: updates now run in place. A Dot 5 on dot-v1.0.103 or earlier takes one step from a computer first, tools/update-boot.py --stage with this release's techo5-cannoli-rootfs (docs/install-cannoli.md, Updates with Fire OS kept); after that Home Assistant updates it in place. Its speaker plays Fire OS's own tuning, which the root filesystem adopts from the unit at its first start."
 $ghArgs = @('release', 'create', $tag) + $assets + @('--repo', $repo, '--title', "TECHO5 Dot $Version", '--notes', $Notes)
 # A version with a suffix (-rc.1, -beta) is a prerelease whether or not -Prerelease was given: GitHub
 # otherwise makes it /releases/latest, which is what the installers and every unit's updater follow.

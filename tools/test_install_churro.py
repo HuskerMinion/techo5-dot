@@ -1203,14 +1203,21 @@ class ProductionShellAndConsoleTests(unittest.TestCase):
         def fake_sleep(sec):
             clock[0] += sec
 
-        # TCP 6053 responsive, but pop_console_run returns None -> must FAIL (never report unconfirmed healthy).
-        with mock.patch('socket.create_connection', return_value=FakeConn()), \
-                mock.patch('time.monotonic', side_effect=fake_mono), \
-                mock.patch('time.sleep', side_effect=fake_sleep), \
-                mock.patch.object(ic, 'pop_console_run', return_value=None):
-            with self.assertRaises(techo5lib.Fail) as ctx:
-                ic.wait_healthy_production(SERIAL, TEST_IP, 'techo5-churro v0.0.0-test', '/tmp/k')
-            self.assertIn('did not answer to confirm slot b commit', str(ctx.exception))
+        def console(verdict):
+            return lambda ser, cmd, wait=10: TEST_IP + '\n' if cmd == ic.CONSOLE_ADDRESS_SH else verdict
+
+        # TCP 6053 responsive, but the console gives no verdict, or nothing at all -> must FAIL (never report
+        # unconfirmed healthy). With no address said, whatever answers 6053 is not even tried.
+        for answer, why, tries in ((console(None), 'did not answer to confirm slot b commit', True),
+                                   (lambda *_a: None, 'did not say a network address', False)):
+            with mock.patch('socket.create_connection', return_value=FakeConn()) as tcp, \
+                    mock.patch('time.monotonic', side_effect=fake_mono), \
+                    mock.patch('time.sleep', side_effect=fake_sleep), \
+                    mock.patch.object(ic, 'pop_console_run', side_effect=answer):
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    ic.wait_healthy_production(SERIAL, TEST_IP, 'techo5-churro v0.0.0-test', '/tmp/k')
+                self.assertIn(why, str(ctx.exception))
+                self.assertEqual(tcp.called, tries)
 
         # Positive console evidence for slot b + good + 0 healthy + matching release -> PASS.
         clock[0] = 2000.0
@@ -1218,8 +1225,41 @@ class ProductionShellAndConsoleTests(unittest.TestCase):
         with mock.patch('socket.create_connection', return_value=FakeConn()), \
                 mock.patch('time.monotonic', side_effect=fake_mono), \
                 mock.patch('time.sleep', side_effect=fake_sleep), \
-                mock.patch.object(ic, 'pop_console_run', return_value=good_out):
+                mock.patch.object(ic, 'pop_console_run', side_effect=console(good_out)):
             ic.wait_healthy_production(SERIAL, TEST_IP, 'techo5-churro v0.0.0-test', '/tmp/k')
+
+    def test_wait_healthy_production_follows_the_pop_to_a_new_address(self):
+        """The rescue's address answers too (another Pop has it): this unit's own, from its console, counts."""
+        class FakeConn:
+            def __enter__(self): return self
+            def __exit__(self, *_exc): return False
+
+        good_out = 'SLOT=b\nBSTATE=good\nTRIES=0 healthy\nREL=techo5-churro v0.0.0-test\n'
+        clock, tried, asked = [100.0], [], []
+
+        def console(ser, cmd, wait=10):
+            if cmd != ic.CONSOLE_ADDRESS_SH:
+                return good_out
+            asked.append(clock[0])
+            # Not up yet the first time; then a lease it had for a moment; then the one it keeps.
+            return [None, TEST_IP + '\n', TEST_IP_NEW + '\n'][min(len(asked), 3) - 1]
+
+        def connect(addr, timeout=None):
+            tried.append(addr[0])
+            self.assertGreater(len(asked), 1, 'another Pop on the old address was taken for this one')
+            if addr[0] == TEST_IP:
+                raise OSError('refused')
+            return FakeConn()
+
+        with mock.patch('socket.create_connection', side_effect=connect), \
+                mock.patch('time.monotonic', side_effect=lambda: clock[0]), \
+                mock.patch('time.sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                mock.patch.object(ic, 'pop_console_run', side_effect=console):
+            got = ic.wait_healthy_production(SERIAL, TEST_IP, 'techo5-churro v0.0.0-test', '/tmp/k')
+        self.assertEqual(got, TEST_IP_NEW)
+        self.assertEqual(tried[-1], TEST_IP_NEW)
+        self.assertEqual(len(asked), 3)   # not asked again while it answers there
+        self.assertIn('/run/techo5/slot', ic.CONSOLE_ADDRESS_SH)
 
     def test_wait_flash_rescue_restarts_installed_slot_and_discovers_changed_dhcp_ip(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1355,6 +1395,11 @@ class EndToEndMockedFlows(unittest.TestCase):
         verified_calls = []
         push_calls = []
         wiped_calls = []
+        reboot_log = []
+        self.rebooted = reboot_log
+        self.verified_flash = []
+        load_detects = self.load_detects = []
+        loads = self.loads = []
 
         class StandInLoader:
             def __init__(self, exe='fastboot', expected_serial=None):
@@ -1362,10 +1407,20 @@ class EndToEndMockedFlows(unittest.TestCase):
 
             def load(self, access_bytes, expected_version, detect=False):
                 self.serial = SERIAL
+                load_detects.append(detect)
+                loads.append((expected_version, ic.sha(access_bytes)))
                 return 'access-loader'
 
             def boot_ram_fit(self, fit_path):
                 pass
+
+            def var(self, name):
+                if name == 'current-slot':
+                    return 'a'
+                return ''
+
+            def reboot(self):
+                reboot_log.append('reboot')
 
             def flash(self, vol, src):
                 ic.check_flash_volume(vol, 4096)
@@ -1375,6 +1430,9 @@ class EndToEndMockedFlows(unittest.TestCase):
 
         def fake_verify(host, identity, known_hosts, serial, backup_sums, misc_record_hex, expected_volumes):
             verified_calls.append((host, serial, misc_record_hex, dict(expected_volumes)))
+
+        def fake_verify_flash(host, identity, known_hosts, serial, backup_sums, misc_record_hex, expected_volumes):
+            self.verified_flash.append((host, serial, misc_record_hex, dict(expected_volumes)))
 
         def fake_provision(a, serial, priv_dir, host, known, ubiwipe_bin, wpa_block, pubkey, host_priv, name):
             push_calls.append(('slot_a_and_b', host, name))
@@ -1404,10 +1462,11 @@ class EndToEndMockedFlows(unittest.TestCase):
                     mock.patch.object(ic, 'back_up_unit_ro', return_value=(bdir, sums, rec_hex)), \
                     mock.patch.object(ic, 'ssh_run', side_effect=self._flash_maker_answer), \
                     mock.patch.object(ic, 'verify_written_ro', side_effect=fake_verify), \
+                    mock.patch.object(ic, 'verify_written_flash', side_effect=fake_verify_flash), \
                     mock.patch.object(ic, 'wait_flash_rescue_ssh', return_value=(TEST_IP, os.path.join(self.d, 'kh2'))), \
                     mock.patch.object(ic, 'provision_rescue_and_slots', side_effect=fake_provision), \
                     mock.patch.object(ic, 'wipe_userdata_and_system_b_over_ssh', side_effect=fake_wipe), \
-                    mock.patch.object(ic, 'wait_healthy_production', return_value=None):
+                    mock.patch.object(ic, 'wait_healthy_production', side_effect=lambda s, ip, *_: ip):
                 yield flashed_seq, verified_calls, push_calls, wiped_calls
         finally:
             os.environ.clear()
@@ -1442,6 +1501,65 @@ class EndToEndMockedFlows(unittest.TestCase):
         self.assertEqual((flashed, verified, pushed), ([], [], []))
         self.assertIn(ic._OUTCOME[0], ic.RESULTS)
         self.assertEqual(ic._OUTCOME[0], 'macronix-flash')
+
+    def _flash_boot_install(self):
+        return self._base_args() + [
+            '--ro-fit', self.ro_fit, '--boot-fit', self.boot_fit, '--rootfs', self.rootfs,
+            '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+            '--ssh-key', self.ssh_pub, '--name', 'Office Pop', '--force', '--flash-boot',
+        ]
+
+    def test_a_macronix_chip_after_staging_says_what_was_written_and_the_way_back(self):
+        self.flash_maker = 'Macronix'
+        with self._patched_env() as (flashed, _, pushed, _):
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.main(self._flash_boot_install())
+        self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'uboot_b', 'misc'])
+        self.assertEqual(pushed, [])
+        self.assertNotIn('Nothing was written', str(ctx.exception))
+        self.assertIn('--select-a --flash-boot', str(ctx.exception))
+        self.assertEqual(ic._OUTCOME[0], 'macronix-flash-staged')
+        self.assertNotIn('nothing written', ic.RESULTS[ic._OUTCOME[0]])
+
+    def test_the_way_back_after_a_staged_backup_takes_only_our_own_loader(self):
+        # detect=True would hand back another fastboot's state instead of stopping, with no version checked.
+        with self._patched_env() as (flashed, _, _, _):
+            ic.main(self._base_args() + [
+                '--ro-fit', self.ro_fit, '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+                '--ssh-key', self.ssh_pub, '--backup-only', '--flash-boot', '--force',
+            ])
+        self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'uboot_b', 'misc', 'misc'])
+        self.assertEqual(self.load_detects, [True, False])
+        self.assertFalse(ic._STAGED[0])
+
+    def test_a_refusal_before_the_first_staged_write_is_not_called_staged(self):
+        loader = mock.MagicMock()
+        loader.var.return_value = '_a'
+        ic._STAGED[0] = False
+        self.addCleanup(ic._STAGED.__setitem__, 0, False)
+        loader.flash.side_effect = techo5lib.Fail('max-download-size is smaller than boot_b')
+        with self.assertRaises(techo5lib.Fail):
+            ic.stage_ro_kernel_in_slot_b(loader, self.ro_fit, self.ro_fit)
+        self.assertFalse(ic._STAGED[0])
+        loader.flash.side_effect = [(1, '0' * 64), techo5lib.Fail('uboot_b')]
+        with self.assertRaises(techo5lib.Fail):
+            ic.stage_ro_kernel_in_slot_b(loader, self.ro_fit, self.ro_fit)
+        self.assertTrue(ic._STAGED[0])
+
+    def test_any_stop_after_staging_names_the_way_back_and_none_before_it_does(self):
+        for err in (techo5lib.Fail('the chip check broke'), TypeError('pyserial'), KeyboardInterrupt()):
+            with self._patched_env(), mock.patch.object(ic, 'check_flash_maker', side_effect=err), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                with self.assertRaises(type(err)):
+                    ic.main(self._flash_boot_install())
+            self.assertIn('--select-a --flash-boot', out.getvalue(), err)
+        with self._patched_env() as (flashed, _, _, _), \
+                mock.patch.object(ic, 'stage_ro_kernel_in_slot_b', side_effect=techo5lib.Fail('refused')), \
+                mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            with self.assertRaises(techo5lib.Fail):
+                ic.main(self._flash_boot_install())
+        self.assertEqual(flashed, [])
+        self.assertNotIn('--select-a --flash-boot', out.getvalue())
 
     def test_a_macronix_chip_does_not_stop_the_way_back(self):
         self.flash_maker = 'Macronix'
@@ -1551,6 +1669,331 @@ class EndToEndMockedFlows(unittest.TestCase):
             ])
         self.assertEqual(wiped_r2, [(TEST_IP, SERIAL)])
         self.assertEqual([v for v, _, _ in flashed_r2], ['misc', 'tee2', 'boot_b', 'uboot_b'])
+
+
+    def test_flash_boot_stages_slot_b_then_verifies_from_the_flash_rescue(self):
+        with self._patched_env() as (flashed, verified, pushed, _):
+            ic.main(self._base_args() + [
+                '--ro-fit', self.ro_fit, '--boot-fit', self.boot_fit, '--rootfs', self.rootfs,
+                '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+                '--ssh-key', self.ssh_pub, '--name', 'Office Pop', '--force', '--flash-boot',
+            ])
+        ro_bytes = pathlib.Path(self.ro_fit).read_bytes()
+        boot_bytes = pathlib.Path(self.boot_fit).read_bytes()
+        self.assertEqual([v for v, _, _ in flashed],
+                         ['boot_b', 'uboot_b', 'misc', 'misc', 'boot_b', 'tee2', 'uboot_b', 'misc'])
+        self.assertEqual(flashed[0][2], ic.sha(ro_bytes))
+        self.assertEqual(flashed[3][2], ic.sha(ic.build_misc_image('a')))
+        self.assertEqual(flashed[4][2], ic.sha(boot_bytes))
+        self.assertEqual(flashed[7][2], ic.sha(ic.build_misc_image('b')))
+        self.assertEqual(verified, [])
+        self.assertEqual(len(self.verified_flash), 1)
+        self.assertEqual(self.verified_flash[0][0], TEST_IP)
+        self.assertEqual(self.verified_flash[0][2], ic.MISC_RECORD_B.hex())
+        self.assertEqual(sorted(self.verified_flash[0][3]), ['boot_b', 'misc', 'tee2', 'uboot_b'])
+        self.assertEqual(self.verified_flash[0][3]['misc'][1], flashed[7][2])
+        self.assertEqual(self.rebooted, ['reboot', 'reboot'])
+        self.assertEqual(pushed, [('slot_a_and_b', TEST_IP, 'Office Pop')])
+        # techo5-dot#216: this Pop's uboot_a is the 2023 build, and what started slot B stays in use.
+        self.assertEqual(len(self.loads), 2)
+        self.assertEqual(self.loads[1], self.loads[0])
+        self.assertTrue(self.loads[1][0].startswith('U-Boot 2019.04-t'))
+        self.assertEqual(flashed[6][2], flashed[1][2])
+
+    def test_a_factory_pop_without_flash_boot_keeps_its_own_loaders(self):
+        with self._patched_env() as (flashed, _, _, _):
+            ic.main(self._flash_boot_install()[:-1])
+        self.assertEqual([v for v, _ in self.loads], ['U-Boot 2019.04-tffffffffff', 'U-Boot 2019.04-g566fab8'])
+        self.assertNotEqual(self.loads[1][1], self.loads[0][1])
+        techo5b_8349 = ic.sha(pathlib.Path(self.work, 'out', 'techo5b-8349.img').read_bytes())
+        self.assertNotIn(techo5b_8349, [digest for vol, _, digest in flashed if vol == 'uboot_b'])
+        self.assertIn('uboot_b', [vol for vol, _, _ in flashed])
+
+    def test_flash_boot_is_limited_to_install_backup_only_and_select_a(self):
+        for flag in ('--update-kernel', '--restore'):
+            with self._patched_env(live_misc_rec=ic.MISC_RECORD_B):
+                with self.assertRaises(techo5lib.Fail):
+                    ic.main(self._base_args() + [
+                        '--ro-fit', self.ro_fit, '--wifi', 'TestNet',
+                        '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
+                        flag, '--flash-boot', '--force',
+                    ])
+        # --select-a --flash-boot requires typed SELECT_A confirmation without --force.
+        with self._patched_env() as (flashed, _, _, _):
+            with mock.patch.object(techo5lib, 'interactive', return_value=True), \
+                    mock.patch('builtins.input', return_value='no') as m_in:
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    ic.main(self._base_args() + ['--select-a', '--flash-boot'])
+            self.assertIn('stopped', str(ctx.exception))
+            self.assertIn('SELECT_A', m_in.call_args[0][0])
+            self.assertEqual(flashed, [])
+        with self._patched_env() as (flashed, _, _, _):
+            with mock.patch.object(techo5lib, 'interactive', return_value=True), \
+                    mock.patch('builtins.input', return_value='SELECT_A') as m_in:
+                ic.main(self._base_args() + ['--select-a', '--flash-boot'])
+            self.assertIn('SELECT_A', m_in.call_args[0][0])
+        self.assertEqual([v for v, _, _ in flashed], ['misc'])
+        self.assertEqual(flashed[0][2], ic.sha(ic.build_misc_image('a')))
+
+    def test_select_a_flash_boot_verifies_backup_misc_before_reusing(self):
+        # Damaged misc.img in backup fails backup_complete() -> falls back to built slot-A misc.
+        with self._patched_env() as (flashed, _, _, _):
+            bdir = os.path.join(self.d, 'backups', SERIAL)
+            pathlib.Path(os.path.join(bdir, 'misc.img')).write_bytes(b'corrupted')
+            ic.main(self._base_args() + ['--select-a', '--flash-boot', '--force'])
+        self.assertEqual([v for v, _, _ in flashed], ['misc'])
+        self.assertEqual(flashed[0][2], ic.sha(ic.build_misc_image('a')))
+
+        # Complete verified backup with custom bytes outside +0x360..+0x368 -> preserved on slot-A write.
+        with self._patched_env() as (flashed, _, _, _):
+            bdir = os.path.join(self.d, 'backups', SERIAL)
+            custom_misc = bytearray(ic.build_misc_image('b'))
+            custom_misc[0:16] = b'boot-recovery\x00\x00\x00'
+            custom_misc_bytes = bytes(custom_misc)
+            pathlib.Path(os.path.join(bdir, 'misc.img')).write_bytes(custom_misc_bytes)
+            sums_path = os.path.join(bdir, 'SHA256SUMS')
+            lines = []
+            for line in pathlib.Path(sums_path).read_text().splitlines():
+                h, name = line.split('  ', 1)
+                if name == 'misc.img':
+                    h = ic.sha(custom_misc_bytes)
+                lines.append('%s  %s\n' % (h, name))
+            pathlib.Path(sums_path).write_text(''.join(lines))
+            ic.main(self._base_args() + ['--select-a', '--flash-boot', '--force'])
+        self.assertEqual([v for v, _, _ in flashed], ['misc'])
+        self.assertEqual(flashed[0][2], ic.sha(ic.build_misc_image('a', custom_misc_bytes)))
+
+    def test_flash_boot_wifi_failure_after_staging_mentions_select_a_recovery(self):
+        with self._patched_env() as (flashed, _, _, _):
+            with mock.patch.object(ic, 'start_ro_bench_ssh',
+                                   side_effect=techo5lib.Fail('Wi-Fi lease timed out')):
+                with self.assertRaises(techo5lib.Fail) as ctx:
+                    ic.main(self._base_args() + [
+                        '--ro-fit', self.ro_fit, '--boot-fit', self.boot_fit, '--rootfs', self.rootfs,
+                        '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+                        '--ssh-key', self.ssh_pub, '--name', 'Office Pop', '--force', '--flash-boot',
+                    ])
+        self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'uboot_b', 'misc'])
+        self.assertIn('--select-a --flash-boot', str(ctx.exception))
+
+    def test_flash_boot_backup_only_requires_confirmation_and_marks_staged(self):
+        with self._patched_env() as (flashed, _, _, _):
+            with mock.patch('builtins.input', return_value='no'):
+                with self.assertRaises(techo5lib.Fail):
+                    ic.main(self._base_args() + [
+                        '--ro-fit', self.ro_fit, '--wifi', 'TestNet',
+                        '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
+                        '--backup-only', '--flash-boot',
+                    ])
+            self.assertEqual(flashed, [])
+
+        with self._patched_env() as (flashed, _, _, _):
+            # Preexisting stock backup: must NOT be tagged STAGED.
+            ic.main(self._base_args() + [
+                '--ro-fit', self.ro_fit, '--wifi', 'TestNet',
+                '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
+                '--backup-only', '--flash-boot', '--force',
+            ])
+        self.assertEqual([v for v, _, _ in flashed], ['boot_b', 'uboot_b', 'misc', 'misc'])
+        self.assertEqual(flashed[3][2], ic.sha(ic.build_misc_image('a')))
+        bdir = os.path.join(self.d, 'backups', SERIAL)
+        self.assertFalse(os.path.exists(os.path.join(bdir, 'STAGED')))
+
+        # Fresh backup created by --flash-boot: staged_meta is passed to back_up_unit_ro and
+        # back_up_unit writes STAGED before SHA256SUMS (and refuses restore).
+        seen_staged = []
+        with self._patched_env() as (flashed, _, _, _):
+            shutil.rmtree(bdir)
+            def fresh_backup(ro_ip, identity, ro_known, ser, backups_root, **kw):
+                seen_staged.append(kw.get('staged_meta'))
+                os.makedirs(bdir, exist_ok=True)
+                ic.write_private_exclusive(
+                    bdir, 'STAGED',
+                    b'boot_b, uboot_b, and misc are staged --flash-boot images, not stock slot B\n',
+                )
+                return bdir, {'uboot_a.img': '0' * 64}, ic.MISC_RECORD_B.hex()
+            with mock.patch.object(ic, 'back_up_unit_ro', side_effect=fresh_backup):
+                ic.main(self._base_args() + [
+                    '--ro-fit', self.ro_fit, '--wifi', 'TestNet',
+                    '--wifi-passphrase-file', self.pw_file, '--ssh-key', self.ssh_pub,
+                    '--backup-only', '--flash-boot', '--force',
+                ])
+        self.assertEqual(len(seen_staged), 1)
+        self.assertEqual(sorted(seen_staged[0]), ['boot_b', 'misc', 'uboot_b'])
+        self.assertTrue(os.path.isfile(os.path.join(bdir, 'STAGED')))
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            ic.verify_stock_restore_set(mock.MagicMock(), mock.MagicMock(), bdir, SERIAL)
+        self.assertIn('STAGED', str(ctx.exception))
+
+    def test_back_up_unit_writes_staged_before_sha256sums_and_never_marks_existing(self):
+        with tempfile.TemporaryDirectory() as td:
+            bdir = os.path.join(td, SERIAL)
+            vol_list = '\n'.join(
+                'ubi0_%d %s %d' % (i, v, ic.VOLMAX[v]) for i, v in enumerate(ic.BACKUP_UBI_VOLUMES)
+            )
+            mtd_list = '\n'.join('%s %s %d' % (m, n, sz) for m, n, sz in ic.RAW_MTD_PARTITIONS)
+            boot_b_bytes = b'ROFIT' + b'\xff' * (ic.VOLMAX['boot_b'] - 5)
+            uboot_b_bytes = b'TECHO5B' + b'\xff' * (ic.VOLMAX['uboot_b'] - 7)
+            misc_b_bytes = ic.build_misc_image('b')
+            staged_meta = {
+                'boot_b': (5, ic.sha(b'ROFIT')),
+                'uboot_b': (7, ic.sha(b'TECHO5B')),
+                'misc': (len(misc_b_bytes), ic.sha(misc_b_bytes)),
+            }
+
+            class FakeSide:
+                def __init__(self, bad_boot=False):
+                    self.bad_boot = bad_boot
+                def verify_serial(self):
+                    pass
+                def precheck(self, what):
+                    pass
+                def mtd_dev(self, m):
+                    return '/dev/' + m
+                def misc_record_script(self, dev):
+                    return 'misc_rec'
+                def run(self, script, what, timeout):
+                    if 'ubi0_*' in script:
+                        return vol_list
+                    if 'mtd$i/name' in script:
+                        return mtd_list
+                    if script == 'misc_rec':
+                        return ic.MISC_RECORD_B.hex()
+                    if 'sha256sum' in script:
+                        for _, name, _ in ic.RAW_MTD_PARTITIONS:
+                            if '/dev/' + name in script:
+                                return ic.sha(pathlib.Path(os.path.join(bdir, name + '.img')).read_bytes())
+                        for i, v in enumerate(ic.BACKUP_UBI_VOLUMES):
+                            if '/dev/ubi0_%d' % i in script:
+                                return ic.sha(pathlib.Path(os.path.join(bdir, v + '.img')).read_bytes())
+                        for m, name, _ in ic.RAW_MTD_PARTITIONS:
+                            if '/dev/' + m in script:
+                                return ic.sha(pathlib.Path(os.path.join(bdir, name + '.img')).read_bytes())
+                    raise AssertionError('unexpected run: ' + script)
+                def pull(self, dev, sz, dest, name):
+                    if name == 'boot_b':
+                        raw = (b'WRONG' + b'\xff' * (sz - 5)) if self.bad_boot else boot_b_bytes
+                    elif name == 'uboot_b':
+                        raw = uboot_b_bytes
+                    elif name == 'misc':
+                        raw = misc_b_bytes
+                    else:
+                        raw = b'\xaa' * sz
+                    pathlib.Path(dest).write_bytes(raw)
+                    return ic.sha(raw)
+
+            # 1. Staged hash mismatch fails before STAGED or SHA256SUMS is written.
+            with self.assertRaises(techo5lib.Fail) as ctx:
+                ic.back_up_unit(FakeSide(bad_boot=True), SERIAL, td, staged_meta=staged_meta)
+            self.assertIn('does not match staged boot_b', str(ctx.exception))
+            self.assertFalse(os.path.exists(os.path.join(bdir, 'SHA256SUMS')))
+            self.assertFalse(os.path.exists(os.path.join(bdir, 'STAGED')))
+            shutil.rmtree(bdir)
+
+            # 2. Clean staged backup writes STAGED strictly before SHA256SUMS.
+            written_files = []
+            orig_wpe = ic.write_private_exclusive
+            def track_wpe(parent, name, data):
+                written_files.append(name)
+                return orig_wpe(parent, name, data)
+            with mock.patch.object(ic, 'write_private_exclusive', side_effect=track_wpe):
+                ic.back_up_unit(FakeSide(), SERIAL, td, staged_meta=staged_meta)
+            self.assertEqual(written_files, ['STAGED', 'SHA256SUMS'])
+            self.assertTrue(os.path.isfile(os.path.join(bdir, 'STAGED')))
+            self.assertTrue(os.path.isfile(os.path.join(bdir, 'SHA256SUMS')))
+
+            # 3. Preexisting stock backup (no STAGED) is NOT marked STAGED on a later --flash-boot run.
+            os.remove(os.path.join(bdir, 'STAGED'))
+            ic.back_up_unit(FakeSide(), SERIAL, td, staged_meta=staged_meta)
+            self.assertFalse(os.path.exists(os.path.join(bdir, 'STAGED')))
+
+    def test_flash_boot_refuses_non_a_slot_and_incomplete_backup_before_write(self):
+        fake_loader = mock.MagicMock()
+        fake_loader.var.return_value = 'b'
+        with self.assertRaises(techo5lib.Fail) as ctx:
+            ic.stage_ro_kernel_in_slot_b(fake_loader, self.ro_fit, self.ro_fit)
+        self.assertIn('current-slot', str(ctx.exception))
+        fake_loader.flash.assert_not_called()
+
+        # Both 'a' and '_a' are accepted by stage_ro_kernel_in_slot_b (matching UnitFastboot._check_write).
+        for slot_val in ('a', '_a'):
+            ok_loader = mock.MagicMock()
+            ok_loader.var.return_value = slot_val
+            ok_loader.flash.side_effect = lambda vol, src: (1, '0' * 64)
+            meta = ic.stage_ro_kernel_in_slot_b(ok_loader, self.ro_fit, self.ro_fit)
+            self.assertEqual([c.args[0] for c in ok_loader.flash.call_args_list], ['boot_b', 'uboot_b', 'misc'])
+            self.assertEqual(sorted(meta), ['boot_b', 'misc', 'uboot_b'])
+            ok_loader.reboot.assert_called_once()
+
+        with self._patched_env() as (flashed, _, _, _):
+            bdir = os.path.join(self.d, 'backups', SERIAL)
+            os.remove(os.path.join(bdir, 'SHA256SUMS'))
+            with self.assertRaises(techo5lib.Fail) as ctx2:
+                ic.main(self._base_args() + [
+                    '--ro-fit', self.ro_fit, '--boot-fit', self.boot_fit, '--rootfs', self.rootfs,
+                    '--wifi', 'TestNet', '--wifi-passphrase-file', self.pw_file,
+                    '--ssh-key', self.ssh_pub, '--name', 'Office Pop', '--force', '--flash-boot',
+                ])
+            self.assertIn('incomplete', str(ctx2.exception))
+            self.assertEqual(flashed, [])
+
+    def test_allow_no_bis_only_applies_to_techo5_marker_version(self):
+        replies = {
+            ('getvar', 'version-bootloader'): (0, 'version-bootloader: U-Boot 2019.04-g0a0a16d\nFinished.'),
+            ('getvar', 'product'): (0, 'product: churro\nFinished.'),
+            ('getvar', 't5'): (1, "getvar:t5 FAILED (remote: 'Variable not implemented')"),
+            ('getvar', 'bootimage_size'): (1, "getvar:bootimage_size FAILED (remote: 'Variable not implemented')"),
+        }
+        rl = ic.RamLoader('fastboot')
+        rl.allow_no_bis = True
+        with mock.patch.object(rl, '_run_fb', side_effect=lambda args, timeout=30: (0, SERIAL + '\tfastboot\n') if args == ['devices'] else replies.get(('getvar', args[1]), (1, 'FAILED'))):
+            with mock.patch.object(ic, 'find_pop_fastboot_usb', return_value=None):
+                with self.assertRaises(techo5lib.Fail):
+                    rl.verify_session('U-Boot 2019.04-g0a0a16d')
+                replies[('getvar', 'version-bootloader')] = (0, 'version-bootloader: U-Boot 2019.04-tffffffffff\nFinished.')
+                rl.verify_session('U-Boot 2019.04-tffffffffff')
+
+    def test_ro_stop_t5flash_keeps_idle_watchdog_feeder(self):
+        with tempfile.TemporaryDirectory() as td:
+            logf = os.path.join(td, 't5-flash.log')
+            bindir = os.path.join(td, 'bin')
+            os.makedirs(bindir)
+            p_bn = os.path.join(bindir, 'bench-net')
+            with open(p_bn, 'w') as f:
+                f.write('#!/bin/sh\ntrue\n')
+            os.chmod(p_bn, 0o755)
+            proc = subprocess.Popen(['sleep', '30'])
+            try:
+                procdir = os.path.join(td, 'proc', str(proc.pid))
+                os.makedirs(procdir)
+                with open(os.path.join(procdir, 'comm'), 'w') as f:
+                    f.write('t5-flash\n')
+                env = dict(os.environ, PATH=bindir + ':' + os.environ['PATH'],
+                           T5_PROC=os.path.join(td, 'proc'), T5_FLASH_LOG=logf)
+                with open(logf, 'w') as f:
+                    f.write('t5-flash: no usable config: no network\n')
+                subprocess.run(['sh', '-e'], input=ic.RO_STOP_T5FLASH_SH, env=env, check=True, text=True)
+                self.assertIsNone(proc.poll())
+                with open(logf, 'w') as f:
+                    f.write('t5-flash: network up\n')
+                subprocess.run(['sh', '-e'], input=ic.RO_STOP_T5FLASH_SH, env=env, check=True, text=True)
+                self.assertNotEqual(proc.wait(timeout=5), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+    def test_flash_precheck_and_persist_sizes(self):
+        self.assertNotIn('ro_mode', ic.FLASH_VERIFY_SH)
+        self.assertNotIn('refusing non-RO kernel', ic.FLASH_VERIFY_SH)
+        self.assertIn('vol_check', ic.FLASH_VERIFY_SH)
+        self.assertIn('ecc_failures', ic.FLASH_VERIFY_SH)
+        self.assertIn('error -(30|16)', ic.FLASH_VERIFY_SH)
+        self.assertIn('no usable config', ic.RO_STOP_T5FLASH_SH)
+        self.assertEqual(ic.VOL_ALLOWED_SIZES['persist'], (1032192, 5160960))
+        for name, script in (('RO_VERIFY_SH', ic.RO_VERIFY_SH), ('FLASH_VERIFY_SH', ic.FLASH_VERIFY_SH)):
+            r = subprocess.run(['sh', '-n'], input=script, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, '%s is not valid sh: %s' % (name, r.stderr))
 
 
 if __name__ == '__main__':

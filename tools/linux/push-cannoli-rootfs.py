@@ -35,20 +35,35 @@ S=%s
 mkdir -p $S/slots
 chmod 700 /data/techo5-store 2>/dev/null || true
 : > $S/.techo5-store
+# On a TECHO5-only unit each slot is a volume of its own, mounted here: its contents go, and the directory
+# too where it can (it can't while it is a mount point).
+empty_slot() {
+	[ -d "$1" ] || { rm -f "$1"; return 0; }
+	rm -rf "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null || true
+	rmdir "$1" 2>/dev/null || true
+	[ -z "$(ls -A "$1" 2>/dev/null)" ] || { echo "cannot empty $1"; exit 1; }
+}
+# A slot whose volume is not mounted would go to userdata, and the volume would hide it at the next start.
+on_volume() {
+	[ ! -e $S/slot-volumes ] || grep -q " $S/slots/$1 " /proc/mounts ||
+		{ echo "slot $1 belongs on system_$1, which is not mounted: restart the Dot first; nothing was changed"; exit 1; }
+}
 booted=$(cat /run/techo5/slot 2>/dev/null || true)
 if [ "$1" = only ]; then
 	[ -z "$booted" ] || { echo "--only is for the rescue: slot $booted is running"; exit 1; }
-	rm -rf $S/slots/a $S/slots/b $S/slots/a.state $S/slots/b.state $S/active
+	on_volume a; on_volume b
+	empty_slot $S/slots/a; empty_slot $S/slots/b; rm -f $S/slots/a.state $S/slots/b.state $S/active
 fi
 case "$(cat $S/active 2>/dev/null)" in a) t=b ;; b) t=a ;; *) t=a ;; esac
 if [ "$t" = "$booted" ]; then if [ "$t" = a ]; then t=b; else t=a; fi; fi
-rm -rf $S/slots/$t $S/slots/$t.state
+on_volume $t
+empty_slot $S/slots/$t; rm -f $S/slots/$t.state
 sync
 mkdir -p $S/slots/$t
-echo "unpacking into slot $t ($(df -h /data | awk 'NR==2 { print $4 }') free on userdata)"
-if ! tar -xzf - -C $S/slots/$t; then rm -rf $S/slots/$t; sync; echo "unpacking failed"; exit 1; fi
+echo "unpacking into slot $t ($(df -h $S/slots/$t | awk 'NR==2 { print $4 }') free there)"
+if ! tar -xzf - -C $S/slots/$t; then empty_slot $S/slots/$t; sync; echo "unpacking failed"; exit 1; fi
 for f in sbin/init bin/busybox.static usr/local/bin/echod etc/techo5/boot.sh etc/inittab; do
-	[ -e $S/slots/$t/$f ] || { rm -rf $S/slots/$t; sync; echo "not a TECHO5 Dot rootfs: $f missing"; exit 1; }
+	[ -e $S/slots/$t/$f ] || { empty_slot $S/slots/$t; sync; echo "not a TECHO5 Dot rootfs: $f missing"; exit 1; }
 done
 echo "trial 2" > $S/slots/$t.state
 echo $t > $S/active

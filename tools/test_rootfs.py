@@ -251,7 +251,7 @@ class Image(unittest.TestCase):
     def test_vendor_wake_adopt_scripts(self):
         import subprocess
         boards = {
-            'rootfs': ('SYSTEM=/dev/mmcblk0p14', 'mount -t ext4 -o ro,noatime'),
+            'rootfs': ('SYSTEMS="14 13"', 'mount -t ext4 -o ro,noatime'),
             'rootfs-donut': ('androidboot.slot_suffix=', 'mount -t ext4 -o ro,noatime'),
             'rootfs-brownie': ('ubiblock --create', 'ubiblock --remove', 'mount -t squashfs -o ro', 'slot-volumes'),
             'rootfs-laser': ('PARTNAME=', 'mount -t ext4 -o ro,noload'),
@@ -460,6 +460,21 @@ class Image(unittest.TestCase):
         with open(os.path.join(HERE, 'install-brownie618.py'), encoding='utf-8') as f:
             self.assertIn("KERNEL_ASSET = 'techo5-boot-brownie618-%s.fit'", f.read())
 
+    def test_release_gives_the_dot_4_and_5_the_small_spotify_receiver(self):
+        # Beside Fire OS their images only just fit, so they take the receiver built for size, and a big one left
+        # in its place is refused. Every other image keeps bin/techo5-librespot.
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        builds = {}
+        for line in rsrc.splitlines():
+            if "'build-dot-rootfs.py')" in line and '--out $rootfs' in line:
+                board = re.search(r'--board (\w+)', line)
+                builds[board.group(1) if board else 'biscuit'] = '--librespot $LibrespotSmall' in line
+        self.assertEqual({b for b, small in builds.items() if small}, {'cannoli', 'brownie', 'brownie618'})
+        self.assertLessEqual({'biscuit', 'donut', 'laser', 'churro'}, set(builds))
+        self.assertIn('if ($librespotBytes -gt 6000000) { throw', rsrc)
+        self.assertLess(rsrc.index('$librespotBytes -gt'), rsrc.index('--board cannoli --daemon'))
+
     def test_release_ships_delta_packs(self):
         # The Echo Dot 4th and 5th gen root filesystems are published again as per-file packs with their
         # indexes (TECHO5 cmd/mkpack), signed into the manifest beside their tarballs (mkmanifest -delta,
@@ -504,14 +519,17 @@ class Image(unittest.TestCase):
         self.assertIn("'techo5-brownie-bt-modules-source.tar.xz'", names)
         self.assertIn('--board brownie --bt-modules $BrownieBtModules', rsrc)
         self.assertIn('if (Compare-Object $wantKo $koInBrownie) { throw', rsrc)
-        # The Echo 4th gen has another kernel: never these modules.
-        self.assertIn("--board laser --bt-modules (Join-Path $out 'no-bt-modules-for-laser')", rsrc)
+        # The Echo 4th gen takes the same modules; the build checks them against its kernel as well.
+        self.assertIn('--board laser --bt-modules $BrownieBtModules', rsrc)
+        self.assertIn('if (Compare-Object $wantKoLaser $koInLaser) { throw', rsrc)
+        self.assertIn('t5_dsphold', rsrc[rsrc.index('$wantKoLaser = '):rsrc.index('$koInLaser = ')])
         with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
             self.assertIn("a.bt_modules = j(REPO, 'build', a.board + '-bt-modules')", f.read())
         with open(os.path.join(HERE, 'linux', 'build-brownie-bt-modules.sh'), encoding='utf-8') as f:
             build = f.read()
         self.assertIn('= --source-tarball ]', build)
         self.assertIn('bluetooth\\nhci_vhci\\nrfcomm\\n', build)
+        self.assertIn('for img in "$BOOTIMG" "$CLOCKIMG" "$LASERIMG"; do', build)
 
     def test_release_ships_the_2019_dot_3s_bluetooth_with_its_source(self):
         # The 2019 Echo Dot 3rd gen runs the 2018 one's image on a 32-bit kernel, with modules of its own: they go
@@ -550,6 +568,23 @@ class Image(unittest.TestCase):
         self.assertEqual(3, len(pins[0]))
         self.assertEqual(pins[0], pins[1])
 
+    def test_churro_boot_gives_wlan0_an_address_of_its_own(self):
+        # Every Pop's wlan0 comes up on the chip's default address, so two on one network share a lease
+        # (techo5-dot#197): the address is set before the supplicant starts, and the script is in the image.
+        path = os.path.join(HERE, 'linux', 'rootfs-churro', 'etc', 'techo5', 'boot.sh')
+        with open(path, encoding='utf-8') as f:
+            boot = f.read()
+        mac = '[ -e /sys/class/net/wlan0 ] && /usr/local/sbin/techo5-wlan-mac > /dev/null'
+        self.assertIn(mac, boot)
+        self.assertLess(boot.index('while [ $i -lt 30 ] && [ ! -e /sys/class/net/wlan0 ]'), boot.index(mac))
+        self.assertLess(boot.index('$BB mkdir -p /run/techo5'), boot.index(mac))
+        self.assertLess(boot.index(mac), boot.index('IP=$(T5_V6_EARLY=1 /usr/local/sbin/techo5-net)'))
+        script = os.path.join(HERE, 'linux', 'rootfs', 'usr', 'local', 'sbin', 'techo5-wlan-mac')
+        with open(script, encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn('KEPT=/data/techo5-linux/wlan-mac', src)
+        self.assertIn("a=02$($BB od -An -N5 -tx1 /dev/urandom | $BB tr -d ' \\n')", src)
+
     def test_churro_boot_panics_on_oops(self):
         import subprocess
         path = os.path.join(HERE, 'linux', 'rootfs-churro', 'etc', 'techo5', 'boot.sh')
@@ -583,6 +618,61 @@ class Image(unittest.TestCase):
                 self.assertEqual(boot.count(sysrq), 1)
                 self.assertEqual(boot.count(bpf), 1)
         self.assertGreaterEqual(seen, 7)
+
+    def test_only_the_echo_2_starts_bluetoothd_for_connections(self):
+        """The Dot 2nd gen and the Echo 2nd gen share a boot.sh; only the Echo 2nd gen's bluetoothd gets -E."""
+        import subprocess
+        with open(os.path.join(HERE, 'linux', 'rootfs', 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+            boot = f.read()
+        m = re.search(r'(?m)^BT_CONNECT=\n.*\nTECHO5_BT_CONNECT=.*techo5-bt', boot)
+        self.assertIsNotNone(m)
+        script = m.group(0).replace('/usr/local/sbin/techo5-bt', 'sh -c \'echo "[$TECHO5_BT_CONNECT]"\'')
+        for board, want in (('radar', '[1]'), ('biscuit', '[]')):
+            r = subprocess.run(['sh', '-c', 'BOARD=%s\n%s' % (board, script)], capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), want, board)
+
+    def test_a_chip_the_kernel_has_bluetooth_on_is_not_opened_twice(self):
+        """On LibreEcho's 6.1 a second opening through btbridge took the whole radio down, Wi-Fi with it (#211)."""
+        import subprocess
+        with open(os.path.join(HERE, 'linux', 'rootfs', 'usr', 'local', 'sbin', 'techo5-bt'), encoding='utf-8') as f:
+            bt = f.read()
+        m = re.search(r'(?ms)^\tcase \$\(readlink -f /sys/class/bluetooth/hci0.*?^\tesac$', bt)
+        self.assertIsNotNone(m)
+        self.assertLess(m.end(), bt.index('\tbtbridge -bdaddr'))
+        for target, opened in (('devices/virtual/stpbt/stpbt/hci0', False), ('devices/virtual/bluetooth/hci0', True), (None, True)):
+            with tempfile.TemporaryDirectory() as d, self.subTest(target):
+                d = os.path.realpath(d)
+                hci = os.path.join(d, 'class', 'hci0')
+                os.makedirs(os.path.dirname(hci))
+                if target:
+                    os.makedirs(os.path.join(d, target))
+                    os.symlink(os.path.join(d, target), hci)
+                script = 'say() { :; }\n%s\necho opened' % m.group(0).replace('/sys/class/bluetooth/hci0', hci)
+                r = subprocess.run(['sh', '-c', script], capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, 'opened' if opened else ''))
+
+    def test_the_echo_2_is_told_apart_wherever_its_type_id_is(self):
+        """The Echo 2nd gen's 3.18 kernel has the type id in /proc/idme and the device tree both, 6.1 only in the latter."""
+        import subprocess
+        with open(os.path.join(HERE, 'linux', 'rootfs', 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+            m = re.search(r'(?m)^BOARD=biscuit\n.*BOARD=radar$', f.read())
+        self.assertIsNotNone(m)
+        with open(os.path.join(HERE, 'linux', 'init'), encoding='utf-8') as f:
+            usb = re.search(r'(?m)^\tif (\[ .*device_type_id.*\]); then$', f.read())
+        self.assertIsNotNone(usb)  # the USB name init gives the unit asks the same way
+        radar, biscuit = b'A7WXQPH584YP\0', b'A3S5BH2HU6VAYF\0'
+        for idme, tree, want in ((radar, radar, 'radar'), (radar, None, 'radar'), (None, radar, 'radar'),
+                                 (biscuit, biscuit, 'biscuit'), (biscuit, None, 'biscuit'), (None, None, 'biscuit')):
+            with tempfile.TemporaryDirectory() as d:
+                script = '%s\necho $BOARD\nBOARD=biscuit\n%s && BOARD=radar' % (m.group(0), usb.group(1))
+                for path, name, data in (('/proc/idme/device_type_id', 'idme', idme),
+                                         ('/proc/device-tree/idme/device_type_id/value', 'tree', tree)):
+                    if data is not None:
+                        with open(os.path.join(d, name), 'wb') as f:
+                            f.write(data)
+                    script = script.replace(path, name)
+                r = subprocess.run(['sh', '-c', 'BB=\n%s\necho $BOARD' % script], capture_output=True, text=True, cwd=d)
+                self.assertEqual(r.stdout.split(), [want, want], (idme, tree))
 
     def test_boot_keeps_all_its_log_lines(self):
         """boot.sh lifts the kernel's /dev/kmsg limit for its own start, on every board, then puts it back."""
@@ -784,8 +874,8 @@ class Image(unittest.TestCase):
         with open(path, encoding='utf-8') as f:
             boot = f.read()
         self.assertIn('= tsl2572 ]', boot)
-        self.assertIn('echo 0.196560 > "$d/in_intensity0_integration_time"', boot)
-        self.assertIn('echo 8 > "$d/in_intensity0_calibscale"', boot)
+        self.assertIn('echo 0.690690 > "$d/in_intensity0_integration_time"', boot)
+        self.assertIn('echo 120 > "$d/in_intensity0_calibscale"', boot)
         self.assertLess(boot.index('in_intensity0_integration_time'), boot.index('$BB touch /run/techo5/ready'))
         # Run the block against a fake sysfs: only the tsl2572 gets the window.
         m = re.search(r'# --- Room light:.*?\ndone\n', boot, re.S)
@@ -799,9 +889,9 @@ class Image(unittest.TestCase):
             r = subprocess.run(['sh', '-c', 'BB=; say() { :; }\n' + block], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             with open(os.path.join(d, 'iio:device1', 'in_intensity0_integration_time')) as f:
-                self.assertEqual(f.read().strip(), '0.196560')
+                self.assertEqual(f.read().strip(), '0.690690')
             with open(os.path.join(d, 'iio:device1', 'in_intensity0_calibscale')) as f:
-                self.assertEqual(f.read().strip(), '8')
+                self.assertEqual(f.read().strip(), '120')
             self.assertFalse(os.path.exists(os.path.join(d, 'iio:device0', 'in_intensity0_integration_time')))
 
     def test_build_dot_rootfs_brownie618(self):
@@ -1138,9 +1228,9 @@ class SmallerImage(unittest.TestCase):
         churro = src[src.index('def main_churro'):]
         self.assertIn("programs = ['ubiblock'] if 'adopt' in cfg['parts'] else []", churro)
         self.assertIn("'--link', '/bin/busybox=/bin/busybox.static'", churro)
-        self.assertIn('drop_unused_args()', churro)
+        self.assertIn('drop_unused_args(a.board)', churro)
 
-    def image(self, extra_args=(), programs=None):
+    def image(self, extra_args=(), programs=None, board='cannoli'):
         """A small image through mkrootfs.py's command line as build-dot-rootfs.py runs it: a base with
         Alpine's busybox, its applet symlinks, a program needing libraries, and files DROP_UNUSED leaves out."""
         import subprocess
@@ -1161,12 +1251,23 @@ class SmallerImage(unittest.TestCase):
             'usr/lib/libgirepository-2.0.so.0.8800.4': tiny_elf(['libc.so'], soname='libgirepository-2.0.so.0'),
             'sbin/eapol_test': tiny_elf(['libc.musl-armv7.so.1'], interp='/lib/ld-musl-armhf.so.1'),
             'usr/bin/btmon': tiny_elf(['libc.musl-armv7.so.1'], interp='/lib/ld-musl-armhf.so.1'),
+            'sbin/apk': tiny_elf(['libapk.so.3.0.0'], interp='/lib/ld-musl-armhf.so.1'),
+            'usr/lib/libapk.so.3.0.0': tiny_elf(['libc.so'], soname='libapk.so.3.0.0'),
+            'usr/share/apk/keys/a.rsa.pub': b'key',
+            'lib/apk/db/installed': b'P:apk-tools',
+            'sbin/mke2fs': tiny_elf(['libext2fs.so.2'], interp='/lib/ld-musl-armhf.so.1'),
+            'etc/mke2fs.conf': b'[defaults]',
+            'sbin/e2fsck': tiny_elf(['libext2fs.so.2', 'libcom_err.so.2'], interp='/lib/ld-musl-armhf.so.1'),
+            'usr/lib/libext2fs.so.2.4': tiny_elf(['libcom_err.so.2'], soname='libext2fs.so.2'),
+            'usr/lib/libcom_err.so.2.1': tiny_elf(['libc.so'], soname='libcom_err.so.2'),
         }
         links = {'lib/libc.musl-armv7.so.1': 'ld-musl-armhf.so.1', 'bin/sh': '/bin/busybox', 'bin/ls': '/bin/busybox',
                  'usr/lib/libavahi-core.so.7': 'libavahi-core.so.7.1.0', 'usr/lib/libz.so.1': 'libz.so.1.4',
                  'usr/lib/libevent-2.1.so.7': 'libevent-2.1.so.7.0.2',
                  'usr/lib/libavahi-libevent.so.1': 'libavahi-libevent.so.1.0.0',
-                 'usr/lib/libgirepository-2.0.so.0': 'libgirepository-2.0.so.0.8800.4'}
+                 'usr/lib/libgirepository-2.0.so.0': 'libgirepository-2.0.so.0.8800.4',
+                 'sbin/mkfs.ext4': 'mke2fs', 'sbin/fsck.ext4': 'e2fsck',
+                 'usr/lib/libext2fs.so.2': 'libext2fs.so.2.4', 'usr/lib/libcom_err.so.2': 'libcom_err.so.2.1'}
         import io
         with tarfile.open(base, 'w:gz') as t:
             for n, data in files.items():
@@ -1184,7 +1285,7 @@ class SmallerImage(unittest.TestCase):
         cmd = [sys.executable, os.path.join(HERE, 'linux', 'mkrootfs.py'), '--rootfs', base,
                '--add', bbs + '=/bin/busybox.static', '--add', echod + '=/usr/local/bin/echod',
                '--link', '/bin/busybox=/bin/busybox.static'] + build.multicall_links(echod, programs) + \
-            build.drop_unused_args() + list(extra_args) + ['--release', 'test', '-o', out]
+            build.drop_unused_args(board) + list(extra_args) + ['--release', 'test', '-o', out]
         r = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return out
@@ -1207,14 +1308,51 @@ class SmallerImage(unittest.TestCase):
             self.assertEqual(got[name].linkname, target, name)
         self.assertEqual(got['bin/ls'].linkname, '/bin/busybox')  # the applets reach the static busybox
         build.check_image(out, {'usr/local/bin/btbridge': 'usr/local/bin/echod',
-                                'usr/local/bin/ubiblock': 'usr/local/bin/echod', 'bin/busybox': 'bin/busybox.static'})
+                                'usr/local/bin/ubiblock': 'usr/local/bin/echod', 'bin/busybox': 'bin/busybox.static'}, 'cannoli')
+
+    def test_no_board_has_apk_or_mke2fs_and_the_ext4_boards_keep_e2fsck(self):
+        fsck = ('sbin/e2fsck', 'sbin/fsck.ext4', 'usr/lib/libext2fs.so.2.4', 'usr/lib/libext2fs.so.2',
+                'usr/lib/libcom_err.so.2.1', 'usr/lib/libcom_err.so.2')
+        for board, keeps in (('dot', True), ('donut', True), ('laser', True), ('cannoli', False), ('brownie', False)):
+            out = self.image(board=board)
+            got = dict(self.members(out))
+            for gone in ('sbin/apk', 'usr/lib/libapk.so.3.0.0', 'usr/share/apk/keys/a.rsa.pub', 'sbin/mke2fs',
+                         'sbin/mkfs.ext4', 'etc/mke2fs.conf'):
+                self.assertNotIn(gone, got, board)
+            self.assertIn('lib/apk/db/installed', got)
+            for name in fsck:
+                self.assertEqual(name in got, keeps, '%s on %s' % (name, board))
+            build.check_image(out, {}, board)
+
+    def test_only_the_arm64_images_keep_what_alpines_bluealsa_needs(self):
+        for board in ('dot', 'donut', 'cannoli', 'brownie', 'laser'):
+            self.assertIn('usr/lib/libspandsp.so*', build.drop_unused_args(board), board)
+        for board in build.ARM64_BOARDS:
+            self.assertNotIn('usr/lib/libspandsp.so*', build.drop_unused_args(board), board)
+        # Alpine's bluealsa in an armv7 image would not start: the build stops.
+        old = self.path('bluealsa', tiny_elf(['libspandsp.so.2'], interp='/lib/ld-musl-armhf.so.1'))
+        out = self.image(['--add', old + '=/usr/bin/bluealsa'])
+        with self.assertRaises(SystemExit) as e:
+            build.check_image(out, {}, 'cannoli')
+        self.assertIn('usr/bin/bluealsa needs libspandsp.so.2, which is not in the image', str(e.exception.code))
+
+    def test_a_board_whose_boot_checks_ext4_keeps_e2fsck(self):
+        # boot.sh sources lib/techo5-fsck.sh, which runs e2fsck.
+        checks = set()
+        for board, overlay in (('dot', 'rootfs'), ('donut', 'rootfs-donut'), ('cannoli', 'rootfs-cannoli'),
+                               ('brownie', 'rootfs-brownie'), ('laser', 'rootfs-laser')):
+            with open(os.path.join(HERE, 'linux', overlay, 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+                if 'techo5-fsck.sh' in f.read():
+                    checks.add(board)
+        self.assertEqual(checks, {'dot', 'donut'})
+        self.assertFalse(checks & set(build.NO_EXT4_BOARDS))
 
     def test_the_check_stops_an_image_missing_what_a_program_needs(self):
         # A program still needing a library DROP_UNUSED leaves out: its DT_NEEDED is unmet, and it names it.
         prog = self.path('needs-libevent', tiny_elf(['libevent-2.1.so.7'], interp='/lib/ld-musl-armhf.so.1'))
         out = self.image(['--add', prog + '=/usr/bin/needs-libevent'])
         with self.assertRaises(SystemExit) as e:
-            build.check_image(out, {})
+            build.check_image(out, {}, 'cannoli')
         self.assertIn('usr/bin/needs-libevent needs libevent-2.1.so.7, which is not in the image', str(e.exception.code))
         self.assertIn('names libevent-2.1.so', str(e.exception.code))
 
@@ -1222,20 +1360,20 @@ class SmallerImage(unittest.TestCase):
         conf = self.path('plugins.conf', b'load libnl-route-3.so.200\n')
         out = self.image(['--data', conf + '=/etc/plugins.conf'])
         with self.assertRaises(SystemExit) as e:
-            build.check_image(out, {})
+            build.check_image(out, {}, 'cannoli')
         self.assertIn('etc/plugins.conf names libnl-route-3.so', str(e.exception.code))
 
     def test_the_check_stops_an_image_whose_links_are_copies(self):
         out = self.image(programs=['btbridge'])
         with self.assertRaises(SystemExit) as e:
-            build.check_image(out, {'usr/local/bin/ubiblock': 'usr/local/bin/echod'})
+            build.check_image(out, {'usr/local/bin/ubiblock': 'usr/local/bin/echod'}, 'cannoli')
         self.assertIn('usr/local/bin/ubiblock is not a hard link to usr/local/bin/echod', str(e.exception.code))
 
     def test_every_drop_says_why(self):
         with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
             src = f.read()
         table = src[src.index('DROP_UNUSED = ('):src.index('def drop_unused_args')]
-        for pattern, sonames in build.DROP_UNUSED:
+        for pattern, sonames in build.DROP_UNUSED + build.DROP_NO_EXT4 + build.DROP_NO_MSBC:
             self.assertNotIn('..', pattern)
             self.assertFalse(pattern.startswith('/'), pattern)
             for so in sonames:

@@ -168,6 +168,10 @@ SERIAL = ("{ cat /proc/idme/serial || cat /proc/device-tree/idme/serial/value; }
 # this change is about) and the release label. Anything else changed or missing is refused.
 MAY_DIFFER = ('init', 'usr/local/sbin/slotctl', 'etc/techo5-release', 'etc/techo5-version')
 
+# Alpine's own notes about a package, which boot images built up to v1.0.116 carried in / with the leading
+# dot gone (mkimage.py, #200). Nothing reads them, so an image without them is no change to accept.
+PACKAGE_NOTES = re.compile(r'PKGINFO|SIGN\.(RSA|DSA)[^/]*|(pre|post)-(install|upgrade|deinstall)|trigger')
+
 # What the rescue environment cannot lose or have swapped without losing its way back (Wi-Fi, SSH, the shell
 # and the unit's own drivers): any change here is refused, whatever was accepted. A trailing / is a prefix;
 # the bare directory entries count too. The C library and what the binaries below link against are named
@@ -430,12 +434,13 @@ def line_name(line):
 
 
 def ramdisk_problems(old, new):
-    """What the new ramdisk lost, changed or added against the old one, beyond MAY_DIFFER: lines to print,
-    with the full old and new contents hashes: 'changed: NAME OLD NEW', 'added: NAME NEW', 'missing: NAME OLD'."""
+    """What the new ramdisk lost, changed or added against the old one, beyond MAY_DIFFER
+    and lost PACKAGE_NOTES: lines to print, with the full old and new contents hashes: 'changed: NAME OLD NEW', 'added: NAME NEW', 'missing: NAME OLD'."""
     out = []
     for name in sorted(old):
         if name not in new:
-            out.append('missing: %s %s' % (name, old[name]))
+            if not PACKAGE_NOTES.fullmatch(name):
+                out.append('missing: %s %s' % (name, old[name]))
         elif new[name] != old[name] and name not in MAY_DIFFER:
             out.append('changed: %s %s %s' % (name, old[name], new[name]))
     for name in sorted(set(new) - set(old)):

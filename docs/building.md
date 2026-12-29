@@ -19,8 +19,7 @@ sudo apt install git python3 build-essential bc bison flex libssl-dev curl xz-ut
 
 `pkgconf` gives `/usr/bin/pkg-config`, which `build-wpa-supplicant.sh` runs by full path. Ubuntu
 26.04 works too (Python 3.14, Rust coreutils; the scripts here sort and compare in the C locale, and
-need no Python 2). The TWRP builder for the Echo Dot 5th gen has needs of its own on 26.04
-([install-cannoli.md](install-cannoli.md#what-you-need)).
+need no Python 2).
 
 and Go 1.26 or later from [go.dev/dl](https://go.dev/dl/) (distribution packages are often older).
 
@@ -84,7 +83,9 @@ The root filesystems carry no `btbridge` or `ubiblock` of their own: echod is bo
 `echod/cmd/internal/multicall`), and `build-dot-rootfs.py` makes `/usr/local/bin/btbridge` (every board but the
 Echo Pop) and `/usr/local/bin/ubiblock` (the Echo Dot 5th gen) hard links to `/usr/local/bin/echod`, stopping when
 the daemon does not carry them. It also leaves out what the packages bring that nothing on the board uses
-(`DROP_UNUSED`: `eapol_test`, `btmon`, the GObject introspection files and a few libraries no program loads), makes
+(`DROP_UNUSED`: `eapol_test`, `btmon`, `apk`, `mke2fs`, the GObject introspection files and a few libraries no program
+loads; `e2fsck` on the Echo Dot 5th gen and Echo Dot 4th gen, whose userdata is UBIFS; and spandsp with its image
+libraries on the armv7 boards), makes
 `/bin/busybox` a hard link to the static busybox, and reads the tarball back to check that every library a program
 needs is in it (`tools/linux/elfdeps.py`).
 
@@ -93,6 +94,10 @@ The vendor-wake helpers (`pryon_stream` and `vendorwake-exec`, installed at
 (`NDK=/path/to/ndk bash ../techo5/tools/vendorwake/build.sh`), writing to
 `../techo5/tools/vendorwake/out/`; `build-dot-rootfs.py` looks in `bin/` and there (and runs
 `build.sh` on Linux when they are missing, failing if the NDK is absent).
+
+`--board laser` builds three more small programs with the same NDK, from
+[tools/linux/rcp](../tools/linux/rcp), for the [Echo 4th gen's radio](laser-details.md#zigbee-and-thread-radio).
+It finds the NDK in `--ndk`, `$NDK`, `$ANDROID_NDK_HOME` or `~/Android/Sdk/ndk/28.2.13676358`.
 
 AirPlay 2 comes from TECHO5's `tools/linux/build-shairport-sync.sh` (Linux or WSL, with zig), which writes
 `bin/techo5-shairport-sync-arm` and `bin/techo5-nqptp-arm` there. Copy them into this repository's `bin/` as
@@ -126,7 +131,8 @@ A release carries it too (`release-dot.ps1 -KernelRadar61`).
 ## 5. bluez-alsa (Linux)
 
 Alpine's `bluealsa` crashes at start-up on the Dot. [tools/linux/build-bluealsa.sh](../tools/linux/build-bluealsa.sh)
-builds 4.3.1 the way Alpine does, plus the upstream fix, from checksummed downloads:
+builds 4.3.1 the way Alpine does, plus the upstream fix, from checksummed downloads. It leaves out mSBC
+(wideband speech on Bluetooth calls, which the Dot doesn't use), so it doesn't need spandsp:
 
 ```
 bash tools/linux/build-bluealsa.sh        # -> build/bluealsa/bluealsa
@@ -161,13 +167,15 @@ mkdir -p build/crumpet-bt-modules && cp /tmp/techo5-crumpet-kernel/modules/*.ko 
 The Echo Dot 4th gen keeps Amazon's 4.9 kernel too, and its Bluetooth stack is built the same way. You need a Dot 4's own
 `boot.img` and stock modules, because every symbol the new modules use is compared with that kernel. The model with
 clock has its own build of the kernel, so the script needs that `boot.img` too: `install-ganache.py --dry-run` leaves it
-in `ganache-work/img/`. The same run builds `t5_dsphold.ko`, the restart fix for the model with clock
+in `ganache-work/img/`. The Echo 4th gen takes the same modules, so its `boot.img` is compared as well:
+`install-laser.py --dry-run` leaves it in `laser-work/img/`. The same run builds `t5_dsphold.ko`, the restart fix
+for the model with clock and the Echo 4th gen
 ([tools/linux/dsphold](../tools/linux/dsphold)). The script's header says where the sources and the compiler come from:
 
 ```
 AMZ_TARBALL=... MAINLINE=... STABLE=... TOOLCHAIN=... \
   bash tools/linux/build-brownie-bt-modules.sh --source-tarball build/techo5-brownie-bt-modules-source.tar.xz \
-  --clock-boot <ganache boot.img> <stock boot.img> <stock module>...   # -> build/brownie-bt-modules
+  --clock-boot <ganache boot.img> --laser-boot <laser boot.img> <stock boot.img> <stock module>...   # -> build/brownie-bt-modules
 ```
 
 ## 6. The root filesystem
@@ -194,6 +202,10 @@ The 64-bit images on Linux 6.18 (`--board churro` for the Echo Pop, `--board bro
 4th gen) stop instead. They need `bin/techo5-librespot` and, for AirPlay 2, the output of
 `build-shairport-sync.sh -a arm64` as `bin/techo5-shairport-sync-arm64` and `bin/techo5-nqptp-arm64`.
 `release-dot.ps1` needs the same files to build the Echo Pop's image.
+
+`release-dot.ps1` gives the Echo Dot 4th and 5th gen a smaller Spotify Connect program, because their update
+must fit beside Fire OS. It takes it from `bin/techo5-librespot-small`. TECHO5's
+`tools/linux/build-librespot.sh -o <that path>` writes it.
 
 ## 7. Install your build
 
@@ -435,7 +447,7 @@ python3 tools/linux/push-cannoli-rootfs.py --host <address> build/techo5-cannoli
 The push copies the tarball over SSH to a unit running slot-B Linux (rescue or a slot). It unpacks it
 into the slot that isn't running, on trial, and makes that slot the next to boot. Then power on holding
 Volume-Up. Without the patched wpa_supplicant (`build-wpa-supplicant.sh`) the build stops: Alpine's
-does not join on this driver. bluez-alsa is `build-bluealsa.sh`'s when built, else Alpine's.
+does not join on this driver. bluez-alsa is `build-bluealsa.sh`'s.
 
 Nothing of the unit's own is in the tarball. The Wi-Fi and Bluetooth driver and firmware are in the
 slot-B ramdisk, built from the unit's backup. On every slot boot the ramdisk copies whatever differs
@@ -462,6 +474,11 @@ load, and DHCP hands out a new lease each boot. Before wpa_supplicant starts, th
 `init-cannoli`) and the root filesystem (`techo5-wlan-mac`) both set `wlan0` to a stable address. They
 use the factory one from idme (`/proc/idme/mac_addr`) when the unit has it. Otherwise they make a
 locally administered one once and keep it in `/data/techo5-linux/wlan-mac`, which both read.
+
+The Echo Pop's driver takes the chip's default address instead, `00:0c:43:29:50:00` on every unit, so two
+Pops on one network would share a lease. Its root filesystem and its rescue both set an address too. An
+address already kept in `/data/techo5-linux/wlan-mac` stays. Otherwise they take the factory address from the
+device tree, as the Pop's kernel has no `/proc/idme`, and make it locally administered.
 
 ## Package versions
 

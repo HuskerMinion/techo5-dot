@@ -36,8 +36,8 @@ SIZES = {11: 5160960, 12: 204193792}
 if os.environ.get('TECHO5_SIM_SYSTEM_A'):
     SIZES[9] = 131088384  # system_a, listed for a TWRP read of its build even when m0/ has no copy
 PROPS = {
-    'ro.product.device': 'cannoli',
-    'ro.build.product': 'cannoli',
+    'ro.product.device': os.environ.get('TECHO5_SIM_PRODUCT', 'cannoli'),
+    'ro.build.product': os.environ.get('TECHO5_SIM_PRODUCT', 'cannoli'),
     'ro.build.display.id': os.environ.get('TECHO5_SIM_BUILD', 'NS6575/8349'),
     'ro.build.version.number': os.environ.get('TECHO5_SIM_NUMBER', '0013323246980'),
     'ro.build.version.name': 'Fire OS 6.5.7.5 (NS6575)',

@@ -34,6 +34,8 @@ from update_boot_ubi import (  # noqa: E402, F401
 )
 
 CANNOLI_TYPE_ID = 'A4ZXE0RM7LQ7A'
+# The Echo Dot 5th gen with clock (cheesecake) runs the same root filesystem on a slot-B image of its own.
+CHEESECAKE_TYPE_ID = 'A2DS1Q2TPDJ48U'
 
 
 def load_image_tool():
@@ -244,8 +246,13 @@ def update(a, ssh, remote, repo_root):
     elif not has_hw:
         note('cannoli_hwfixup.ko is added: %s (the image on the unit has none)' % hwfixup)
     args = a.hwfixup_args if a.hwfixup_args is not None else hw_args
+    board = getattr(a, 'board', 'cannoli')
+    if board == 'cheesecake' and hwfixup and not args:
+        fail("the image on the unit doesn't name its light ring and display chips to cannoli_hwfixup.ko, and without "
+             'them both stay dark: pass them with --hwfixup-args, or run tools/install-cannoli.py again from Fire OS, '
+             'which reads them (docs/cannoli-details.md, "The Dot with a clock"); nothing was written')
     cmd = [sys.executable, os.path.join(HERE, 'linux', 'build-cannoli-image.py'), '--unit', unit, '--inputs', a.inputs,
-           '--boot', boot_a, '--uboot', uboot_b, '--wpa-supplicant', wpa, '-o', image]
+           '--boot', boot_a, '--uboot', uboot_b, '--wpa-supplicant', wpa, '-o', image, '--board', board]
     if kept_busybox:
         cmd += ['--busybox-static', kept_busybox]
     if kept_libs:

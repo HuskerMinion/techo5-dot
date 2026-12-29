@@ -1,6 +1,7 @@
 """Tests for install-brownie.py's rescue wpa_supplicant and console line checks, and the binary check in
 build-brownie-image.py (techo5-dot#119): nothing here touches a device.
 Run: python3 -m unittest tools/test_install_brownie.py"""
+import contextlib
 import importlib.util
 import io
 import os
@@ -353,6 +354,37 @@ class SSHIdentity(unittest.TestCase):
     def test_without_ssh_keygen_nothing_is_said(self):
         with mock.patch.object(techo5lib.subprocess, 'run', side_effect=FileNotFoundError):
             techo5lib.check_ssh_identity('/nowhere', 'ssh-ed25519 AAAA')
+
+
+class LastLines(unittest.TestCase):
+    """say_done: the address the unit has now, never the rescue's from before its restart (techo5-dot#196)."""
+
+    def said(self, answers):
+        console, waits = mock.Mock(), []
+        console.run.side_effect = answers
+        out = io.StringIO()
+        with mock.patch.object(ib.time, 'sleep', waits.append), contextlib.redirect_stdout(out):
+            ib.say_done(console, 'the.key', 'Kitchen')
+        return out.getvalue(), waits
+
+    def test_it_says_the_address(self):
+        text, waits = self.said(['192.0.2.7\n'])
+        self.assertIn('done: healthy at 192.0.2.7', text)
+        self.assertIn('host 192.0.2.7, port 6053', text)
+        self.assertEqual(waits, [])
+
+    def test_a_late_address_is_waited_for(self):
+        text, waits = self.said(['', None, '192.0.2.7\n'])
+        self.assertIn('done: healthy at 192.0.2.7', text)
+        self.assertEqual(waits, [10, 10])
+
+    def test_no_address_is_said_with_what_to_do(self):
+        text, waits = self.said(['', None, '', ''])
+        self.assertNotIn('healthy at', text)
+        self.assertIn('has no network address yet', text)
+        self.assertIn('plug it in', text)
+        self.assertIn('the.key', text)
+        self.assertEqual(waits, [10, 10, 10])
 
 
 if __name__ == '__main__':

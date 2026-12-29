@@ -69,7 +69,7 @@ priority, tries and successful for each slot, and at offset 0x360 it reads `00 '
 4 bits of priority, 3 bits of tries, 1 bit for successful. After firebreak's install it is on A
 (15/7/1, B 14/7/1). Volume-Up at power-on is a hook in slot A's U-Boot that loads `boot_b` without
 changing the slot. Slot B's U-Boot has no hook. `tools/cannoli-boot-default.py` turns the hook around so
-that TECHO5 boots by default ([install-cannoli.md](install-cannoli.md#booting-techo5-by-default-optional)).
+that TECHO5 boots by default ([install-cannoli.md](install-cannoli.md#step-6-start-techo5-every-time)).
 Neither that path nor TECHO5 writes `misc`: the hook only sets U-Boot's in-memory `mtk_boot` (no `saveenv`),
 and TECHO5's init never opens it. On the first unit, booting TECHO5 by default, the whole `misc` volume
 read the same before and after a reboot, and the slot record still read A 15/7/1, B 14/7/1.

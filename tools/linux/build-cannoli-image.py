@@ -56,6 +56,17 @@ FIRE_OS_BUILDS = {
 STOCK_BOOTS = {v[3]: build for build, v in FIRE_OS_BUILDS.items()}
 CONFIG = "cannoli-pvt-aluminum-recovery"
 
+# The Echo Dot 5th gen with clock (cheesecake) has its own FITs on the same kernel config, and its own
+# -recovery configuration, as firebreak's recovery-b names it.
+CHEESECAKE_BUILDS = {
+    8349: ("NS6575/8349", 13323246980, "6.5.7.5", "f58b26e7625c2302f120ec6c0f00bc6823cc5a29392bd6ef3bf611122881b8fd"),
+    8888: ("NS65751/8888", 13759592580, "6575.1", "10c7ecc41d6bbfab97417253a309b8ae69117df6104a6a45425532dfe2bbcfca"),
+}
+BOARDS = {
+    "cannoli": (FIRE_OS_BUILDS, CONFIG),
+    "cheesecake": (CHEESECAKE_BUILDS, "cheesecake-pvt-recovery"),
+}
+
 # The unit's Wi-Fi: the modules in the order Fire OS loads them (init.connectivity.rc, then the driver)
 # and the MT7663's firmware, then its Bluetooth side's driver and settings (btmtksdio.ko, bt.cfg; the
 # patch is the Wi-Fi one). Nothing of the DSP goes in: the ramdisk is small. A slot boot adopts all of
@@ -284,7 +295,7 @@ def uboot_read_length(uboot):
     return int(m.group(1), 16)
 
 
-HWFIXUP_ARG = re.compile(r"^(nodes|ring)=[A-Za-z0-9_@,./-]+$")
+HWFIXUP_ARG = re.compile(r"^(nodes|ring)=[A-Za-z0-9_@,./|-]+$")
 
 
 def hwfixup_args(v):
@@ -314,7 +325,14 @@ def main():
     ap.add_argument("--keep-cpio", default=None,
                     help="newc cpio of rescue libraries to keep verbatim ahead of Alpine and rescue apks")
     ap.add_argument("-o", "--output", default=None, help="default: <unit>/builds/techo5-cannoli-boot_b.img")
+    ap.add_argument("--board", choices=sorted(BOARDS), default="cannoli", help="the unit's ro.product.device")
     a = ap.parse_args()
+    global FIRE_OS_BUILDS, STOCK_BOOTS, CONFIG
+    FIRE_OS_BUILDS, CONFIG = BOARDS[a.board]
+    STOCK_BOOTS = {v[3]: build for build, v in FIRE_OS_BUILDS.items()}
+    if a.board == "cheesecake" and os.path.exists(a.hwfixup) and "nodes=" not in a.hwfixup_args:
+        sys.exit("a cheesecake's light ring and display chips differ from unit to unit: name them with --hwfixup-args "
+                 "nodes=... (install-cannoli.py reads them from the unit's Fire OS), or they stay dark")
 
     bundle, m0 = j(a.unit, "bundle"), j(a.unit, "m0")
     boot = a.boot or j(bundle, "boot_a.img")

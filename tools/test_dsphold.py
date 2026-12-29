@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Offline tests for t5_dsphold, the restart fix for the Echo Dot 4th gen with clock (ganache): which model boot.sh
-loads it on and when, that a failed load stops nothing, which images carry it, and that the release cannot ship
-without it or its source. boot.sh's piece runs against a stand-in for busybox. No root, no device.
+"""Offline tests for t5_dsphold, the restart fix for the Echo Dot 4th gen with clock (ganache) and the Echo 4th gen
+(laser): which models boot.sh loads it on and when, that a failed load stops nothing, which images carry it, and
+that the release cannot ship without it or its source. boot.sh's piece runs against a stand-in for busybox. No
+root, no device.
 
     python3 tools/test_dsphold.py
 """
@@ -31,6 +32,7 @@ def read(*rel):
 
 
 BOOT = read('linux', 'rootfs-brownie', 'etc', 'techo5', 'boot.sh')
+LASER = read('linux', 'rootfs-laser', 'etc', 'techo5', 'boot.sh')
 
 # insmod is written down and does as INSMOD says; everything else is the host's own.
 FAKE_BB = r'''#!/bin/sh
@@ -125,9 +127,39 @@ class Load(unittest.TestCase):
     def test_no_other_boards_boot_script_names_it(self):
         for name in sorted(os.listdir(LINUX)):
             path = os.path.join(LINUX, name, 'etc', 'techo5', 'boot.sh')
-            if os.path.isfile(path) and name != 'rootfs-brownie':
+            if os.path.isfile(path) and name not in ('rootfs-brownie', 'rootfs-laser'):
                 with self.subTest(name), open(path, encoding='utf-8') as f:
                     self.assertNotIn('dsphold', f.read())
+
+
+class LoadLaser(unittest.TestCase):
+    """The Echo 4th gen's boot.sh loads it on every unit: its image runs on no other model."""
+
+    def test_early_and_once(self):
+        load = LASER.index('insmod ' + KO)
+        self.assertEqual(LASER.count('t5_dsphold.ko'), 1)
+        self.assertLess(LASER.index('\nsay() {'), load)
+        for later in ('mount -t ext4', '# --- Wi-Fi', '# --- Bluetooth:', 'touch /run/techo5/ready', '$BB reboot'):
+            self.assertLess(load, LASER.index(later), later)
+
+    @unittest.skipUnless(shutil.which('sh'), 'no sh')
+    def test_a_failed_load_is_one_line_and_the_start_goes_on(self):
+        i = LASER.index('err=$($BB insmod ' + KO)
+        end = "' ')\"\n"
+        piece = LASER[i:LASER.index(end, i) + len(end)]
+        with tempfile.TemporaryDirectory() as d:
+            bb = os.path.join(d, 'bb')
+            with open(bb, 'w') as f:
+                f.write(FAKE_BB)
+            os.chmod(bb, 0o755)
+            for insmod, said in (('', ''), ('invalid module format', 'say: restart hold did not load, starting without it: ')):
+                with self.subTest(insmod=insmod):
+                    r = subprocess.run(['sh', '-c', 'BB=%s\nsay() { echo "say: $*"; }\n%s\necho went on\n' % (bb, piece)],
+                                       capture_output=True, text=True, timeout=30,
+                                       env=dict(os.environ, CALLS=os.path.join(d, 'calls'), INSMOD=insmod))
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertTrue(r.stdout.startswith(said) and r.stdout.endswith('went on\n'), r.stdout)
+                    self.assertEqual(r.stdout.count('\n'), 2 if said else 1, r.stdout)
 
 
 class Images(unittest.TestCase):
@@ -160,11 +192,12 @@ class Images(unittest.TestCase):
         with mock.patch.multiple(build, apkdir_problem=mock.DEFAULT, resolve_vendorwake=mock.DEFAULT,
                                  vendorwake_adds=mock.DEFAULT, vendorwake_reader_data=mock.DEFAULT,
                                  multicall_links=mock.DEFAULT, btbridge_text=mock.DEFAULT,
-                                 check_image=mock.DEFAULT) as m, \
+                                 check_image=mock.DEFAULT, ndk_clang=mock.DEFAULT, radio_programs=mock.DEFAULT,
+                                 check_has=mock.DEFAULT) as m, \
                 mock.patch.object(build.subprocess, 'run', run), contextlib.redirect_stdout(out):
             m['apkdir_problem'].return_value = None
             m['resolve_vendorwake'].return_value = (None, None)
-            for n in ('vendorwake_adds', 'vendorwake_reader_data', 'multicall_links'):
+            for n in ('vendorwake_adds', 'vendorwake_reader_data', 'multicall_links', 'radio_programs'):
                 m[n].return_value = []
             build.main(['--board', board, '--daemon', p('echod'), '--release', 'v0', '--inputs', p('inputs'),
                         '--bt-modules', self.mods, '--wpa-supplicant', p('wpa'), '--bluealsa', p('bluealsa'),
@@ -172,11 +205,13 @@ class Images(unittest.TestCase):
         cmd = next(c for c in ran if any(str(x).endswith('mkrootfs.py') for x in c))
         return [x.split('=')[1] for x in cmd if '=/usr/lib/techo5/modules/' in x], out.getvalue()
 
-    def test_only_the_dot_4s_image_carries_it(self):
+    def test_only_the_dot_4s_and_the_echo_4s_images_carry_it(self):
         base = '/usr/lib/techo5/modules/'
-        self.assertEqual(self.modules('brownie')[0],
-                         [base + n for n in ('bluetooth.ko', 'hci_vhci.ko', 'rfcomm.ko', 'load-order', 't5_dsphold.ko')])
-        for board in ('laser', 'cannoli', 'donut', 'dot'):
+        for board in ('brownie', 'laser'):
+            with self.subTest(board):
+                self.assertEqual(self.modules(board)[0], [base + n for n in ('bluetooth.ko', 'hci_vhci.ko', 'rfcomm.ko',
+                                                                             'load-order', 't5_dsphold.ko')])
+        for board in ('cannoli', 'donut', 'dot'):
             with self.subTest(board):
                 self.assertNotIn(KO, self.modules(board)[0])
 
@@ -184,7 +219,7 @@ class Images(unittest.TestCase):
         os.remove(os.path.join(self.mods, 't5_dsphold.ko'))
         mods, out = self.modules('brownie')
         self.assertNotIn(KO, mods)
-        self.assertIn('no restart hold for the Echo Dot 4th gen with clock', out)
+        self.assertIn('the image has no restart hold', out)
 
 
 class Release(unittest.TestCase):
@@ -199,14 +234,14 @@ class Release(unittest.TestCase):
         # The checks come before the first build, so a release is not half made.
         self.assertLess(self.ps.index('$dspholdShipped -cne'), self.ps.index('== building echod-arm'))
 
-    def test_the_echo_4_and_6_18_images_may_not_carry_it(self):
-        m = re.search(r"\$btInLaser = .*-match '(\(\^\|/\)[^']*)'", self.ps)
-        self.assertRegex('usr/lib/techo5/modules/t5_dsphold.ko', m.group(1))
+    def test_the_echo_4_image_must_carry_it_and_the_6_18_one_may_not(self):
+        self.assertIn("$wantKoLaser = @(($brownieBt + 't5_dsphold') | ForEach-Object", self.ps)
+        self.assertIn('if (Compare-Object $wantKoLaser $koInLaser) { throw', self.ps)
         self.assertIn('if ($koInBrownie618.Count) { throw', self.ps)
 
-    def test_the_build_checks_both_kernels_and_packs_the_source(self):
+    def test_the_build_checks_every_kernel_and_packs_the_source(self):
         sh = read('linux', 'build-brownie-bt-modules.sh')
-        self.assertIn('for img in "$BOOTIMG" "$CLOCKIMG"; do', sh)
+        self.assertIn('for img in "$BOOTIMG" "$CLOCKIMG" "$LASERIMG"; do', sh)
         self.assertIn('cp -r "$HERE/dsphold" "$SRC/techo5-dsphold"', sh)
         self.assertIn("printf 'bluetooth\\nhci_vhci\\nrfcomm\\n' > \"$NEW/load-order\"", sh)
 

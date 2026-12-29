@@ -11,7 +11,7 @@ export HOME=/root
 
 MISC=/dev/mmcblk0p8
 RECOVERY=/dev/mmcblk0p12
-SYSTEM=/dev/mmcblk0p14   # Android's system: the Wi-Fi firmware is adopted from it, once
+SYSTEMS="/dev/mmcblk0p14 /dev/mmcblk0p13"   # system_b and system_a: Fire OS's files are adopted from them, once
 STORE=/dev/mmcblk0p15    # cache: the slot store, /techo5 on it
 DATA=/dev/mmcblk0p16     # userdata: the daemon's state, and the logs
 S=/store/techo5
@@ -98,7 +98,7 @@ $BB --install -s 2>/dev/null
 for t in slotctl wifi-set to-twrp techo5-net; do $BB ln -sfn /usr/local/sbin/$t /usr/sbin/$t; done
 $BB mknod -m 600 $MISC b 179 8 2>/dev/null
 $BB mknod -m 600 $RECOVERY b 179 12 2>/dev/null
-$BB mknod -m 600 $SYSTEM b 179 14 2>/dev/null
+for p in $SYSTEMS; do $BB mknod -m 600 $p b 179 ${p##*p} 2>/dev/null; done
 $BB mknod -m 600 $STORE b 179 15 2>/dev/null
 $BB mknod -m 600 $DATA b 179 16 2>/dev/null
 $BB mdev -s
@@ -109,9 +109,10 @@ say "slot $($BB cat /run/techo5/slot 2>/dev/null) release $($BB cat /etc/techo5-
 
 # The same image runs on the Echo 2nd gen (radar), a biscuit with a bigger speaker. Amazon's device type
 # id tells them apart; the idme driver ends it with a NUL, and Linux 6.1 (LibreEcho's) has it in the
-# device tree instead. Anything else is taken for a biscuit.
+# device tree instead. The Echo 2nd gen's 3.18 has both, so the second is read only without the first.
+# Anything else is taken for a biscuit.
 BOARD=biscuit
-[ "$($BB cat /proc/idme/device_type_id /proc/device-tree/idme/device_type_id/value 2>/dev/null | $BB tr -d '\000\n')" = A7WXQPH584YP ] && BOARD=radar
+[ "$({ $BB cat /proc/idme/device_type_id || $BB cat /proc/device-tree/idme/device_type_id/value; } 2>/dev/null | $BB tr -d '\000\n')" = A7WXQPH584YP ] && BOARD=radar
 say "board $BOARD"
 
 # The bootloader message is the initramfs's to manage, and it has already asked for the next boot to
@@ -288,6 +289,53 @@ if [ -d $g ]; then
 	say "usb console $([ -e /dev/ttyGS0 ] && echo up || echo missing)"
 fi
 
+# system_with <path>...: mounts, read-only at /android, the system partition that has one of these files,
+# named as under Fire OS's /system. SYSDEV is the partition, SYSROOT its /system, SYSREAL the file found.
+# Fire OS runs from either partition, and the other can hold something else: one Echo 2nd gen had no
+# system/ folder on system_b, its Wi-Fi firmware in etc/firmware there, and a whole Fire OS on system_a
+# (techo5-dot#178). So a whole Fire OS is looked for on both before a partition without the system/ folder
+# is taken. SYSALSO names a file that has to be beside the one found, for that call only. When it returns 1
+# SYSSEEN is set if every partition that mounts was looked at, and nothing is mounted unless an unmount failed.
+system_with() {
+	local top dev p also=$SYSALSO
+	SYSDEV= SYSROOT= SYSREAL= SYSSEEN= SYSALSO=
+	# Never mounted over: a mount an earlier look could not take off comes off first, or nothing is looked at.
+	while $BB grep -q ' /android ' /proc/mounts; do
+		$BB umount /android 2>/dev/null || { say "/android will not unmount"; return 1; }
+	done
+	for top in /system ""; do
+		for dev in $SYSTEMS; do
+			$BB mount -t ext4 -o ro,noatime,noload $dev /android 2>/dev/null || continue
+			SYSSEEN=1
+			for p in "$@"; do
+				on_system "/android$top/$p" && [ -s "$REAL" ] || continue
+				p=$REAL
+				[ -z "$also" ] || { on_system "${p%/*}/$also" && [ -s "$REAL" ]; } || continue
+				SYSDEV=$dev SYSROOT=/android$top SYSREAL=$p
+				return 0
+			done
+			# Not every partition was looked at then: no caller may take that for "not there".
+			$BB umount /android 2>/dev/null || { SYSSEEN=; say "$dev will not unmount"; return 1; }
+		done
+	done
+	return 1
+}
+
+# on_system <path under /android>: a file that is really on the mounted partition, its own path in REAL. A
+# link there can be absolute (vendor -> /system/vendor) and would lead to this slot's files instead.
+on_system() {
+	REAL=$($BB readlink -f "$1" 2>/dev/null)
+	case "$REAL" in "$($BB readlink -f /android)"/*) [ -f "$REAL" ] ;; *) return 1 ;; esac
+}
+
+# copy_system <folder> <to> [but]: copies the files of the folder that are really on the partition, except but.
+copy_system() {
+	local f
+	for f in "$1"/*; do
+		[ "${f##*/}" != "$3" ] && on_system "$f" && $BB cp "$REAL" "$2/${f##*/}" 2>/dev/null
+	done
+}
+
 # --- The unit's audio coefficients: the speaker's tuning (lib/asp) and the microphones' beamformer
 # (lib/subband), which Fire OS keeps beside the firmware and which nothing carried across until now.
 # Without them the speaker plays untuned, the Speaker EQ switch cannot turn on because there is no
@@ -299,10 +347,10 @@ adopt_audio() {
 	if [ -d /etc/audio-algorithms ] && [ ! -L /etc/audio-algorithms ]; then
 		$BB cp /etc/audio-algorithms/* $AA/ 2>/dev/null
 		say "audio coefficients taken from this slot into $AA"
-	elif $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
-		$BB cp /android/system/vendor/etc/audio-algorithms/* $AA/ 2>/dev/null
+	elif system_with vendor/etc/audio-algorithms/MBCL.cfg etc/audio-algorithms/MBCL.cfg; then
+		copy_system ${SYSREAL%/*} $AA
 		$BB umount /android
-		say "audio coefficients adopted from the system partition: $($BB ls $AA 2>/dev/null | $BB wc -l) files"
+		say "audio coefficients adopted from $SYSDEV: $($BB ls $AA 2>/dev/null | $BB wc -l) files"
 	else
 		say "no audio coefficients to adopt: the speaker plays untuned"
 	fi
@@ -320,19 +368,25 @@ adopt_audio() {
 #                      speaker follows it (echod speaker/vendor_volume.go).
 adopt_system_etc() {
 	[ -d $S ] || return 0
-	{ [ -e $S/$1 ] || [ -e $S/$1.missing ]; } && return 0
-	if $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
-		if $BB cp /android/system/etc/$1 $S/$1.new 2>/dev/null; then
+	# .missing was written by releases that looked on system_b alone: those units look once more.
+	{ [ -e $S/$1 ] || [ -e $S/$1.missing2 ]; } && return 0
+	if system_with etc/$1; then
+		if $BB cp $SYSREAL $S/$1.new 2>/dev/null; then
 			$BB mv $S/$1.new $S/$1
-			say "$1 adopted from the system partition"
+			$BB rm -f $S/$1.missing
+			say "$1 adopted from $SYSDEV"
 		else
-			# Not looked for again on every boot: the system partition is not mounted for nothing.
 			$BB rm -f $S/$1.new
-			: > $S/$1.missing
-			say "no $1 on the system partition"
+			say "$1 is on $SYSDEV but could not be copied"
 		fi
 		$BB umount /android
 		$BB sync
+	elif [ -n "$SYSSEEN" ]; then
+		# Not looked for again on every boot: the system partitions are not mounted for nothing.
+		$BB rm -f $S/$1.missing
+		: > $S/$1.missing2
+		$BB sync
+		say "no $1 on the system partitions"
 	else
 		say "no system partition to adopt $1 from"
 	fi
@@ -342,24 +396,22 @@ adopt_vendor_wake() {
 	local loc= out= rc=0
 	[ -d $S ] && [ -e $S/vendor-wake.on ] || return 0
 	[ -x /usr/local/bin/echod ] || { say "vendor-wake: /usr/local/bin/echod missing"; return 0; }
-	if $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
-		if [ ! -e /android/system/lib/libpryon.so ]; then
-			say "vendor-wake: no lib/libpryon.so on the system partition"
+	if system_with lib/libpryon.so; then
+		if [ -r $S/vendor-wake/want ] && [ ! -L $S/vendor-wake/want ]; then
+			loc=$($BB sed 's/[[:space:]]//g; /^$/d' $S/vendor-wake/want 2>/dev/null | $BB tr '\n' ',' | $BB sed 's/,$//')
+		fi
+		out=$($BB timeout -s KILL 120 /usr/local/bin/echod tools vendor-wake-adopt --system $SYSROOT --store "$S" ${loc:+--locales "$loc"} 2>&1) || rc=$?
+		out=$(printf '%s' "$out" | $BB tr '\n' ' ')
+		if [ $rc -eq 0 ]; then
+			$BB sync
+			say "vendor-wake: ${out:-ok}"
 		else
-			if [ -r $S/vendor-wake/want ] && [ ! -L $S/vendor-wake/want ]; then
-				loc=$($BB sed 's/[[:space:]]//g; /^$/d' $S/vendor-wake/want 2>/dev/null | $BB tr '\n' ',' | $BB sed 's/,$//')
-			fi
-			out=$($BB timeout -s KILL 120 /usr/local/bin/echod tools vendor-wake-adopt --system /android/system --store "$S" ${loc:+--locales "$loc"} 2>&1) || rc=$?
-			out=$(printf '%s' "$out" | $BB tr '\n' ' ')
-			if [ $rc -eq 0 ]; then
-				$BB sync
-				say "vendor-wake: ${out:-ok}"
-			else
-				say "vendor-wake: adopt failed (rc=$rc): $out"
-			fi
+			say "vendor-wake: adopt failed (rc=$rc): $out"
 		fi
 		$BB umount /android
 		lock_store
+	elif [ -n "$SYSSEEN" ]; then
+		say "vendor-wake: no lib/libpryon.so on the system partitions"
 	else
 		say "vendor-wake: no system partition to adopt from"
 	fi
@@ -368,7 +420,7 @@ adopt_vendor_wake() {
 # --- Wi-Fi firmware. The unit's own, adopted once into the store and shared by both slots, so a slot
 # that arrives by update needs nothing from Android. It is Amazon's, so it is never in a published
 # rootfs — every unit takes it from itself: from a slot that adopted it before the store kept it, or
-# from Android's system partition, which is then never mounted again.
+# from Fire OS's system partitions (system_with), which are then not mounted for it again.
 FW=$S/firmware
 AA=$S/audio-algorithms
 [ -d $S ] || FW=/etc/firmware.slot
@@ -378,12 +430,24 @@ if [ ! -e $FW/WIFI_RAM_CODE_8163 ]; then
 	if [ -e /etc/firmware/WIFI_RAM_CODE_8163 ] && [ ! -L /etc/firmware ]; then
 		$BB cp /etc/firmware/* $FW/ 2>/dev/null
 		say "firmware taken from this slot into $FW"
-	elif $BB mount -t ext4 -o ro,noatime $SYSTEM /android 2>/dev/null; then
-		$BB cp /android/system/vendor/firmware/* $FW/ 2>/dev/null
+	elif SYSALSO=WMT_SOC.cfg; system_with vendor/firmware/WIFI_RAM_CODE_8163 etc/firmware/WIFI_RAM_CODE_8163; then
+		# WIFI_RAM_CODE_8163 is what says the set is there, so it goes in last and whole, and only beside a
+		# whole WMT_SOC.cfg: the driver's start panics without that one.
+		copy_system ${SYSREAL%/*} $FW WIFI_RAM_CODE_8163
+		if $BB cmp -s ${SYSREAL%/*}/WMT_SOC.cfg $FW/WMT_SOC.cfg &&
+			$BB cp $SYSREAL $FW/wifi.new 2>/dev/null && $BB cmp -s $SYSREAL $FW/wifi.new &&
+			$BB sync && $BB mv $FW/wifi.new $FW/WIFI_RAM_CODE_8163; then
+			say "firmware adopted from $SYSDEV into $FW: $($BB ls $FW | $BB tr '\n' ' ')"
+		else
+			# Nothing half copied is taken for the firmware: the next start tries again.
+			$BB rm -f $FW/wifi.new
+			say "the Wi-Fi firmware is on $SYSDEV but could not be copied into $FW"
+		fi
 		$BB umount /android
-		say "firmware adopted from the system partition into $FW: $($BB ls $FW | $BB tr '\n' ' ')"
+	elif [ -n "$SYSSEEN" ]; then
+		say "no WIFI_RAM_CODE_8163 with WMT_SOC.cfg on the system partitions ($SYSTEMS): nothing to adopt"
 	else
-		say "no firmware anywhere to adopt"
+		say "no firmware anywhere to adopt: the system partitions ($SYSTEMS) could not be read"
 	fi
 	$BB sync
 fi
@@ -530,7 +594,11 @@ if $BB grep -q '^techo5-dns:' /etc/passwd; then
 fi
 
 # --- Bluetooth, in the background: the daemon does not wait for it (usr/local/sbin/techo5-bt).
-/usr/local/sbin/techo5-bt > /dev/null 2>&1 &
+# TECHO5_BT_CONNECT, on the Echo 2nd gen only: bluetoothd with -E, for the connections the daemon's Bluetooth
+# proxy lends Home Assistant there. The Dot 2nd gen's daemon lends none.
+BT_CONNECT=
+[ $BOARD = radar ] && BT_CONNECT=1
+TECHO5_BT_CONNECT=$BT_CONNECT /usr/local/sbin/techo5-bt > /dev/null 2>&1 &
 
 # --- Everything the daemon needs is there: let it start (techo5-run waits on this).
 $BB touch /run/techo5/ready

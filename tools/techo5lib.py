@@ -5,15 +5,20 @@ The same file is in techo5, techo5-dot and techo5-spot (tools/techo5lib.py); kee
 """
 import base64
 import hashlib
+import http.client
 import json
+import ntpath
 import os
 import re
 import secrets
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
 import urllib.request
 
 IS_WINDOWS = os.name == 'nt'
@@ -83,9 +88,36 @@ def check_ssh_identity(identity, pub, otherwise='give the matching one with --id
     fail('ssh cannot use %s: %s' % (identity, (said.strip().splitlines() or ['no reason given'])[-1]))
 
 
+def in_windows_folder(path, windows):
+    """Whether path is the Windows folder, as %SystemRoot% names it, or inside it."""
+    at, top = (ntpath.normcase(ntpath.normpath(p)) for p in (path, windows))
+    return at == top or at.startswith(top.rstrip('\\') + '\\')
+
+
+def check_folder(folder=None, windows=None):
+    """Stops where Windows shows a 32-bit program, such as adb, other files than these: under its own folder. An
+    install there got past the backup and the flash before adb couldn't find a file (techo5#1287)."""
+    windows = os.environ.get('SystemRoot', '') if windows is None else windows
+    if os.name != 'nt' and folder is None or not windows:
+        return
+    folder = folder or repo_root()
+    if in_windows_folder(folder, windows):
+        name, drive = ntpath.basename(ntpath.normpath(folder)), ntpath.splitdrive(windows)[0]
+        why = ("this folder is inside Windows' own folder (%s), where adb can't see all the files. This run has "
+               'changed nothing. ' % windows)
+        if not name.lower().startswith('techo5'):
+            # Unpacked loose among Windows' own files: never a command that moves one of its folders.
+            fail(why + "Make a new folder %s\\techo5, copy only TECHO5's own files and the backups folder there, and run "
+                       'this again from there. Leave everything else in %s where it is' % (drive, folder))
+        to = drive + '\\' + name
+        fail(why + 'Move the whole folder, with any backups in it, and run this again from there. In a Command Prompt '
+                   'opened as administrator:\n   cd /d %s\\\n   move "%s" "%s"\n   cd "%s"' % (drive, folder, to, to))
+
+
 def run_main(fn):
     """Runs a tool's main, turning a Fail into one line and exit status 1."""
     try:
+        check_folder()
         fn()
     except Fail as e:
         print('error: %s' % e, file=sys.stderr, flush=True)
@@ -137,13 +169,121 @@ def head_is_android(path):
 
 # ------------------------------------------------------------------------------------------ downloads
 
+# Let's Encrypt's two root certificates, ISRG Root X1 (to 2035) and X2 (to 2040), as published on
+# letsencrypt.org/certificates. GitHub's certificate leads to them. Windows can still hold a copy of X2 that
+# ran out in September 2025, and Python then says GitHub's certificate has expired (techo5-dot#215). With the
+# good ones beside it the check passes.
+LETS_ENCRYPT_ROOTS = """\
+-----BEGIN CERTIFICATE-----
+MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
+TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh
+cmNoIEdyb3VwMRUwEwYDVQQDEwxJU1JHIFJvb3QgWDEwHhcNMTUwNjA0MTEwNDM4
+WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJu
+ZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBY
+MTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54rVygc
+h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+
+0TM8ukj13Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6U
+A5/TR5d8mUgjU+g4rk8Kb4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sW
+T8KOEUt+zwvo/7V3LvSye0rgTBIlDHCNAymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyH
+B5T0Y3HsLuJvW5iB4YlcNHlsdu87kGJ55tukmi8mxdAQ4Q7e2RCOFvu396j3x+UC
+B5iPNgiV5+I3lg02dZ77DnKxHZu8A/lJBdiB3QW0KtZB6awBdpUKD9jf1b0SHzUv
+KBds0pjBqAlkd25HN7rOrFleaJ1/ctaJxQZBKT5ZPt0m9STJEadao0xAH0ahmbWn
+OlFuhjuefXKnEgV4We0+UXgVCwOPjdAvBbI+e0ocS3MFEvzG6uBQE3xDk3SzynTn
+jh8BCNAw1FtxNrQHusEwMFxIt4I7mKZ9YIqioymCzLq9gwQbooMDQaHWBfEbwrbw
+qHyGO0aoSCqI3Haadr8faqU9GY/rOPNk3sgrDQoo//fb4hVC1CLQJ13hef4Y53CI
+rU7m2Ys6xt0nUW7/vGT1M0NPAgMBAAGjQjBAMA4GA1UdDwEB/wQEAwIBBjAPBgNV
+HRMBAf8EBTADAQH/MB0GA1UdDgQWBBR5tFnme7bl5AFzgAiIyBpY9umbbjANBgkq
+hkiG9w0BAQsFAAOCAgEAVR9YqbyyqFDQDLHYGmkgJykIrGF1XIpu+ILlaS/V9lZL
+ubhzEFnTIZd+50xx+7LSYK05qAvqFyFWhfFQDlnrzuBZ6brJFe+GnY+EgPbk6ZGQ
+3BebYhtF8GaV0nxvwuo77x/Py9auJ/GpsMiu/X1+mvoiBOv/2X/qkSsisRcOj/KK
+NFtY2PwByVS5uCbMiogziUwthDyC3+6WVwW6LLv3xLfHTjuCvjHIInNzktHCgKQ5
+ORAzI4JMPJ+GslWYHb4phowim57iaztXOoJwTdwJx4nLCgdNbOhdjsnvzqvHu7Ur
+TkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIuvtd7u+Nxe5AW0wdeRlN8NwdC
+jNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1NbdWhscdCb+ZAJzVc
+oyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq
+4RgqsahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPA
+mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d
+emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQsw
+CQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2gg
+R3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00
+MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVTMSkwJwYDVQQKEyBJbnRlcm5ldCBT
+ZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNSRyBSb290IFgyMHYw
+EAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0HttwW
++1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9
+ItgKbppbd9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0T
+AQH/BAUwAwEB/zAdBgNVHQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZI
+zj0EAwMDaAAwZQIwe3lORlCEwkSHRhtFcP9Ymd70/aTSVaYgLXTWNLxBo1BfASdW
+tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
+/q4AaOeMSQ+2b1tbFfLn
+-----END CERTIFICATE-----
+"""
+
+
+def _trust():
+    """What downloads are checked against: this computer's own certificates, and LETS_ENCRYPT_ROOTS."""
+    context = ssl.create_default_context()
+    context.load_verify_locations(cadata=LETS_ENCRYPT_ROOTS)
+    return context
+
+
 def _open(url):
-    return urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'techo5-installer'}), timeout=60)
+    request = urllib.request.Request(url, headers={'User-Agent': 'techo5-installer'})
+    return urllib.request.urlopen(request, timeout=60, context=_trust())
+
+
+# How long to wait before each further try of a download that failed on the way, in seconds.
+DOWNLOAD_WAITS = (3, 8, 20)
+# What a server answers when it is busy for now, not when the file is missing or refused.
+BUSY = (408, 429, 500, 502, 503, 504)
+
+
+def _passing(e):
+    """Whether a download failed on something that may be over in a moment: a busy server, or a
+    connection that would not open, dropped or went quiet. Not a missing file, a certificate this
+    computer refuses, or a full disk."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code in BUSY
+    if isinstance(e, urllib.error.URLError):
+        # Raised before anything arrived, so an OSError in it is the network's: no name, no route, no
+        # answer. One with only words in it is an address that is wrong, and stays wrong.
+        return (isinstance(e.reason, (OSError, http.client.HTTPException))
+                and not isinstance(e.reason, ssl.SSLCertVerificationError))
+    # Out of the reading itself a bare OSError can be the disk's, so only the network's own count.
+    return (isinstance(e, (http.client.HTTPException, ConnectionError, TimeoutError, socket.timeout, ssl.SSLError))
+            and not isinstance(e, ssl.SSLCertVerificationError))
+
+
+def _get(url, take):
+    """What take makes of the answer from url, tried again after a wait when it fails on the way."""
+    for wait in DOWNLOAD_WAITS + (None,):
+        try:
+            with _open(url) as r:
+                return take(r)
+        except Exception as e:
+            if not _passing(e):
+                raise
+            why = e
+        if wait is not None:
+            note('%s did not come (%s); trying again in %d seconds' % (url, why, wait))
+            time.sleep(wait)
+    busy = Fail('could not download %s after %d tries (%s). The download server is busy, or this computer has no '
+                'steady internet connection. Wait a few minutes, then run this again' % (url, len(DOWNLOAD_WAITS) + 1, why))
+    busy.code = getattr(why, 'code', None)  # what the server answered, for a caller that has more to say about it
+    raise busy
+
+
+def _save(url, path):
+    def take(r):
+        with open(path, 'wb') as f:
+            shutil.copyfileobj(r, f, 1 << 20)
+    _get(url, take)
 
 
 def fetch(url):
-    with _open(url) as r:
-        return r.read()
+    return _get(url, lambda r: r.read())
 
 
 def fetch_json(url):
@@ -152,8 +292,7 @@ def fetch_json(url):
 
 def download(url, out):
     partial = out + '.partial'
-    with _open(url) as r, open(partial, 'wb') as f:
-        shutil.copyfileobj(r, f, 1 << 20)
+    _save(url, partial)
     os.replace(partial, out)
 
 
@@ -166,8 +305,7 @@ def download_checked(url, out, sha256, algo='sha256'):
         return
     partial = out + '.partial'
     for attempt in (1, 2):
-        with _open(url) as r, open(partial, 'wb') as f:
-            shutil.copyfileobj(r, f, 1 << 20)
+        _save(url, partial)
         got = hash_file(partial, algo)
         if got == sha256:
             os.replace(partial, out)
@@ -765,6 +903,113 @@ def ask_wifi(ssid):
     return wifi_conf(ssid, getpass.getpass("   Passphrase for '%s': " % ssid))
 
 
+WIFI_FROM_HELP = ('copy the Wi-Fi network from a TECHO5 device already on it, by its address, instead of typing the '
+                  'passphrase (needs SSH switched on there, with your key)')
+# Prints wlan0's wpa_supplicant file and which network it is on (the sign-in hotspot of a Dot 2 runs one of its
+# own on p2p0). The file holds the Wi-Fi key, so
+# what this answers is never printed, logged or kept.
+WIFI_FROM_SCRIPT = """for p in $(pidof wpa_supplicant); do
+  a=$(tr '\\0' '\\n' < /proc/$p/cmdline)
+  [ "$(echo "$a" | grep -A1 '^-i$' | tail -n 1)" = wlan0 ] || continue
+  f=$(echo "$a" | grep -A1 '^-c$' | tail -n 1); break
+done
+[ -s "$f" ] || f=/data/techo5-linux/wpa_supplicant.conf
+d=$(sed -n 's/^ctrl_interface=//p' "$f" | sed 's/^DIR=//; s/ .*//' | head -n 1)
+wpa_cli -p "${d:-/run/wpa}" -i wlan0 status 2>/dev/null | grep '^ssid='
+echo ==conf
+cat "$f"
+"""
+
+
+def wpa_text(s):
+    """The bytes behind wpa_supplicant's printed form of a name: \\xNN, \\\\, \\", \\e, \\n, \\r and \\t."""
+    plain = {b'n': b'\n', b'r': b'\r', b't': b'\t', b'e': b'\x1b'}
+    return re.sub(rb'\\(x[0-9a-fA-F]{2}|.)',
+                  lambda m: bytes([int(m.group(1)[1:], 16)]) if len(m.group(1)) == 3 else plain.get(m.group(1), m.group(1)),
+                  s.encode('utf-8', 'surrogateescape'), flags=re.S)
+
+
+def parse_wifi_from(text):
+    """(name in bytes, wifi.conf's lines) of the network a device is on, from WIFI_FROM_SCRIPT's answer.
+    The lines are None when the device has no key a Dot could use, and the name is None when it can't be told
+    which of several networks it is on."""
+    status, _, conf = ('\n' + text.replace('\r', '')).partition('\n==conf\n')
+    on = next((wpa_text(l[5:]) for l in status.split('\n') if len(l) > 5 and l.startswith('ssid=')), None)
+    nets = []
+    for block in re.findall(r'^[ \t]*network=\{[ \t]*\n(.*?)^[ \t]*\}', conf, re.M | re.S):
+        kv = dict(re.findall(r'^[ \t]*(\w+)=(.*?)[ \t]*$', block, re.M))
+        if kv.get('mode', '0') != '0':
+            continue  # a hotspot of its own, not a network it joins
+        ssid = kv.get('ssid', '')
+        if ssid.startswith('P"') and ssid.endswith('"'):
+            name = wpa_text(ssid[2:-1])
+        elif ssid.startswith('"') and ssid.endswith('"') and len(ssid) > 1:
+            name = ssid[1:-1].encode('utf-8', 'surrogateescape')
+        elif re.fullmatch(r'(?:[0-9a-fA-F]{2}){1,32}', ssid):
+            name = bytes.fromhex(ssid)
+        else:
+            continue
+        if 1 <= len(name) <= 32:
+            # Only a network joined with a WPA2 key: not an open, enterprise or WPA3-only one.
+            wpa2 = re.search(r'\bWPA-PSK', kv.get('key_mgmt', 'WPA-PSK'))
+            nets.append((name, kv.get('psk', '') if wpa2 else ''))
+    if on is None and len(nets) == 1:
+        on = nets[0][0]
+    if on is None or not 1 <= len(on) <= 32:
+        return None, None
+    for name, psk in nets:
+        if name != on:
+            continue
+        if re.fullmatch('[0-9a-fA-F]{64}', psk):
+            return on, 'ssid=%s\npsk=%s\n' % (on.hex(), psk.lower())
+        if len(psk) > 2 and psk[0] == psk[-1] == '"' and 8 <= len(psk) - 2 <= 63:
+            key = hashlib.pbkdf2_hmac('sha1', psk[1:-1].encode('utf-8', 'surrogateescape'), on, 4096, 32)
+            return on, 'ssid=%s\npsk=%s\n' % (on.hex(), key.hex())
+    return on, None
+
+
+def take_wifi_from(a, name='wifi', **others):
+    """--wifi-from: read the network and its key from a device in the house, before anything touches the unit.
+    Sets a.wifi_copied to wifi.conf's lines (None without the switch) and a's network name.
+    name is where this installer keeps its --wifi; others maps switches that can't go with it to their values."""
+    a.wifi_copied = None
+    host = a.wifi_from
+    if not host:
+        return
+    given = {'--wifi': getattr(a, name), '--wifi-passphrase-file': getattr(a, 'wifi_passphrase_file', None)}
+    given.update(others)
+    clash = sorted(sw for sw, v in given.items() if v)
+    if clash:
+        fail('--wifi-from takes the network from another device, so it cannot be used with %s' % ', '.join(clash))
+    if not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z.:_%-]*', host):
+        fail('--wifi-from takes the address of a TECHO5 device, such as 198.51.100.7')
+    cmd = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new']
+    key = os.path.expanduser(getattr(a, 'identity', None) or re.sub(r'\.pub$', '', getattr(a, 'ssh_key', None) or ''))
+    if key and os.path.isfile(key) and key != os.path.expanduser(getattr(a, 'ssh_key', None) or ''):
+        cmd += ['-i', key]
+    try:
+        r = subprocess.run(cmd + ['-l', 'root', host, 'sh -s'], input=WIFI_FROM_SCRIPT.encode(), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=40)
+    except FileNotFoundError:
+        fail('--wifi-from needs ssh on this computer')
+    except subprocess.TimeoutExpired:
+        fail('%s did not answer over SSH' % host)
+    if r.returncode:
+        # Only ssh's own words: they never hold what the device answered.
+        why = r.stderr.decode('utf-8', 'replace').strip().split('\n')[-1]
+        fail('could not read the Wi-Fi network from %s: %s\n   Is SSH switched on there, with your key?' % (host, why))
+    ssid, conf = parse_wifi_from(r.stdout.decode('utf-8', 'surrogateescape'))
+    if ssid is None:
+        fail('%s does not say which Wi-Fi network it is on; give --wifi with its name' % host)
+    shown = ''.join(c if c.isprintable() else '?' for c in ssid.decode('utf-8', 'replace'))
+    if conf is None:
+        # Now, not later: some installers ask for a passphrase only after they have written to the unit.
+        fail("%s has no WPA2 key to copy for '%s'. Give --wifi with the name of a network that has one" % (host, shown))
+    note("Wi-Fi network '%s' and its key copied from %s" % (shown, host))
+    setattr(a, name, shown)
+    a.wifi_copied = conf
+
+
 # ------------------------------------------------------------------------------------------ serial ports
 
 class ConsoleGone(OSError):
@@ -906,8 +1151,34 @@ class SerialPort:
             self.fd = None
 
 
+def _windows_usb_serials(winreg, usb, dev):
+    """{ParentIdPrefix: USB serial} for a composite device's keys. Windows gives the COM port to the
+    interface under it (...&MI_00), whose own instance is that prefix and a number, not the serial."""
+    serials = {}
+    try:
+        with winreg.OpenKey(usb, dev) as dk:
+            i = 0
+            while True:
+                try:
+                    inst = winreg.EnumKey(dk, i)
+                except OSError:
+                    break
+                i += 1
+                if '&' in inst:  # made up by Windows: the device gave no serial
+                    continue
+                try:
+                    with winreg.OpenKey(dk, inst) as k:
+                        serials[winreg.QueryValueEx(k, 'ParentIdPrefix')[0].upper()] = inst
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return serials
+
+
 def list_consoles(ids):
-    """The serial ports with these USB ids now present, as (port, USB serial or '')."""
+    """The serial ports with these USB ids now present, as (port, USB serial or ''). On macOS what stands
+    for the serial is the port's name, which has a digit or so after it: compare with is_serial."""
     vid, pid = ids
     found = []
     if IS_WINDOWS:
@@ -926,6 +1197,7 @@ def list_consoles(ids):
             return []
         base = r'SYSTEM\CurrentControlSet\Enum\USB'
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as usb:
+            serials = _windows_usb_serials(winreg, usb, 'VID_%s&PID_%s' % (vid.upper(), pid.upper()))
             i = 0
             while True:
                 try:
@@ -949,7 +1221,8 @@ def list_consoles(ids):
                         except OSError:
                             continue
                         if port in present:
-                            found.append((port, '' if '&' in inst else inst))
+                            found.append((port, serials.get(inst.rsplit('&', 1)[0].upper(), '') if '&' in inst
+                                          else inst))
     elif IS_MACOS:
         import glob
         for p in sorted(glob.glob('/dev/cu.usbmodem*')):
@@ -976,6 +1249,11 @@ def list_consoles(ids):
                     found.append(('/dev/' + os.path.basename(tty), s))
                 break
     return found
+
+
+def is_serial(found, serial):
+    """Whether what list_consoles gave as a port's USB serial is this unit's."""
+    return bool(found) and found.upper().startswith(serial.upper())
 
 
 _ESCAPES = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
@@ -1146,7 +1424,7 @@ class Console:
         if self.port and self.port in [p for p, _ in ports]:
             ports.sort(key=lambda ps: ps[0] != self.port)
         for port, usb_serial in ports:
-            if usb_serial and usb_serial.upper().startswith(self.serial.upper()):
+            if is_serial(usb_serial, self.serial):
                 self.port = port
                 return port
         for port, _ in ports:

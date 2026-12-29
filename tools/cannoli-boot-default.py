@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Choose what an Echo Dot 5th gen (cannoli) boots when no button is held: TECHO5 or Fire OS.
+"""Choose what an Echo Dot 5th gen, with or without a clock (cheesecake, cannoli), boots when no button is held: TECHO5 or Fire OS.
 
     python3 tools/cannoli-boot-default.py --serial <serial> probe            # RAM test, writes nothing
     python3 tools/cannoli-boot-default.py --serial <serial> techo5           # TECHO5 by default
@@ -34,6 +34,10 @@ by sha256, so only firebreak's root-a goes in.
 
 Once TECHO5 is the default, Fire OS is Volume-Up at power-on; a reboot from Fire OS lands in TECHO5. On a
 unit whose Volume-Up does not work, `--ssh root@<address> fireos` from TECHO5 is the way back.
+
+The Echo Dot 5th gen with clock (cheesecake) has a root-a of its own, and `techo5` puts a whole hook in it
+in place of two branches (CHEESECAKE_HOOK). It has `techo5` and `fireos` only: the probe did not answer on
+the one unit it was tried on, and nobody has run a techo5-only image there.
 docs/install-cannoli.md has the details.
 """
 import argparse
@@ -48,8 +52,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from techo5lib import (CONSOLE_TECHO5, Adb, confirm, default_dir, fail, interactive, list_consoles, note,  # noqa: E402
-                       run_main, step, tool, wait_for)
+from techo5lib import (CONSOLE_TECHO5, Adb, confirm, default_dir, fail, interactive, is_serial, list_consoles,  # noqa: E402
+                       note, run_main, step, tool, wait_for)
 
 
 def _image_tool():
@@ -122,6 +126,44 @@ PROBE_EXTRA = (
 PROBE_PATCH = TECHO5_PATCH + PROBE_EXTRA
 PROBE_ONLY_PATCH = ONLY_PATCH + PROBE_EXTRA
 
+# The Echo Dot 5th gen with clock (cheesecake): firebreak's hook with the decision turned around, assembled
+# from graetzu's change to firebreak's assets/cheesecake/uboot_buttons.S (techo5-cheesecake,
+# tools/cheesecake-boot-default.py; see NOTICE). It takes the place of root-a's hook, which is 4 bytes
+# shorter with zeros after it. These bytes booted TECHO5 with no button on one unit (2026-12-28).
+CHEESECAKE_HOOK = (
+    'fd7bbca9f35301a9f55b02a9f3031daafd0300912daffc97f403002ab50a0050a0088052a0020039607640b900070035'
+    '800080520101805222008052e3c300917f0000f938c4fd9780050035e01b40f9400500b4011e8052e2e3009123008052'
+    '0fc3fd97a0040035f6e34039e003162ae10700102c00009400c489d26ff6fe97e01b40f9011e8052e2e3009123008052'
+    '03c3fd9720030035e0e340398106007021000094a00a8052a0020039c0061e121f20007101010054e0e3403900041e12'
+    '1f20007181000054c0098052a00200390a0000140005001021050030a43bfd97c00100353400805220008052607a00b9'
+    '81e11d1020000039e003142af35341a9f55b42a9fd7bc4a8c0035fd6000a8052a0020039f9ffff17a0088052a0020039'
+    'f6ffff1743010010021c04536268623822000039020c00126268623822040039c0035fd6c0000010c4a5fd1730313233'
+    '34353637383961626364656663686565736563616b652d6b6579732d3f3f2d3f3f2d3f006d746b5f626f6f74006d772e'
+    '6c20247b6c6f6164616464727d203020313b756269207265616420247b6c6f6164616464727d20626f6f745f623b626f'
+    '6f746d20247b6c6f6164616464727d3b726573657400'
+)
+
+
+class Board:
+    """One model's root-a and what is made from it: patches and pins (sha256) by image name."""
+
+    def __init__(self, name, root_a, payload_len, payload_sha256, hash_at, patches, pins):
+        self.name, self.root_a, self.payload_len, self.payload_sha256 = name, root_a, payload_len, payload_sha256
+        self.hash_at, self.patches, self.pins = hash_at, patches, pins
+
+
+CANNOLI = Board('cannoli', ROOT_A_SHA256, PAYLOAD_LEN, PAYLOAD_SHA256, HASH_AT,
+                {'techo5': TECHO5_PATCH, 'probe': PROBE_PATCH, 'techo5-only': ONLY_PATCH,
+                 'probe-only': PROBE_ONLY_PATCH},
+                {'techo5': TECHO5_SHA256, 'probe': PROBE_SHA256, 'techo5-only': ONLY_SHA256,
+                 'probe-only': PROBE_ONLY_SHA256})
+# No stock bytes to compare for the hook (None): root-a's own pin covers them.
+CHEESECAKE = Board('cheesecake', '9bd2ac782d1ff2885a7ec70ae136e754e721d1bb6b5a491af147c0ee5f538f20', 990008,
+                   '66cbb37738935ee27a63aee0216b1c3f76c0029d868ce075db8e1bdb80478310', 0xF1C8C,
+                   {'techo5': ((0xD5890, None, CHEESECAKE_HOOK),)},
+                   {'techo5': '6e836583f4d824795d14f04fd8162fe2147549c7b181999d03c800d9a30405a1'})
+BOARDS = (CANNOLI, CHEESECAKE)
+
 STAGE = '/data/local/tmp/techo5-uboot_a.img'
 # On TECHO5: in memory (/ and /data share one nearly full ubifs), in the root-only /run/techo5.
 TECHO5_STAGE = '/run/techo5/uboot_a.img'
@@ -137,30 +179,32 @@ def sha1(data):
     return hashlib.sha1(data).hexdigest()
 
 
-def make(root, patch, pinned=True):
+def make(root, patch, pinned=True, board=CANNOLI):
     """The root-a image with these payload instructions changed and its hash-1 value made to match.
     pinned=False skips the sha256 pins (the tests' made-up images)."""
     data = bytearray(root)
     if len(data) != IMAGE_SIZE:
         fail('uboot_a is %d bytes, not %d' % (len(data), IMAGE_SIZE))
-    if pinned and sha256(data) != ROOT_A_SHA256:
+    if pinned and sha256(data) != board.root_a:
         fail("uboot_a is not firebreak's root-a (sha256 %s); this only changes that one" % sha256(data))
-    payload = bytes(data[PAYLOAD_AT:PAYLOAD_AT + PAYLOAD_LEN])
-    if data[HASH_AT:HASH_AT + 32] != hashlib.sha256(payload).digest():
-        fail("uboot_a's payload does not match its hash-1 value at 0x%x" % HASH_AT)
-    if pinned and sha256(payload) != PAYLOAD_SHA256:
+    end, hash_at = PAYLOAD_AT + board.payload_len, board.hash_at
+    payload = bytes(data[PAYLOAD_AT:end])
+    if data[hash_at:hash_at + 32] != hashlib.sha256(payload).digest():
+        fail("uboot_a's payload does not match its hash-1 value at 0x%x" % hash_at)
+    if pinned and sha256(payload) != board.payload_sha256:
         fail("uboot_a's U-Boot payload is not root-a's")
     for offset, old, new in patch:
+        new = bytes.fromhex(new)
         at = PAYLOAD_AT + offset
-        if data[at:at + 4] != bytes.fromhex(old):
-            fail('the U-Boot payload differs at 0x%x (%s, expected %s)' % (offset, data[at:at + 4].hex(), old))
-        data[at:at + 4] = bytes.fromhex(new)
-    data[HASH_AT:HASH_AT + 32] = hashlib.sha256(data[PAYLOAD_AT:PAYLOAD_AT + PAYLOAD_LEN]).digest()
+        if old is not None and data[at:at + len(new)] != bytes.fromhex(old):
+            fail('the U-Boot payload differs at 0x%x (%s, expected %s)' % (offset, data[at:at + len(new)].hex(), old))
+        data[at:at + len(new)] = new
+    data[hash_at:hash_at + 32] = hashlib.sha256(data[PAYLOAD_AT:end]).digest()
     return bytes(data)
 
 
 def firebreak_cache():
-    """Where firebreak caches cannoli-made/uboot_a.img (firebreak/cache.py cache_dir)."""
+    """Where firebreak caches <device>-made/uboot_a.img (firebreak/cache.py cache_dir)."""
     if os.name == 'nt':
         base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
     else:
@@ -168,52 +212,62 @@ def firebreak_cache():
     return os.path.join(base, 'firebreak')
 
 
-def find_root_a(a, unit):
-    """Path to firebreak's root-a uboot_a.img: --uboot-a, an explicit or existing bundle/,
-    firebreak's own cannoli-made/ cache, or a matching uboot_a backup in backups/<serial>/m0/."""
+def file_sha256(path):
+    with open(path, 'rb') as f:
+        return sha256(f.read())
+
+
+def find_root_as(a, unit):
+    """Paths to firebreak's root-a uboot_a.img: --uboot-a, or an explicit or existing bundle/, alone; else one
+    for each model found in firebreak's <device>-made/ cache or as a uboot_a backup in backups/<serial>/m0/.
+    write() takes the one the unit holds, so a computer that has unlocked both models needs no choice here."""
     if a.uboot_a:
         if not os.path.exists(a.uboot_a):
             fail('no uboot_a image at %s' % a.uboot_a)
-        return a.uboot_a
+        return [a.uboot_a]
     bundle = a.bundle or os.path.join(unit, 'bundle')
     if a.bundle or os.path.exists(os.path.join(bundle, 'bundle.json')):
         check_bundle(bundle, a.serial)
-        return os.path.join(bundle, 'uboot_a.img')
-    for candidate in (os.path.join(bundle, 'uboot_a.img'),
-                      os.path.join(firebreak_cache(), 'cannoli-made', 'uboot_a.img')):
-        if os.path.exists(candidate):
-            return candidate
+        return [os.path.join(bundle, 'uboot_a.img')]
+    here = [os.path.join(bundle, 'uboot_a.img')]
+    here += [os.path.join(firebreak_cache(), b.name + '-made', 'uboot_a.img') for b in BOARDS]
+    here = [p for p in here if os.path.exists(p)]
     m0 = os.path.join(a.backups, a.serial, 'm0')
+    saved = []
     if os.path.isdir(m0):
-        for name in sorted(os.listdir(m0)):
-            if re.fullmatch(r'u_\d+\.bin', name):
-                p = os.path.join(m0, name)
-                if os.path.getsize(p) == IMAGE_SIZE:
-                    with open(p, 'rb') as f:
-                        if sha256(f.read()) == ROOT_A_SHA256:
-                            return p
-    fail("no firebreak root-a uboot_a.img found (looked in %s and %s). Run `uv run firebreak unlock "
-         "--device cannoli` or `install-cannoli.py` on this computer first, or pass --uboot-a <path>."
-         % (os.path.join(firebreak_cache(), 'cannoli-made', 'uboot_a.img'), m0))
+        saved = [os.path.join(m0, n) for n in sorted(os.listdir(m0)) if re.fullmatch(r'u_\d+(-[0-9-]+)?\.bin', n)]
+        saved = [p for p in saved if os.path.getsize(p) == IMAGE_SIZE]
+    by_hash = {}
+    for p in here + saved:
+        by_hash.setdefault(file_sha256(p), p)
+    found = [by_hash[b.root_a] for b in BOARDS if b.root_a in by_hash]
+    if found:
+        return found
+    if here:
+        return here[:1]  # not a known one: images_from() says what it is
+    fail("no firebreak root-a uboot_a.img found (looked in %s and %s). Run `uv run firebreak unlock --device cannoli` "
+         "(cheesecake for the one with a clock) or `install-cannoli.py` on this computer first, or pass --uboot-a <path>."
+         % (', '.join(os.path.join(firebreak_cache(), b.name + '-made') for b in BOARDS), m0))
 
 
 def images_from(path):
-    """{name: bytes} for root-a (Fire OS by default), techo5 and probe, each checked against its pin."""
+    """{name: bytes} for root-a (Fire OS by default) and what its model has made from it (techo5, and on
+    cannoli probe, techo5-only and probe-only), each checked against its pin."""
     if not os.path.exists(path):
         fail('no %s' % path)
     with open(path, 'rb') as f:
         root = f.read()
-    out = {'fireos': root, 'techo5': make(root, TECHO5_PATCH), 'probe': make(root, PROBE_PATCH),
-           'techo5-only': make(root, ONLY_PATCH), 'probe-only': make(root, PROBE_ONLY_PATCH)}
-    for name, pin in (('techo5', TECHO5_SHA256), ('probe', PROBE_SHA256), ('techo5-only', ONLY_SHA256),
-                      ('probe-only', PROBE_ONLY_SHA256)):
-        if sha256(out[name]) != pin:
-            fail('the %s image came out as %s, not %s' % (name, sha256(out[name]), pin))
+    board = next((b for b in BOARDS if b.root_a == sha256(root)), None)
+    if not board:
+        fail("%s is not firebreak's root-a for an Echo Dot 5th gen, with or without a clock (sha256 %s); this only "
+             'changes those' % (path, sha256(root)))
+    out = {'fireos': root}
+    for name, patch in board.patches.items():
+        out[name] = make(root, patch, board=board)
+        if sha256(out[name]) != board.pins[name]:
+            fail('the %s image came out as %s, not %s' % (name, sha256(out[name]), board.pins[name]))
     return out
 
-
-def images(bundle):
-    return images_from(os.path.join(bundle, 'uboot_a.img'))
 
 
 def check_bundle(bundle, serial):
@@ -385,7 +439,8 @@ def detached(unit, command, done, seconds=180, every=1):
     return None
 
 
-def write(a, imgs, target):
+def write(a, sets, target):
+    """Writes target to uboot_a. sets has one images_from() for each model whose root-a is on this computer."""
     if a.ssh:
         unit, stage = Ssh(a.ssh, a.ssh_key, a.ssh_exe), TECHO5_STAGE
         if unit.state() != 'techo5':
@@ -398,7 +453,7 @@ def write(a, imgs, target):
         if state not in ('device', 'recovery'):
             away = ('the unit is not on adb (%r): boot Fire OS (no button, or Volume-Up held if TECHO5 is already '
                     'the default) or TWRP; from TECHO5, pass --ssh root@<address>' % state)
-            if any(s == a.serial for _, s in list_consoles(CONSOLE_TECHO5)):
+            if any(is_serial(s, a.serial) for _, s in list_consoles(CONSOLE_TECHO5)):
                 fail(away.replace('(%r)' % state, '(it runs TECHO5)'))
             # Fire OS takes about a minute from power-on to adb: a run started as the unit is plugged in waits.
             note('waiting for the unit on adb: Fire OS takes about a minute after power-on')
@@ -416,10 +471,17 @@ def write(a, imgs, target):
         fail('no uboot_a volume of %d bytes on the unit (%r)' % (IMAGE_SIZE, found))
     node = '/dev/' + found[0]
 
-    known = {sha1(data): name for name, data in imgs.items() if not name.startswith('probe')}
     now = volume_sha1(unit, node)
-    if now not in known:
-        fail('uboot_a on the unit (sha1 %s) is neither root-a nor TECHO5\'s: not touching it' % now)
+    for imgs in sets:
+        known = {sha1(data): name for name, data in imgs.items() if not name.startswith('probe')}
+        if now in known:
+            break
+    else:
+        fail('uboot_a on the unit (sha1 %s) is neither root-a nor TECHO5\'s: not touching it. (Only the models whose '
+             'root-a is on this computer are known here; --uboot-a <path> names another.)' % now)
+    if target not in imgs:
+        fail('there is no %s image for this model, the Echo Dot 5th gen with clock: it has techo5 and fireos. '
+             'Nothing was written.' % target)
     said = {'techo5': 'TECHO5 by default', 'techo5-only': 'TECHO5 only', 'fireos': 'Fire OS by default'}
     if known[now] == target:
         print('   uboot_a already boots %s; nothing to do' % said[target])
@@ -509,7 +571,7 @@ def put(unit, node, image, what, stage, writer, previous=None):
 def reboot(a, unit, target):
     # From TECHO5 the unit may be on Wi-Fi only. Over USB it shows as TECHO5's console, not on adb: with
     # no console here, Fire OS will not show on adb either.
-    cabled = not a.ssh or any(s == a.serial for _, s in list_consoles(CONSOLE_TECHO5))
+    cabled = not a.ssh or any(is_serial(s, a.serial) for _, s in list_consoles(CONSOLE_TECHO5))
     unit.reboot()
     if target in ('techo5', 'techo5-only'):
         if a.ssh:
@@ -523,8 +585,12 @@ def reboot(a, unit, target):
         def up():
             if a.ssh:
                 return unit.state() == 'techo5'
-            return any(s == a.serial for _, s in list_consoles(CONSOLE_TECHO5)) or unit.state() == 'recovery'
-        wait_for('TECHO5 with no button held', 180, up)
+            return any(is_serial(s, a.serial) for _, s in list_consoles(CONSOLE_TECHO5)) or unit.state() == 'recovery'
+        # uboot_a was read back before this: only the restart is not seen.
+        away = ('uboot_a is written and checked; this only watches for the unit to come back, %s. If the Dot is up '
+                'on TECHO5 (its ring, or Home Assistant), it worked.'
+                % ('over SSH' if a.ssh else 'as a USB serial port of this computer'))
+        wait_for('TECHO5 with no button held', 180, up, hint=lambda: away)
         print('   slot B (%s) booted by default' % ('TWRP' if not a.ssh and unit.state() == 'recovery' else 'TECHO5'))
     else:
         adb = Adb(a.serial, a.adb)
@@ -560,8 +626,14 @@ def main():
     a = p.parse_args()
     unit = a.unit or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '..',
                                   'cannoli-' + a.serial)
-    imgs = images_from(find_root_a(a, unit))
+    sets = [images_from(path) for path in find_root_as(a, unit)]
+    having = [s for s in sets if a.action in s]
+    if not having:
+        fail('there is no %s image for the Echo Dot 5th gen with clock: it has techo5 and fireos' % a.action)
+    imgs = having[0]
     if a.out:
+        if len(having) > 1:
+            fail('root-a for both models is on this computer: say which one --out is for with --uboot-a <path>')
         with open(a.out, 'wb') as f:
             f.write(imgs[a.action])
         note('%s image saved to %s' % (a.action, a.out))
@@ -570,7 +642,7 @@ def main():
              % ('TECHO5-only' if a.action == 'probe-only' else 'TECHO5-default'))
         probe(a, imgs[a.action])
     else:
-        write(a, imgs, a.action)
+        write(a, sets, a.action)
 
 
 if __name__ == '__main__':

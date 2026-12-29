@@ -374,6 +374,18 @@ class Update(unittest.TestCase):
         self.assertEqual(os.path.basename(cmd[cmd.index('--boot') + 1]), 'u_5.bin')
         self.assertEqual(os.path.basename(cmd[cmd.index('--uboot') + 1]), 'u_6.bin')
 
+    def test_the_one_with_a_clock_is_built_as_itself(self):
+        self.go()
+        self.assertEqual(self.built[0][self.built[0].index('--board') + 1], 'cannoli')
+        self.args.board = 'cheesecake'
+        self.built.clear()
+        self.go()
+        self.assertEqual(self.built[0][self.built[0].index('--board') + 1], 'cheesecake')
+
+    def test_the_one_with_a_clock_needs_its_chips_named(self):
+        self.args.board, self.args.hwfixup_args = 'cheesecake', ''
+        self.refused('--hwfixup-args')
+
     def test_volume_found_by_name_not_number(self):
         self.unit = FakeUnit(boot_b_num=11)
         self.go()
@@ -700,6 +712,38 @@ class Update(unittest.TestCase):
         self.assertEqual(entries['usr/lib/libdbus-1.so.3.38.3'][1], b'OLD-DBUS-38-3')
         self.assertNotIn('usr/lib/libdbus-1.so.3.38.5', entries)
         self.assertIn('usr/lib/libother.so', entries)
+
+    def test_mkimage_add_tar_skips_apk_dotfiles_and_keeps_regular_dotfiles(self):
+        spec = importlib.util.spec_from_file_location('mkimage_test', os.path.join(HERE, 'linux', 'mkimage.py'))
+        mk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mk)
+
+        apk_tar = os.path.join(self.d, 'pkg.apk')
+        with tarfile.open(apk_tar, 'w:gz') as tf:
+            for name in ('.PKGINFO', './.SIGN.RSA.key.rsa.pub', '/.post-install', './', '.', './sbin/foo'):
+                info = tarfile.TarInfo(name)
+                if name in ('./', '.'):
+                    info.type = tarfile.DIRTYPE
+                    tf.addfile(info)
+                else:
+                    info.size, info.mode = 1, 0o644
+                    tf.addfile(info, io.BytesIO(b'x'))
+
+        c_skip = mk.Cpio()
+        c_skip.add_tar(apk_tar, skip_dotfiles=True)
+        self.assertEqual(list(ubc.cpio_entries(c_skip.finish())), ['sbin/foo'])
+
+        c_keep = mk.Cpio()
+        c_keep.add_tar(apk_tar, skip_dotfiles=False)
+        self.assertEqual(sorted(ubc.cpio_entries(c_keep.finish())),
+                         ['.PKGINFO', '.SIGN.RSA.key.rsa.pub', '.post-install', 'sbin/foo'])
+
+    def test_package_notes_gone_from_the_ramdisk_need_no_digest(self):
+        notes = ('PKGINFO', 'SIGN.RSA.key.rsa.pub', 'post-upgrade', 'trigger')
+        old = dict.fromkeys(notes + ('init', 'etc/PKGINFO', 'trigger-happy'), '100644:aa')
+        self.assertEqual(ubc.ramdisk_problems(old, {'init': '100644:aa'}),
+                         ['missing: etc/PKGINFO 100644:aa', 'missing: trigger-happy 100644:aa'])
+        self.assertEqual(ubc.ramdisk_problems({}, {'PKGINFO': '100644:aa'}), ['added: PKGINFO 100644:aa'])
 
     def test_replaced_library_with_same_soname_is_accepted_by_digest(self):
         base = {
@@ -1543,6 +1587,23 @@ class Parts(unittest.TestCase):
         src = open(os.path.join(HERE, 'update-boot.py')).read()
         self.assertIn('CANNOLI_TYPE_ID', src)
         self.assertLess(src.index('update_boot_cannoli.update'), src.index('BOARD_TYPE_IDS.get'))
+
+    def test_update_boot_tells_the_one_with_a_clock_by_its_id(self):
+        spec = importlib.util.spec_from_file_location('update_boot_cli_k', os.path.join(HERE, 'update-boot.py'))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        boards = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for type_id in (ubc.CANNOLI_TYPE_ID, ubc.CHEESECAKE_TYPE_ID):
+                def probe(args, _id=type_id, **kwargs):
+                    return subprocess.CompletedProcess(
+                        args, 0, stdout=('type=%s\nslot=\nrelease=5.4.0\ntecho5=techo5-cannoli v1.0\n' % _id).encode())
+                argv = ['update-boot.py', '--serial', 'G0X', '--address', '198.51.100.7', '--backups', tmp,
+                        '--work', os.path.join(tmp, 'work'), '--ssh', sys.executable, '--dry-run']
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(mod.subprocess, 'run', side_effect=probe), \
+                        mock.patch.object(ubc, 'update', lambda a, ssh, remote, root: boards.append(a.board)):
+                    mod.main()
+        self.assertEqual(boards, ['cannoli', 'cheesecake'])
 
     def test_update_boot_stage_dispatch_for_cannoli_and_emmc(self):
         spec = importlib.util.spec_from_file_location('update_boot_cli_c', os.path.join(HERE, 'update-boot.py'))

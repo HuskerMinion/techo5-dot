@@ -56,6 +56,7 @@ import tarfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, Adb, Console, Fail, Fastboot, adb_devices, ask, ask_name, ask_wifi, check_gift, confirm,  # noqa: E402
                        default_dir, download_checked, fail, hash_file, interactive, need, new_api_key, note,
                        repo_root, run_main, step, valid_api_key, write_private)
@@ -128,6 +129,83 @@ STOCK_BOOT_SHA256 = FIRE_OS_BUILDS[TARGET_BUILD][3]
 BRHGPTLK_SHA256 = '86e7da8927151fd5fd93ca00e03eeee6fe487233a8f1336db0d2713c6f19b13f'
 BRHGPTLK_LEN = 249856
 BRHGPTLK = ['brhgptlk_%d' % n for n in range(4)]
+
+# The Echo Dot 5th gen with clock (cheesecake, AEOCZ) is the same board family (cannoli-cheesecake.dtsi):
+# its own 8349 images (firebreak/devices/cheesecake.py STOCK_HASHES; every cheesecake build from 6562 to
+# 8888 ships the same TEE, SCP, MCUPM and BL2, so nothing there is one-way) and its own FIT. Slot B needs
+# its display's three chips too, which U-Boot skips on a recovery boot as it does the ring: they are
+# named to cannoli_hwfixup with the ring (a ring path in nodes= turns its probe off) and the codecs.
+BOARD = 'cannoli'
+CHEESECAKE = {
+    'OTA_NAME': 'update-kindle-cheesecake-NS6575_user_8349_0013323246980.bin',
+    'PREREQUISITES': {
+        'mcupm_a': (122880, '5e64b982dcf3f9bcbcd85092d522866afb09271e8bf507afb18a396590852f46'),
+        'scp_a': (1028096, '963103885f72eb6e3938f2726adb12aa54e0a085273d78268ce5e977c812937c'),
+        'tee1': (647168, 'bbf5c171464eed2f8ed2639f4c562a3c6bf9151a70bf4cc83240baddb7e114a5'),
+        'tee2': (647168, 'bbf5c171464eed2f8ed2639f4c562a3c6bf9151a70bf4cc83240baddb7e114a5'),
+    },
+    'FIRE_OS_BUILDS': image_tool.CHEESECAKE_BUILDS,
+    'STOCK_BOOT_SHA256': image_tool.CHEESECAKE_BUILDS[8349][3],
+    'BRHGPTLK_SHA256': '8185fe001317a7504d7afcdbf5ddb12b236c6eaec50a0d7717bd66c0b6320af6',
+    'BRHGPTLK_LEN': 245760,
+}
+# U-Boot leaves these off on a slot-B boot, and cannoli_hwfixup.ko turns on the ones named to it. The amplifier
+# and the converter are named with their alternatives: the module takes whichever answers. The ring and the
+# display can't be: their chips share addresses across units, so the ones this unit has are read from Fire OS.
+CHEESECAKE_SOUND = ('/soc/i2c@11007000/max98396@38|/soc/i2c@11007000/tas2764@3e,'
+                    '/soc/i2c@11008000/tlv320adc5140@4c|/soc/i2c@11008000/ak5704@10')
+LIGHTS_BUS = '/soc/i2c@10019100'
+CHEESECAKE_RINGS = ('lp5036@31', 'is31fl3246@31', 'aw21036@36')
+CHEESECAKE_DISPLAYS = (('aw21036@34', 'aw21036@35', 'aw21036@37'), ('lp5036@30', 'lp5036@32', 'lp5036@33'),
+                       ('is31fl3246@30', 'is31fl3246@32', 'is31fl3246@33'))
+FIREBREAK_CHEESECAKE_GUIDE = 'https://github.com/Gamer92000/firebreak/blob/main/docs/cheesecake.md'
+
+
+def cheesecake_hwfixup(uevents):
+    """cannoli_hwfixup's nodes= for a cheesecake, from the uevents of its i2c devices under Fire OS (the text
+    of /sys/bus/i2c/devices/*/uevent): the light ring and the three display chips that have a driver. None
+    when they are not one ring and one whole display of a kind known here."""
+    lit = set()
+    node = driver = None
+    # A device's uevent has DRIVER before OF_FULLNAME (drivers/base/core.c), and a DEVTYPE or OF_NAME first.
+    for line in uevents.splitlines() + ['==']:
+        key, _, value = line.strip().partition('=')
+        if line.startswith('=='):
+            if node and driver and node.startswith(LIGHTS_BUS + '/'):
+                lit.add(node[len(LIGHTS_BUS) + 1:])
+            node = driver = None
+        elif key == 'DRIVER':
+            driver = value
+        elif key == 'OF_FULLNAME':
+            node = value
+    rings = [r for r in CHEESECAKE_RINGS if r in lit]
+    displays = [d for d in CHEESECAKE_DISPLAYS if lit.issuperset(d)]
+    if len(rings) != 1 or len(displays) != 1:
+        return None
+    return 'nodes=' + ','.join([CHEESECAKE_SOUND] + ['%s/%s' % (LIGHTS_BUS, n) for n in (rings[0],) + displays[0]])
+
+
+def read_cheesecake_hwfixup(adb):
+    """cheesecake_hwfixup() of the unit on adb, in Fire OS; stops with what to do when it can't be read."""
+    out = adb.sh('for u in /sys/bus/i2c/devices/*/uevent; do echo ==; cat "$u"; done')
+    args = cheesecake_hwfixup(out)
+    if not args:
+        seen = sorted(set(re.findall(r'^OF_FULLNAME=%s/(\S+)' % re.escape(LIGHTS_BUS), out, re.M)))
+        fail("this Dot's light ring and display chips can't be told from Fire OS (on their bus: %s), and without them "
+             'both would stay dark. Nothing was written to it. Please open an issue in techo5-dot with this message; '
+             '--hwfixup-args names them by hand.' % (', '.join(seen) or 'nothing'))
+    note('light ring and display: %s' % ', '.join(re.findall(re.escape(LIGHTS_BUS) + r'/([^,]+)', args)))
+    return args
+
+
+def use_board(product):
+    """Switches the pinned images to the board adb reports; cannoli's stay as they are."""
+    global BOARD
+    BOARD = product
+    if product == 'cheesecake':
+        globals().update(CHEESECAKE)
+
+
 UPGRADE_PARTS = ('tee1.img', 'tee2.img', 'scp.img', 'mcupm.img', 'boot.img', 'uboot.img', 'system.img',
                  'brhgptlk_0.img')
 
@@ -632,7 +710,7 @@ def check_bundle(bundle, serial):
     with open(path) as f:
         m = json.load(f)
     names = [v[0] for v in FIRE_OS_BUILDS.values()]
-    if m.get('product') != 'cannoli' or m.get('serial') != serial or m.get('build') not in names:
+    if m.get('product') != BOARD or m.get('serial') != serial or m.get('build') not in names:
         fail('%s is for %s %s on %s, not this cannoli %s on %s' % (path, m.get('product'), m.get('serial'), m.get('build'),
                                                                       serial, ACCEPTED_NAMES))
     if m.get('adb') != 'keyless':
@@ -683,8 +761,14 @@ def check_boot_a(boot_a, build, number):
 
 
 def check_cannoli(serial, props):
-    if 'cannoli' not in (props.get('ro.product.device', ''), props.get('ro.build.product', '')):
-        fail('%s is %r, not an Echo Dot 5th gen (cannoli); nothing more was written' % (serial, props.get('ro.product.device')))
+    for product in ('cannoli', 'cheesecake'):
+        if product in (props.get('ro.product.device', ''), props.get('ro.build.product', '')):
+            if BOARD != 'cannoli' and BOARD != product:
+                fail('%s is now %r, not the %s it was; nothing more was written' % (serial, product, BOARD))
+            use_board(product)
+            return
+    fail('%s is %r, not an Echo Dot 5th gen (cannoli or cheesecake); nothing more was written'
+         % (serial, props.get('ro.product.device')))
 
 
 def check_ota(path):
@@ -711,6 +795,16 @@ def ask_upgrade(a):
         confirm(a.accept_efuse, lines, 'UPGRADE')
 
 
+def cheesecake_first(serial, build):
+    """Stops for an Echo Dot 5th gen with clock that isn't rooted on a build slot B is made for. firebreak's own
+    cheesecake route does both, and nothing in it is one-way between the builds it lists, so cannoli's upgrade
+    is never offered."""
+    fail('%s is an Echo Dot 5th gen with clock on %s. This installer takes it once firebreak has rooted it on %s: '
+         'run `uv run firebreak unlock --device cheesecake` from a firebreak checkout. A Dot already rooted on an '
+         'older build gets stock 8888 back first. The guide has both: %s. Then run this again. Nothing was written.'
+         % (serial, build, ACCEPTED_NAMES, FIREBREAK_CHEESECAKE_GUIDE))
+
+
 def ask_8349(a):
     """Before firebreak's unlock on a unit whose build can't be read (adb unauthorized or offline): that
     unlock puts Fire OS 8349 in slot A whatever the unit runs, and an 8888 unit would be taken back to 8349,
@@ -720,7 +814,9 @@ def ask_8349(a):
     lines = ["The Fire OS build of %s can't be read before firebreak's unlock (its adb takes no key)." % a.serial,
              "firebreak's unlock, as this installer runs it, puts Fire OS %s in slot A whatever the unit runs." % TARGET_NAME,
              'A unit on NS65751/8888 would be taken back to 8349. To keep 8888, stop here and root it first with',
-             "firebreak's own route (%s), then run this installer again." % FIREBREAK_8888_GUIDE]
+             "firebreak's own route (%s), then run this installer again." % FIREBREAK_8888_GUIDE,
+             'This is for the Dot WITHOUT a clock. If yours shows the time on its front, stop here and root it with',
+             '`firebreak unlock --device cheesecake` first (%s).' % FIREBREAK_CHEESECAKE_GUIDE]
     if a.dry_run:
         for line in lines:
             note(line)
@@ -817,12 +913,12 @@ def read_boot_default(unit):
     if 'uboot_a' not in vols:
         return BOOT['default']
     h = unit.sha256('/dev/ubi0_%d' % vols['uboot_a'], tool.IMAGE_SIZE)
-    if h == tool.TECHO5_SHA256:
+    if h in [b.pins['techo5'] for b in tool.BOARDS]:
         BOOT['default'] = 'techo5'
         note('a power-on with no button boots TECHO5, one with Volume-Up held boots Fire OS (cannoli-boot-default.py)')
     else:
         BOOT['default'] = 'fireos'
-        if h != tool.ROOT_A_SHA256:
+        if h not in [b.root_a for b in tool.BOARDS]:
             note("uboot_a is neither firebreak's root-a nor cannoli-boot-default.py's image (sha256 %s); "
                  'taking it as booting Fire OS without a button' % h)
     return BOOT['default']
@@ -972,6 +1068,7 @@ def main():
     ap.add_argument('--key-file', help='where the Home Assistant key is kept (default backups/<serial>/home-assistant.key)')
     ap.add_argument('--wifi', '--wifi-ssid', dest='wifi_ssid', help="a Wi-Fi network instead of the one Fire OS saved")
     ap.add_argument('--wifi-passphrase-file', help='a file holding the --wifi passphrase')
+    ap.add_argument('--wifi-from', metavar='ADDRESS', help=WIFI_FROM_HELP)
     ap.add_argument('--ssh-key', help='an SSH public key allowed to log in as root')
     ap.add_argument('--wake-words', default='okay_nabu,hey_jarvis,hey_mycroft,alexa,' + ','.join(dot.EXTRA_MODELS))
     ap.add_argument('--for-someone-else', action='store_true',
@@ -986,8 +1083,9 @@ def main():
     a = ap.parse_args()
     # --ssh-key is refused here too: the daemon's first run wipes the state directory's ssh/ the first time
     # it sees the marker, so a key written with it would be gone by the first SSH login.
-    check_gift(a, **{'--name': a.name, '--wifi': a.wifi_ssid, '--wifi-passphrase-file': a.wifi_passphrase_file,
-                     '--key-file': a.key_file, '--ssh-key': a.ssh_key})
+    check_gift(a, **{'--name': a.name, '--wifi': a.wifi_ssid, '--wifi-from': a.wifi_from,
+                     '--wifi-passphrase-file': a.wifi_passphrase_file, '--key-file': a.key_file, '--ssh-key': a.ssh_key})
+    take_wifi_from(a, 'wifi_ssid')
     if a.for_someone_else and a.rescue_only:
         fail("--for-someone-else needs the root filesystem: the rescue environment has no setup of its own")
     need(a.adb, 'install the Android platform tools (adb)')
@@ -995,6 +1093,8 @@ def main():
         a.firebreak = None
     ssh_key = None
     if a.ssh_key:
+        if not os.path.isfile(os.path.expanduser(a.ssh_key)):
+            fail('nothing at %s' % a.ssh_key)
         with open(os.path.expanduser(a.ssh_key)) as f:
             ssh_key = f.read().strip()
         if not ssh_key.startswith(('ssh-', 'ecdsa-', 'sk-')) or len(ssh_key.split()) < 2:
@@ -1041,7 +1141,7 @@ def main():
                      'ring; rooted: blue), and run this again.' % a.serial)
         # A factory unit on the 2022 launch firmware may not list at all, not even unauthorized: only its
         # preloader (0e8d:2000) shows for a moment at power-on (D#610). firebreak's unlock needs no adb.
-        unlock = firebreak_cmd(a.firebreak, 'unlock', '--device', 'cannoli')
+        unlock = firebreak_cmd(a.firebreak, 'unlock', '--device', BOARD)
         run = ("run firebreak's unlock yourself, which needs no adb:\n   ANDROID_SERIAL=%s %s\n"
                % (a.serial, ' '.join('"%s"' % c if ' ' in c else c for c in unlock)))
         fail('adb does not see %s (state %r). With D+, D- and GND soldered to USB (plugged into a port on the '
@@ -1066,8 +1166,8 @@ def main():
         port = adb.sh('[ -e /data/local/hassmic ] && echo yes') == 'yes'
         state = classify(adb_state, props, uid, port)
     if state == 'rooted-keyed':
-        fail('%s runs an older rooted port whose adb is not keyless: run `uv run firebreak unlock --device cannoli` '
-             'to put keyless root adb in slot A, then run this again.' % a.serial)
+        fail('%s runs an older rooted port whose adb is not keyless: run `uv run firebreak unlock --device %s` '
+             'to put keyless root adb in slot A, then run this again.' % (a.serial, BOARD))
     note({'stock': 'stock Fire OS, not rooted (setup mode)', 'rooted': 'rooted Fire OS in slot A (firebreak)',
           'twrp': 'TWRP in slot B'}[state])
 
@@ -1100,6 +1200,8 @@ def main():
         build, number = build_of(props)
         verdict = gate(build, number)
         note('%s, slot %s' % (build_text(build, number), props.get('ro.boot.slot_suffix') or '?'))
+        if BOARD == 'cheesecake' and (state == 'stock' or verdict == 'upgrade'):
+            cheesecake_first(a.serial, build_text(build, number))
         if state == 'stock' and verdict == 'upgrade':
             # An older build may already carry 8349's TEE, SCP and MCUPM (6574.1/8149 and 8138 have), which
             # stock adb can't read. firebreak's unlock checks them: it roots such a unit with no upgrade.
@@ -1128,6 +1230,8 @@ def main():
     if verdict == 'unknown':
         fail('the Fire OS build of %s cannot be read (%s); nothing was written' % (a.serial, props))
     if verdict == 'upgrade':
+        if BOARD == 'cheesecake':
+            cheesecake_first(a.serial, build_text(build, number))
         ask_upgrade(a)
     if verdict == 'unread':
         ask_8349(a)
@@ -1153,7 +1257,7 @@ def main():
         unit = Unit(adb, '/data/local/tmp/techo5')
         if not root_shell(adb):
             fail('Fire OS came up without root adb: slot A is not firebreak\'s rooted Fire OS. Run '
-                 '`firebreak unlock --device cannoli` (docs/install-cannoli.md), then this again.')
+                 '`firebreak unlock --device %s` (docs/install-cannoli.md), then this again.' % BOARD)
         unit.setup_busybox(busybox)
         props = unit.props()
         # The unit firebreak unlocked is read again: what adb shows now is what slot B is written for.
@@ -1190,7 +1294,7 @@ def main():
     if is_techo5_fit(boot_b):
         note('boot_b already holds a TECHO5 image')
         twrp_src = first_file(os.path.join(bundle, 'boot_b.img'),
-                              os.path.join(firebreak_cache(), 'cannoli-made', 'boot_b.img'))
+                              os.path.join(firebreak_cache(), BOARD + '-made', 'boot_b.img'))
         if not os.path.exists(twrp_copy) and twrp_src:
             with open(twrp_src, 'rb') as f:
                 write_bytes(twrp_copy, f.read())
@@ -1199,11 +1303,11 @@ def main():
     if os.path.exists(twrp_copy):
         note('TWRP, the way back to slot B recovery: %s' % twrp_copy)
     else:
-        note('no copy of TWRP to go back with (%s)' % os.path.join(firebreak_cache(), 'cannoli-made', 'boot_b.img'))
+        note('no copy of TWRP to go back with (%s)' % os.path.join(firebreak_cache(), BOARD + '-made', 'boot_b.img'))
     techo5_in_b = is_techo5_fit(boot_b)
     bl2_image = (first_file(os.path.join(ota_parts, 'brhgptlk_0.img'),
-                            os.path.join(firebreak_cache(), 'cannoli-parts', 'brhgptlk.img'),
-                            os.path.join(firebreak_cache(), 'cannoli-parts', 'brhgptlk_0.img'))
+                            os.path.join(firebreak_cache(), BOARD + '-parts', 'brhgptlk.img'),
+                            os.path.join(firebreak_cache(), BOARD + '-parts', 'brhgptlk_0.img'))
                  or os.path.join(ota_parts, 'brhgptlk_0.img'))
     if not all(bl2.values()):
         flash_brhgptlk_needed = [n for n, ok in bl2.items() if not ok]
@@ -1232,11 +1336,12 @@ def main():
     os.makedirs(builds, exist_ok=True)
     image = os.path.join(builds, 'techo5-cannoli-boot_b.img')
     cmd = [sys.executable, os.path.join(HERE, 'linux', 'build-cannoli-image.py'), '--unit', root, '--inputs', a.inputs,
-           '--boot', files['boot_a'], '--uboot', files['uboot_b'], '-o', image]
+           '--boot', files['boot_a'], '--uboot', files['uboot_b'], '-o', image, '--board', BOARD]
     if hwfixup:
         cmd += ['--hwfixup', hwfixup]
-        if a.hwfixup_args:
-            cmd += ['--hwfixup-args', a.hwfixup_args]
+        hwfixup_args = a.hwfixup_args or (read_cheesecake_hwfixup(adb) if BOARD == 'cheesecake' else '')
+        if hwfixup_args:
+            cmd += ['--hwfixup-args', hwfixup_args]
     else:
         # build-cannoli-image.py would take build/cannoli-hwfixup/ by itself: point it at nothing.
         cmd += ['--hwfixup', os.path.join(builds, 'no-hwfixup.ko')]
@@ -1561,7 +1666,9 @@ def identity(a, adb, root):
                 fail('%s has no saved Wi-Fi network: pass --wifi, or --for-someone-else to leave the network to '
                      'Improv over Bluetooth' % a.serial)
             ssid = ask('Wi-Fi network name')
-        if a.wifi_passphrase_file:
+        if a.wifi_copied:
+            wifi_conf = a.wifi_copied
+        elif a.wifi_passphrase_file:
             with open(a.wifi_passphrase_file, encoding='utf-8-sig') as f:
                 wifi_conf = techo5_wifi_conf(ssid, f.read().rstrip('\r\n'))
         else:

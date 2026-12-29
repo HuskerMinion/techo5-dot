@@ -57,7 +57,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HERE = os.path.dirname(os.path.abspath(__file__))
 from techo5lib import default_dir, fail, head_is_android, md5, need, note, run_main, step  # noqa: E402
-from dotimage import (BOARD_NAMES, BROWNIE_TYPE_IDS, CANNOLI_TYPE_ID, BOARD_TYPE_IDS, GANACHE_TYPE_IDS, KERNEL_61_VERSIONS,  # noqa: E402
+from dotimage import (BOARD_NAMES, BROWNIE_TYPE_IDS, CANNOLI_TYPE_ID, CHEESECAKE_TYPE_ID, BOARD_TYPE_IDS, GANACHE_TYPE_IDS, KERNEL_61_VERSIONS,  # noqa: E402
                       DotRelease, build_boot_image,
                       donut_platform, is_techo5_image, kernel_board, kernel_is_61)
 
@@ -133,8 +133,9 @@ def main():
     if rc != 0 or not m:
         fail('could not read the board over SSH from %s (%s); nothing was flashed' % (a.address, out or 'no output'))
     type_id = m.group(1)
-    if type_id == CANNOLI_TYPE_ID:
+    if type_id in (CANNOLI_TYPE_ID, CHEESECAKE_TYPE_ID):
         import update_boot_cannoli
+        a.board = 'cheesecake' if type_id == CHEESECAKE_TYPE_ID else 'cannoli'
         if a.kernel or a.no_bluetooth_kernel or a.linux_61 or a.linux_318:
             fail('the Echo Dot 5th gen keeps the unit\'s own kernel; leave out --kernel, --no-bluetooth-kernel, --linux-61 and --linux-318')
         if a.boot:

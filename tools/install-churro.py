@@ -26,7 +26,8 @@ adb; (c) any other Pop takes the USB route above, and if the upload ends in the 
 instead of TECHO5's loader, that fastboot is read again: unlocked goes on as (a), locked is (d) and
 stops with nothing written. --dry-run prints the state and the path and stops. Paths (a) and (b) have
 not been run on a unit yet; they write only on the factory boot chain with a stock uboot_a and slot A
-selected and running, and stop after the backup on the newer boot chain. su and `adb root` are tried
+selected and running, and stop after the backup on the newer boot chain. On (c) the newer boot chain
+needs --flash-boot, which starts the read-only kernel from slot B instead of from memory. su and `adb root` are tried
 only with --adb-root.
 
 Slot A's boot chain (mtd0..mtd6, uboot_a, tee1, boot_a, system_a, scp_a, mcupm_a) is never written.
@@ -63,6 +64,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import techo5lib  # noqa: E402
+from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (ask_name, ask_wifi, check_serial_access, check_ssh_identity,  # noqa: E402
                        confirm, interactive, new_api_key, repo_root, run_main, valid_api_key,
                        wifi_conf, write_private)
@@ -109,11 +111,13 @@ HOSTNAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 # (firebreak's churro-partitions.csv). Factory launch units (2023 NS6559, U-Boot 2019.04-g566fab8 and
 # the older BL2) take the 8349 RAM access loader (anti-rollback version 2) through the BL2 window for the
 # read-only backup, after which slot B's loader is built from the unit's own backed-up uboot_a.img.
-# Units Fire OS has updated (6562..8888, U-Boot 2019.04-g0a0a16d, the newer BL2 with fdt_check_range) do
-# NOT run it: on such a unit (techo5-dot#141) the upload ends in Amazon's own locked fastboot, so the
-# installer reads what that fastboot reports and goes on only through an unlocked one (probe_unit,
-# RamLoader.load(detect=True)), and never writes to the newer boot chain (slot_b_loader_for_unlocked).
-# UBOOT_BUILDS['8349'] has no pinned loader hashes for that reason.
+# Units Fire OS has updated (6562..8888, U-Boot 2019.04-g0a0a16d, the newer BL2 with fdt_check_range) run it
+# too (techo5-dot#141, seen by its marker, MARKED_BUILDS), but its boot settings do not take there and
+# starting a kernel from it resets the Pop. So without --flash-boot the installer stops then, with nothing
+# written ('newer-chain', RamLoader.load(detect=True)). With it, slot B is made to start the read-only kernel
+# from flash (stage_ro_kernel_in_slot_b), which the newer BL2 does on the units tried (techo5-dot#143).
+# Paths (a) and (b) never write to the newer boot chain (slot_b_loader_for_unlocked).
+# UBOOT_BUILDS['8349'] has no pinned loader hashes.
 OTA_NAME = 'update-kindle-churro-NS6575_user_8349_0013323246980.bin'
 OTA_URL = ('https://d1s31zyz7dcc2d.cloudfront.net/2026/10/27/'
            '80efe80e-8e0b-4378-9d68-9fe17ff61f68/' + OTA_NAME)
@@ -196,10 +200,15 @@ BACKUP_UBI_VOLUMES = (
 PROTECTED_BACKUP_ITEMS = frozenset(
     {name for _, name, _ in RAW_MTD_PARTITIONS} | {'uboot_a', 'tee1', 'boot_a', 'scp_a', 'mcupm_a'}
 )
+VOL_ALLOWED_SIZES = {
+    'persist': (1032192, 5160960),
+}
 BACKUP_EXPECTED_SIZES = dict(
     [(name + '.img', sz) for _, name, sz in RAW_MTD_PARTITIONS]
     + [(v + '.img', VOLMAX[v]) for v in BACKUP_UBI_VOLUMES]
 )
+BACKUP_ALLOWED_SIZES = {k: (v,) for k, v in BACKUP_EXPECTED_SIZES.items()}
+BACKUP_ALLOWED_SIZES['persist.img'] = VOL_ALLOWED_SIZES['persist']
 
 MISC_MAGIC = 0x42424100
 MISC_RECORD_B = bytes.fromhex('00414242018e8f00')
@@ -815,9 +824,8 @@ def refuse_unsupported_chain(bdir):
         if name.startswith('brhgptlk_'):
             bl2s[name] = pathlib.Path(os.path.join(bdir, name + '.img')).read_bytes()
     if any(NEWER_BL2_MARK in raw for raw in bl2s.values()):
-        fail('this Pop has the newer boot chain. TECHO5 does not write to it yet: whether its BL2 starts '
-             'TECHO5\'s slot-B loader from flash has not been tried, and a refused loader may leave no way '
-             'back through USB. Nothing was written (backup kept); %s' % DOCS_HINT)
+        fail('this Pop has the newer boot chain, and going on through its own fastboot or a rooted Fire OS has '
+             'not been tried there. Nothing was written (backup kept); %s' % DOCS_HINT)
     bl2 = bl2s['brhgptlk_0']
     if bl2s['brhgptlk_1'] != bl2:
         fail('the two BL2 copies (brhgptlk_0, brhgptlk_1) differ, so which BL2 runs is not known; nothing '
@@ -1113,6 +1121,7 @@ class RamLoader:
     """The Pop's RAM-loaded access U-Boot over fastboot: enforces Pop volume/getvar safety rules."""
 
     retry_hint = 'power-cycle into the BL2 listener first'
+    allow_no_bis = False
 
     def __init__(self, fastboot_exe='fastboot', expected_serial=None):
         self.exe = fastboot_exe
@@ -1162,12 +1171,16 @@ class RamLoader:
         if "FAILED (remote: 'Variable not implemented')" not in t5_out:
             fail('getvar t5 answered (%s): unit is in flash U-Boot B, not the RAM access loader'
                  % mask_serial(t5_out, self.serial)[-200:])
-        bis = self.var('bootimage_size')
+        if self.allow_no_bis and got_ver.startswith('U-Boot 2019.04-t'):
+            _, bis_out = self.getvar_raw('bootimage_size')
+            bis = parse_getvar(bis_out, 'bootimage_size') or '0'
+        else:
+            bis = self.var('bootimage_size')
         try:
             bis_val = int(bis, 16)
         except ValueError:
             bis_val = 0
-        if bis_val <= 0:
+        if bis_val <= 0 and not (self.allow_no_bis and got_ver.startswith('U-Boot 2019.04-t')):
             fail('getvar bootimage_size returned %r: RAM access loader environment s1 did not run' % bis)
 
     def _pin_device(self):
@@ -1232,14 +1245,17 @@ class RamLoader:
         if detect and not self._looks_like_access_loader():
             state = classify_fastboot(self.peek())
             if self.last_facts.get('version-bootloader') == expected_version:
+                if self.allow_no_bis:
+                    self.verify_session(expected_version)
+                    return 'access-loader'
                 # TECHO5's own RAM loader is running (it answers with its marker), but its environment s1 did
                 # not set the boot variables: the newer boot chain. fastboot boot is never tried there.
                 set_outcome('newer-chain')
                 fail("TECHO5's RAM loader is running on this Pop's U-Boot (it answers %s), but its boot settings "
-                     "did not take, as on the newer boot chain. Booting TECHO5 from it is not supported yet: on "
-                     "this U-Boot, starting a kernel from the loader resets the Pop inside U-Boot, so the "
-                     "installer stops before trying. Nothing was written and nothing was booted; after a power "
-                     "cycle the Pop starts Fire OS; %s" % (expected_version, DOCS_HINT))
+                     "did not take, as on the newer boot chain: Fire OS has updated this Pop. Starting a kernel "
+                     "from the loader would reset it, so the installer stops before trying. Nothing was written "
+                     "and nothing was booted; after a power cycle the Pop starts Fire OS. For a Pop like this, "
+                     "add --flash-boot to a full install, --backup-only or --select-a; read what it does first; %s" % (expected_version, DOCS_HINT))
             if state != 'access-loader':
                 return state
         self.verify_session(expected_version)
@@ -1303,6 +1319,29 @@ class RamLoader:
             if rc != 0 or 'FAILED' in text:
                 fail('fastboot boot failed (exit %d: %s)' % (rc, clean[-300:]))
 
+    def reboot(self):
+        """Restart the unit with `fastboot reboot`. The USB device disappears, so an answer that
+        fails or times out is not an error: the unit is already gone when the loader resets."""
+        with contextlib.suppress(Exception):
+            self._run_fb(['reboot'], timeout=60)
+
+
+def stage_ro_kernel_in_slot_b(loader, ro_fit, slot_b_uboot):
+    """Write the read-only FIT, a no-fallback U-Boot, and the slot-B misc record, then reboot.
+
+    `fastboot boot` of an unsigned FIT resets g0a0a16d units after 5.0 s, so slot B is made
+    bootable instead: BL2 loads uboot_b, which runs `ubi read boot_b; bootm`. Slot A is not touched.
+    Refuses to stage unless the unit reports current-slot as 'a' or '_a'. Returns {vol: (size, sha256)}."""
+    cur_slot = loader.var('current-slot')
+    if cur_slot not in ('a', '_a'):
+        fail("refusing to stage slot B: current-slot is %r, expected 'a' or '_a' (nothing was written)" % cur_slot)
+    staged_meta = {}
+    for vol, src in (('boot_b', ro_fit), ('uboot_b', slot_b_uboot), ('misc', build_misc_image('b'))):
+        staged_meta[vol] = loader.flash(vol, src)
+        _STAGED[0] = True  # not before the first write: flash() checks first and may refuse
+    loader.reboot()
+    return staged_meta
+
 
 FACT_VARS = ('product', 'version-bootloader', 'secure', 'unlock_status', 'unlocked', 'fastboot_locked',
              't5', 'bootimage_size', 'current-slot')
@@ -1324,6 +1363,7 @@ STATE_PATH = {
     'none': 'c',
     'locked': 'd',
     'techo5-uboot': 'stop',
+    'own-loader': 'stop',
     'not-churro': 'stop',
     'ambiguous': 'stop',
 }
@@ -1343,6 +1383,7 @@ STATE_TEXT = {
     'none': 'no Pop on fastboot or adb (the USB route decides after the upload)',
     'locked': "Amazon's locked fastboot on a U-Boot other than the factory 2023 one",
     'techo5-uboot': "TECHO5's own slot-B U-Boot in fastboot (boot_b did not start)",
+    'own-loader': "TECHO5's RAM loader, still running from an earlier try",
     'not-churro': 'a fastboot or adb device that is not an Echo Pop (churro)',
     'ambiguous': 'a fastboot whose lock answers disagree with each other',
 }
@@ -1363,21 +1404,29 @@ RESULTS = {
     'locked': "stop: Amazon's locked fastboot on a U-Boot other than the factory 2023 one (path d); nothing written",
     'locked-factory': "stop: TECHO5's RAM loader did not take over on the factory U-Boot; nothing written",
     'techo5-uboot': "stop: the Pop is in TECHO5's own slot-B U-Boot; nothing written",
+    'own-loader': "stop: TECHO5's RAM loader is still running from an earlier try; this run wrote nothing",
     'ambiguous': 'stop: the fastboot lock answers disagree; nothing written',
     'not-churro': 'stop: the device is not an Echo Pop; nothing written',
-    'newer-chain': ("stop: TECHO5's RAM loader runs on this U-Boot but booting TECHO5 from it is not supported yet "
-                    '(newer boot chain); nothing written'),
+    'newer-chain': 'stop: Fire OS has updated this Pop (newer boot chain), so it needs --flash-boot; nothing written',
     'macronix-flash': 'stop: this Pop has a Macronix flash chip, which is not supported yet; nothing written',
+    'macronix-flash-staged': ('stop: this Pop has a Macronix flash chip, which is not supported yet; slot B was '
+                              'written by --flash-boot'),
     'untested-a': "stop: path (a) (the Pop's own fastboot) is not yet tested on a real unit; nothing written",
     'untested-b': 'stop: path (b) (rooted Fire OS) is not yet tested on a real unit; nothing written',
     'dry-run-a': "dry run finished; path (a) (the Pop's own fastboot) would be taken, behind --untested-route",
     'dry-run-b': 'dry run finished; path (b) (rooted Fire OS) would be taken, behind --untested-route',
     'dry-run-c': 'dry run finished; path (c) (the USB route) would be taken',
     'backup-done': 'backup finished; nothing was written to flash',
+    'backup-done-staged': 'backup finished (boot_b and uboot_b were staged; misc is back on slot A)',
     'finished': 'finished',
     'other': 'other error (not shareable; ask on the issue)',
 }
 _OUTCOME = [None]
+# True from the first finished --flash-boot write to slot B until misc is back on slot A: a run that stops in between
+# must say how to start Fire OS again (main).
+_STAGED = [False]
+STAGED_HINT = ('slot B was written, so the Pop may not start Fire OS by itself. To start Fire OS again, run the '
+               'installer with --select-a --flash-boot')
 
 
 def set_outcome(key):
@@ -1458,6 +1507,9 @@ def classify_fastboot(facts):
         bis = 0
     if bis > 0:
         return 'access-loader'
+    # Its version is this installer's own marker (loader_marker), whatever it says about the lock.
+    if re.fullmatch(r'U-Boot 2019\.04-tf+', facts.get('version-bootloader') or ''):
+        return 'own-loader'
     yes, no, unclear = _lock_words(facts)
     if yes and (no or unclear):
         return 'ambiguous'
@@ -1538,6 +1590,10 @@ def refuse_state(det):
              'TECHO5 installs on) BL2\'s USB window opens at every power-on before U-Boot: power-cycle the '
              'Pop with nothing on fastboot or adb and run the installer with --update-kernel, --select-a or '
              '--restore; %s' % DOCS_HINT)
+    if st == 'own-loader':
+        fail("TECHO5's RAM loader is still running on this Pop from an earlier try. This run wrote nothing. Unplug "
+             "the Pop's power, wait 5 seconds and leave it unplugged. Then run the installer again and plug the "
+             'power in only when it asks; %s' % DOCS_HINT)
     if st == 'ambiguous':
         fail("this Pop's fastboot gives lock answers that disagree (unlock_status %r, unlocked %r, "
              'fastboot_locked %r), so it is not taken as unlocked. Nothing was written'
@@ -1948,7 +2004,7 @@ def ssh_base_cmd(host, identity, known_hosts, connect_timeout=10):
         '-o', 'ServerAliveCountMax=3',
         '-o', 'IdentitiesOnly=yes',
         '-i', identity,
-        '-o', 'UserKnownHostsFile=' + known_hosts,
+        '-o', 'UserKnownHostsFile="%s"' % known_hosts,
         '-o', 'StrictHostKeyChecking=yes',
         'root@' + host,
     ]
@@ -1991,6 +2047,10 @@ def verify_ssh_unit_serial(host, identity, known_hosts, expected_serial):
 RO_STOP_T5FLASH_SH = r'''
 PROC="${T5_PROC:-/proc}"
 sleep 0.4
+if grep -q 'no usable config' "${T5_FLASH_LOG:-/run/t5-flash.log}" 2>/dev/null; then
+	bench-net stop >/dev/null 2>&1 || true
+	rm -rf /run/t5conf /run/bench
+else
 for c in "$PROC"/[0-9]*/comm; do
 	[ -f "$c" ] || continue
 	case "$(cat "$c" 2>/dev/null || true)" in
@@ -2018,6 +2078,7 @@ if [ -c /dev/watchdog ]; then
 fi
 bench-net stop >/dev/null 2>&1 || true
 rm -rf /run/t5conf /run/bench
+fi
 '''
 
 RO_PRECHECK_SH = r'''
@@ -2083,7 +2144,19 @@ def start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, host_priv, host_pub)
         'bench-net >/run/bench/start.out 2>&1\n'
         "ip -4 addr show dev wlan0 | sed -n 's/^ *inet \\([0-9.]*\\).*/\\1/p' | head -n 1\n"
     )
-    out = pop_console_run(serial, 'sh -c ' + shlex.quote(setup_script), 110)
+    setup_b64 = base64.b64encode(setup_script.encode('utf-8')).decode('ascii')
+    setup_sha = sha(setup_script.encode('utf-8'))
+    pop_console_run(serial, 'mkdir -p /run/bench && chmod 700 /run/bench && : > /run/bench/setup.b64', 10)
+    for i in range(0, len(setup_b64), 800):
+        chunk = setup_b64[i:i + 800]
+        pop_console_run(serial, 'printf %%s %s >> /run/bench/setup.b64' % shlex.quote(chunk), 10)
+    out = pop_console_run(
+        serial,
+        'base64 -d /run/bench/setup.b64 > /run/bench/setup.sh && '
+        '[ "$(sha256sum /run/bench/setup.sh | cut -d" " -f1)" = %s ] && '
+        'sh /run/bench/setup.sh' % shlex.quote(setup_sha),
+        110,
+    )
     ip = parse_ip(out)
     if not ip:
         fail('read-only kernel did not pass MTD/UBI gate or obtain a Wi-Fi IPv4 lease (%s)'
@@ -2116,7 +2189,7 @@ def backup_complete(bdir):
     for fname, want_sz in BACKUP_EXPECTED_SIZES.items():
         fpath = os.path.join(bdir, fname)
         if (not os.path.isfile(fpath) or os.path.islink(fpath)
-                or os.path.getsize(fpath) != want_sz or sha_file(fpath) != sums[fname]):
+                or os.path.getsize(fpath) not in BACKUP_ALLOWED_SIZES[fname] or sha_file(fpath) != sums[fname]):
             return None
     return sums
 
@@ -2213,6 +2286,8 @@ def verify_stock_restore_set(fit_mod, sig_mod, bdir, serial):
     """Prove <backups>/<serial>/ holds a complete, cryptographically verified stock backup
     before --restore (and before any --wipe-userdata erase)."""
     masked_bdir = mask_serial(bdir, serial)
+    if os.path.lexists(os.path.join(bdir, 'STAGED')):
+        fail('backup in %s was taken with --flash-boot (STAGED slot B, not stock); refusing --restore' % masked_bdir)
     sums = backup_complete(bdir)
     if sums is None:
         fail('--restore requires a complete preexisting stock backup in %s' % masked_bdir)
@@ -2393,9 +2468,16 @@ printf '%s\n' "$klog" | sed -n 's/.*spi-nand [^ ]*: \([A-Za-z]*\) SPI NAND was f
 
 
 def check_flash_maker(side):
-    """Stop an install on a Pop with Macronix flash, before any write: a kernel without patch 0028 loses
-    writes to the second plane of Macronix's two-plane chips, and no kernel of ours has run on one."""
+    """Stop an install on a Pop with Macronix flash, before any write (with --flash-boot, slot B has already
+    been staged by then): a kernel without patch 0028 loses writes to the second plane of Macronix's two-plane
+    chips, and no kernel of ours has run on one."""
     maker = side.run(FLASH_MAKER_SH, 'reading the flash chip maker', 20).strip()
+    if maker.lower() == 'macronix' and _STAGED[0]:
+        set_outcome('macronix-flash-staged')
+        fail('this Pop has a Macronix flash chip. TECHO5 has not been tested on one, and writes to it may be '
+             'lost. TECHO5 was not installed, but --flash-boot has already written boot_b, uboot_b and misc. '
+             'Run the installer with --select-a --flash-boot to start Fire OS again. Please say so on the '
+             'techo5-dot issue')
     if maker.lower() == 'macronix':
         set_outcome('macronix-flash')
         fail('this Pop has a Macronix flash chip. TECHO5 has not been tested on one, and writes to it may be '
@@ -2407,15 +2489,15 @@ def check_flash_maker(side):
 
 
 def back_up_unit_ro(host, identity, known_hosts, serial, backups_root, require_existing_stock=False,
-                    allow_misc_drift=False, current_misc_out=None):
+                    allow_misc_drift=False, current_misc_out=None, staged_meta=None):
     """Mandatory read-only backup of mtd0..mtd6 and 13 Pop UBI volumes into <backups>/<serial>/ (0700).
     Never overwrites partial/existing originals; refuses pre-write drift on protected slot-A/raw partitions."""
     return back_up_unit(_SshSide(host, identity, known_hosts, serial), serial, backups_root,
-                        require_existing_stock, allow_misc_drift, current_misc_out)
+                        require_existing_stock, allow_misc_drift, current_misc_out, staged_meta=staged_meta)
 
 
 def back_up_unit(side, serial, backups_root, require_existing_stock=False, allow_misc_drift=False,
-                 current_misc_out=None):
+                 current_misc_out=None, staged_meta=None):
     """The backup itself, the same for the read-only RAM kernel (SSH) and a rooted Fire OS (adb).
     When misc differs from an existing backup, a fresh copy of it is always taken for the comparison,
     and its path is appended to current_misc_out (when given) if misc drifted outside its record."""
@@ -2451,7 +2533,10 @@ def back_up_unit(side, serial, backups_root, require_existing_stock=False, allow
     for vname in BACKUP_UBI_VOLUMES:
         if vname not in ubi_devs:
             fail('expected UBI volume %s missing on unit' % vname)
-        if vname in VOLMAX and ubi_devs[vname][1] != VOLMAX[vname]:
+        if vname in VOL_ALLOWED_SIZES:
+            if ubi_devs[vname][1] not in VOL_ALLOWED_SIZES[vname]:
+                fail('UBI volume %s size is %d, expected one of %s' % (vname, ubi_devs[vname][1], VOL_ALLOWED_SIZES[vname]))
+        elif vname in VOLMAX and ubi_devs[vname][1] != VOLMAX[vname]:
             fail('UBI volume %s size is %d, expected %d' % (vname, ubi_devs[vname][1], VOLMAX[vname]))
 
     mtd_listing = side.run(
@@ -2511,6 +2596,21 @@ def back_up_unit(side, serial, backups_root, require_existing_stock=False, allow
         sums[fname] = side.pull(dev, sz, dest, name)
 
     side.precheck('RO post-backup ECC check')
+    if staged_meta is not None:
+        for vol, (vsize, vsha) in staged_meta.items():
+            bfile = os.path.join(bdir, vol + '.img')
+            if not os.path.isfile(bfile) or os.path.getsize(bfile) < vsize:
+                fail('backed-up %s.img is missing or shorter than staged %s (%d bytes)'
+                     % (vol, vol, vsize))
+            with open(bfile, 'rb') as bf:
+                got_sha = sha(bf.read(vsize))
+            if got_sha != vsha:
+                fail('backed-up %s.img (%s) does not match staged %s (%s)'
+                     % (vol, got_sha[:16], vol, vsha[:16]))
+        write_private_exclusive(
+            bdir, 'STAGED',
+            b'boot_b, uboot_b, and misc are staged --flash-boot images, not stock slot B\n',
+        )
     sums_lines = ''.join('%s  %s\n' % (sums[k], k) for k in sorted(sums))
     write_private_exclusive(bdir, 'SHA256SUMS', sums_lines)
     note('backup complete and verified (%d images; excludes userdata and system_b)' % len(sums))
@@ -2571,6 +2671,35 @@ fi
 '''
 
 RO_VERIFY_SH = 'set -eu\n' + RO_PRECHECK_SH + VOL_FUNCS_SH + UBI_FLAGS_SH + DMESG_UBI_SH
+
+# The flash-booted TECHO5 rescue attaches UBI read-write and its slot-A MTD partitions are writable, so
+# only the partition layout and the ECC counters are gated there, and t5-ubiattach's intentional EROFS/EBUSY
+# self-test lines are filtered from dmesg. Every byte still has to read back with the same length, prefix
+# SHA-256, and 0xFF tail.
+FLASH_PRECHECK_SH = r'''set -eu
+SYS="${T5_SYS:-/sys}"
+cnt=0
+for m in "$SYS"/class/mtd/mtd[0-9]*; do
+	[ -e "$m" ] || continue
+	case "${m##*/}" in mtd*[!0-9]*) continue ;; esac
+	cnt=$((cnt + 1))
+done
+[ "$cnt" = 8 ] || { echo "expected 8 MTD partitions, found $cnt" >&2; exit 1; }
+for i in 0 1 2 3 4 5 6 7; do
+	[ -d "$SYS/class/mtd/mtd$i" ] || { echo "missing mtd$i" >&2; exit 1; }
+	ef=$(cat "$SYS/class/mtd/mtd$i/ecc_failures" 2>/dev/null) || { echo "unreadable mtd$i ecc_failures" >&2; exit 1; }
+	[ "$ef" = 0 ] || { echo "mtd$i ecc_failures=$ef" >&2; exit 1; }
+done
+[ "$(cat "$SYS/class/mtd/mtd7/name")" = ubi0 ] || { echo "mtd7 is not ubi0" >&2; exit 1; }
+'''
+
+FLASH_VERIFY_SH = (
+    'set -eu\n' + FLASH_PRECHECK_SH + VOL_FUNCS_SH + UBI_FLAGS_SH +
+    DMESG_UBI_SH.replace(
+        "grep -v -i -E 'corrupted PEBs: 0$' |",
+        "grep -v -i -E 'corrupted PEBs: 0$|cannot open device 0, volume [0-9]+, error -(30|16)$' |",
+    )
+)
 
 # Fire OS (path b): the raw partitions and UBI are not read-only there, so only ECC and the layout are
 # checked before a backup; nothing in Fire OS is trusted beyond reading bytes and hashing them.
@@ -3348,13 +3477,48 @@ def verify_written_fireos(side, backup_sums, misc_record_hex, expected_volumes, 
             note('verified ' + line[3:])
 
 
+def verify_written_flash(host, identity, known_hosts, serial, backup_sums, misc_record_hex, expected_volumes):
+    """Verify the written slot-B volumes from the flash-booted TECHO5 rescue over host-key-pinned SSH:
+    mtd0..mtd6, uboot_a, and tee1 still match the backup, misc +0x360 selects slot B, and every written
+    volume reads back full length with the same prefix SHA-256 and an all-0xFF tail."""
+    verify_ssh_unit_serial(host, identity, known_hosts, serial)
+    if not re.fullmatch(r'[0-9a-f]{16}', misc_record_hex):
+        fail('invalid misc record hex %r' % (misc_record_hex,))
+
+    lines = [FLASH_VERIFY_SH]
+    for mtd, name, _ in RAW_MTD_PARTITIONS:
+        want = backup_sums[name + '.img']
+        lines.append('[ "$(sha256sum "$DEV/%s" | cut -d" " -f1)" = %s ] || { echo "%s changed" >&2; exit 1; }'
+                     % (mtd, shlex.quote(want), name))
+    for untouched in ('uboot_a', 'tee1'):
+        want = backup_sums[untouched + '.img']
+        lines.append('vol_check %s %d %s' % (untouched, VOLMAX[untouched], shlex.quote(want)))
+    lines.append('mn=$(volnode misc) && mr=$(dd if="$DEV/$mn" bs=864 skip=1 count=1 2>/dev/null | '
+                 'head -c 8 | hexdump -v -e \'8/1 "%02x"\')')
+    lines.append('[ "$mr" = %s ] || { echo "misc +0x360 is $mr, want %s" >&2; exit 1; }'
+                 % (shlex.quote(misc_record_hex), misc_record_hex))
+    for vol, (vsize, vsha) in sorted(expected_volumes.items()):
+        if not re.fullmatch(r'[a-z0-9_]+', vol) or not re.fullmatch(r'[0-9a-f]{64}', vsha):
+            fail('invalid volume verification entry %r' % (vol,))
+        lines.append('vol_check %s %d %s' % (vol, int(vsize), shlex.quote(vsha)))
+    lines.append(FLASH_PRECHECK_SH)
+    lines.append('echo W3-FLASH-VERIFY-PASS')
+    out = ssh_run(host, identity, known_hosts, '\n'.join(lines) + '\n', timeout=240,
+                  what='flash readback verification')
+    if 'W3-FLASH-VERIFY-PASS' not in out:
+        fail('flash readback verification did not reach pass marker')
+    for line in out.splitlines():
+        if line.startswith('OK '):
+            note('verified ' + line[3:])
+
+
 def reboot_remote_fire_and_forget(host, identity, known_hosts):
     """Trigger `sync; reboot -f` over SSH with short keepalives: PSCI resets immediately without TCP FIN."""
     cmd = [
         'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
         '-o', 'ServerAliveInterval=2', '-o', 'ServerAliveCountMax=2',
         '-o', 'IdentitiesOnly=yes', '-i', identity,
-        '-o', 'UserKnownHostsFile=' + known_hosts, '-o', 'StrictHostKeyChecking=yes',
+        '-o', 'UserKnownHostsFile="%s"' % known_hosts, '-o', 'StrictHostKeyChecking=yes',
         'root@' + host, 'sync; reboot -f',
     ]
     with contextlib.suppress(subprocess.TimeoutExpired):
@@ -3724,13 +3888,33 @@ def provision_rescue_and_slots(a, serial, priv_dir, host, known_hosts, ubiwipe_b
     return host, keep
 
 
+# The installed system's IPv4 address; nothing when it has none, or in the rescue, which names no slot.
+CONSOLE_ADDRESS_SH = "[ -s /run/techo5/slot ] && ip -4 addr show dev wlan0 2>/dev/null | sed -n 's/^ *inet \\([0-9.]*\\).*/\\1/p' | head -n 1"
+
+
 def wait_healthy_production(serial, host, expected_release, keep_key, timeout_s=330):
     """Wait for echod's ESPHome API (TCP 6053) to stay up past boot.sh's 90-second commit window,
-    then require positive single-open USB console proof that slot b committed good on expected_release."""
+    then require positive single-open USB console proof that slot b committed good on expected_release.
+    Returns the address it answered on. host is the rescue's; the installed system can have another one (a
+    boot image from before the rescue used the Pop's own Wi-Fi address, or a new lease), and another Pop can
+    answer on the old one (techo5-dot#197), so no address is tried before this unit has said its own over
+    its console. It is asked again when it stops answering there."""
     time.sleep(15)
     deadline = time.monotonic() + timeout_s
     first_up = None
+    asked, said = None, False
     while time.monotonic() < deadline:
+        if first_up is None and (asked is None or time.monotonic() - asked >= 20):
+            asked = time.monotonic()
+            now = parse_ip(pop_console_run(serial, CONSOLE_ADDRESS_SH, 10) or '')
+            if now:
+                said = True
+                if now != host:
+                    note('the Pop has another address now: %s' % now)
+                    host = now
+        if not said:
+            time.sleep(5)
+            continue
         try:
             with socket.create_connection((host, 6053), timeout=3):
                 if first_up is None:
@@ -3754,13 +3938,17 @@ def wait_healthy_production(serial, host, expected_release, keep_key, timeout_s=
                             and kv.get('BSTATE', '').strip() == 'good'
                             and kv.get('TRIES', '').strip() == '0 healthy'
                             and kv.get('REL', '').strip() == expected_release):
-                        return
+                        return host
                     fail('Pop booted slot=%r state=%r tries=%r release=%r (expected slot b, good, '
                          '0 healthy, %r)'
                          % (kv.get('SLOT'), kv.get('BSTATE'), kv.get('TRIES'), kv.get('REL'), expected_release))
         except OSError:
             first_up = None
         time.sleep(5)
+    if not said:
+        fail('the Pop did not say a network address over its USB console (%s:%s), so TECHO5 on it was not '
+             'confirmed (key saved in %s); check the cable and the Wi-Fi, then `slotctl status` on the unit'
+             % (CONSOLE_POP[0], CONSOLE_POP[1], keep_key))
     fail('TECHO5 did not stay up on %s:6053 through the 105-second commit window (key saved in %s)'
          % (host, keep_key))
 
@@ -3787,6 +3975,7 @@ def parse_args(argv=None):
                     help='folder where per-unit flash backups (<backups>/<serial>/) are kept')
     ap.add_argument('--name', help='device name in Home Assistant (default: asked, "Echo Pop")')
     ap.add_argument('--wifi', help='WPA2-PSK Wi-Fi SSID (needed whenever the read-only or rescue kernel runs)')
+    ap.add_argument('--wifi-from', metavar='ADDRESS', help=WIFI_FROM_HELP)
     ap.add_argument('--wifi-passphrase-file',
                     help='file holding the Wi-Fi passphrase (default: asked at the terminal)')
     ap.add_argument('--key-file',
@@ -3798,6 +3987,10 @@ def parse_args(argv=None):
                     help='unmap userdata and system_b (also scrubs /data secrets before --restore)')
     ap.add_argument('--force', action='store_true',
                     help='skip interactive confirmation in non-interactive runs')
+    ap.add_argument('--flash-boot', action='store_true',
+                    help='boot the read-only kernel from slot B instead of `fastboot boot`; needed on units '
+                         'where an unsigned RAM FIT resets the SoC after 5 s, such as those with stock '
+                         'U-Boot 2019.04-g0a0a16d (full install, --backup-only, and --select-a)')
 
     ap.add_argument('--adb', default='adb', help='adb to look for a rooted Fire OS with (path b)')
     ap.add_argument('--untested-route', action='store_true',
@@ -3828,18 +4021,19 @@ def main(argv=None):
     """run(), then the one shareable 'result:' line for the outcome, also when it fails (--check-pop has its
     own shareable output and no result line)."""
     _OUTCOME[0] = None
+    _STAGED[0] = False
     argv_list = list(argv) if argv is not None else sys.argv[1:]
     if '--check-pop' in argv_list:
         return run(argv)
     try:
         run(argv)
-    except techo5lib.Fail:
-        print('result: ' + RESULTS[_OUTCOME[0] or 'other'], flush=True)
-        raise
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except Exception:
-        print('result: ' + RESULTS['other'], flush=True)
+    except BaseException as e:
+        if _STAGED[0] and '--select-a --flash-boot' not in str(e):
+            note(STAGED_HINT)
+        if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            raise
+        key = (_OUTCOME[0] or 'other') if isinstance(e, techo5lib.Fail) else 'other'
+        print('result: ' + RESULTS[key], flush=True)
         raise
     print('result: ' + RESULTS[_OUTCOME[0] or 'finished'], flush=True)
 
@@ -3891,6 +4085,8 @@ def run(argv=None):
         fail('firebreak could not be loaded (%s)' % e)
 
     is_install = not (a.dry_run or a.backup_only or a.update_kernel or a.select_a or a.restore)
+    if a.flash_boot and not (is_install or a.backup_only or a.select_a):
+        fail('--flash-boot is only valid with a full install, --backup-only, or --select-a')
     if a.wipe_userdata and not (is_install or a.restore):
         fail('--wipe-userdata is only valid with a full install or --restore')
 
@@ -3923,6 +4119,8 @@ def run(argv=None):
         fail('the unlocked fastboot did not report version-bootloader; nothing was written')
     if path in ('a', 'b'):
         untested_route_gate(a, path)
+    if a.flash_boot and path != 'c':
+        fail('--flash-boot is only valid on path (c) (the USB route)')
 
     need_exes = ['aarch64-linux-gnu-as', 'aarch64-linux-gnu-objcopy', 'aarch64-linux-gnu-gcc']
     if not a.dry_run:
@@ -3933,7 +4131,8 @@ def run(argv=None):
     if not a.dry_run and path != 'b':
         check_fastboot_version('fastboot')
 
-    if not a.dry_run and not a.ro_fit and path != 'b':
+    select_a_flash = a.select_a and a.flash_boot
+    if not a.dry_run and not a.ro_fit and path != 'b' and not select_a_flash:
         fail('--ro-fit is required whenever a unit is touched through fastboot (mandatory read-only backup '
              'and verification)')
     if (is_install or a.update_kernel) and not a.boot_fit:
@@ -3942,9 +4141,10 @@ def run(argv=None):
         fail('--rootfs is required for installation (build-dot-rootfs.py --board churro)')
 
     pubkey = name = wpa_block = None
-    if not a.dry_run:
+    if not a.dry_run and not select_a_flash:
+        take_wifi_from(a)
         if not a.wifi:
-            fail('--wifi is required: backup and read-only flash verification stream over RAM-only Wi-Fi SSH')
+            fail('--wifi or --wifi-from is required: backup and read-only flash verification stream over RAM-only Wi-Fi SSH')
         if not a.ssh_key:
             fail('--ssh-key is required')
         pubkey = read_pubkey(a.ssh_key)
@@ -3954,7 +4154,9 @@ def run(argv=None):
         if not a.identity or not os.path.isfile(a.identity):
             fail('SSH private key not found; pass --identity')
         check_ssh_identity(a.identity, pubkey)
-        if a.wifi_passphrase_file:
+        if a.wifi_copied:
+            wpa_block = wpa_network_block(a.wifi_copied)
+        elif a.wifi_passphrase_file:
             with open(os.path.expanduser(a.wifi_passphrase_file)) as pf:
                 pw = pf.read().rstrip('\r\n')
             wpa_block = wpa_network_block(wifi_conf(a.wifi, pw))
@@ -3970,18 +4172,21 @@ def run(argv=None):
                 fail('the name cannot hold control characters')
         check_serial_access()
         if is_install:
-            confirm(
-                a.force,
-                [
-                    'Installing TECHO5 writes slot B (boot_b, tee2, uboot_b, misc) and erases',
-                    'userdata and system_b to format clean A/B UBIFS root filesystem slots.',
-                    'Slot A Fire OS (mtd0..mtd6, uboot_a, tee1, boot_a, system_a) is left untouched.',
-                    'Chosen: ' + PATH_TEXT[path] + '.',
-                    'The pre-write backup covers mtd0..mtd6 and the 13 bootloader/firmware/identity',
-                    'UBI volumes; it does NOT back up userdata or system_b.',
-                ],
-                word='ERASE',
-            )
+            install_lines = [
+                'Installing TECHO5 writes slot B (boot_b, tee2, uboot_b, misc) and erases',
+                'userdata and system_b to format clean A/B UBIFS root filesystem slots.',
+                'Slot A Fire OS (mtd0..mtd6, uboot_a, tee1, boot_a, system_a) is left untouched.',
+                'Chosen: ' + PATH_TEXT[path] + '.',
+                'The pre-write backup covers mtd0..mtd6 and the 13 bootloader/firmware/identity',
+                'UBI volumes; it does NOT back up userdata or system_b.',
+            ]
+            if a.flash_boot:
+                install_lines += [
+                    '--flash-boot stages the read-only kernel, uboot_b, and the slot-B misc record',
+                    'before the backup, so the backup records those staged images, not stock',
+                    'Fire OS slot B; slot A stays stock, and --select-a --flash-boot starts Fire OS again.',
+                ]
+            confirm(a.force, install_lines, word='ERASE')
         elif a.restore:
             restore_lines = [
                 'Restoring writes misc (slot A first), tee2, boot_b, and uboot_b from <backups>/<serial>/.',
@@ -3992,6 +4197,26 @@ def run(argv=None):
                 restore_lines.append('userdata and system_b are NOT erased unless --wipe-userdata is also passed '
                                      '(TECHO5 Wi-Fi/SSH/Home Assistant files on userdata remain until wiped).')
             confirm(a.force, restore_lines, word='RESTORE')
+        elif a.backup_only and a.flash_boot:
+            confirm(
+                a.force,
+                [
+                    '--backup-only --flash-boot stages the read-only kernel in slot B (boot_b, uboot_b,',
+                    'and slot-B misc) before taking the backup, then returns misc to slot A at the end.',
+                    'Slot A Fire OS (mtd0..mtd6, uboot_a, tee1, boot_a, system_a) is left untouched.',
+                ],
+                word='STAGE',
+            )
+    elif select_a_flash and not a.dry_run:
+        confirm(
+            a.force,
+            [
+                '--select-a --flash-boot writes slot-A misc via the RAM access loader so the next',
+                'power-on boots stock Fire OS. Slot A itself is untouched; boot_b and uboot_b remain',
+                'in slot B.',
+            ],
+            word='SELECT_A',
+        )
 
     ensure_private_dir(a.work)
     img_dir = os.path.join(a.work, 'img')
@@ -4025,11 +4250,12 @@ def run(argv=None):
 
     ro_host_priv, ro_host_pub = make_dropbear_ed25519_host_key()
 
-    step('2. read-only RAM boot and mandatory flash backup check')
+    step('2. read-only boot and mandatory flash backup check')
     window_access = None
     if path == 'c':
         # Only a serial fastboot itself reported is pinned: adb's spelling of it may differ.
         loader = RamLoader('fastboot', expected_serial=det['serial'] if det['facts'] else None)
+        loader.allow_no_bis = a.flash_boot
         got = loader.load(access_8349, ver_8349, detect=True)
         if got != 'access-loader':
             det = detection(got, serial=loader.serial, facts=loader.last_facts)
@@ -4052,21 +4278,77 @@ def run(argv=None):
         loader.verify_session(det['facts']['version-bootloader'])
         note("Pop's own unlocked fastboot (%s)" % loader.expected_version)
     serial = loader.serial
+    if select_a_flash:
+        if path != 'c':
+            fail('--flash-boot is only valid on path (c) (the USB route); nothing was written')
+        bdir_opt = os.path.join(a.backups, serial)
+        misc_img = None
+        sums_opt = backup_complete(bdir_opt) if os.path.isdir(bdir_opt) else None
+        if sums_opt is not None:
+            misc_path = os.path.join(bdir_opt, 'misc.img')
+            try:
+                if os.path.isfile(misc_path) and not os.path.islink(misc_path):
+                    raw_misc = pathlib.Path(misc_path).read_bytes()
+                    if sha(raw_misc) == sums_opt.get('misc.img'):
+                        misc_img = build_misc_image('a', raw_misc)
+            except (OSError, techo5lib.Fail) as e:
+                note('verified backup misc.img could not be reused (%s); using built slot-A misc' % mask_serial(str(e), serial))
+                misc_img = None
+        if misc_img is None:
+            misc_img = build_misc_image('a')
+        loader.flash('misc', misc_img)
+        loader.reboot()
+        step('slot A selected: power-cycle the Pop if needed and it boots stock Fire OS')
+        set_outcome('finished')
+        return
+
     priv_dir = unit_private_dir(a.work, serial)
     if a.restore:
         verify_stock_restore_set(fit_mod, sig_mod, os.path.join(a.backups, serial), serial)
 
-    loader.boot_ram_fit(a.ro_fit)
-    ro_ip, ro_known = start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, ro_host_priv, ro_host_pub)
+    bdir_pre = os.path.join(a.backups, serial)
+    staged_meta = None
+    if a.flash_boot:
+        if path != 'c':
+            fail('--flash-boot is only valid on path (c) (the USB route); did not stage')
+        if os.path.lexists(bdir_pre):
+            if not os.path.isdir(bdir_pre) or os.listdir(bdir_pre):
+                if backup_complete(bdir_pre) is None:
+                    fail('backup folder %s already exists but is incomplete or failed SHA256SUMS verification; '
+                         'move it aside rather than overwriting partial originals (nothing was written)'
+                         % mask_serial(bdir_pre, serial))
+        note('staging the read-only kernel in slot B; slot A is not touched')
+        staged_meta = stage_ro_kernel_in_slot_b(loader, a.ro_fit, techo5b_8349)
+        note('slot B boots the read-only kernel from flash; waiting for it on USB (%s:%s)' % CONSOLE_POP)
+    else:
+        loader.boot_ram_fit(a.ro_fit)
     current_misc = []
-    bdir, backup_sums, live_misc_rec = back_up_unit_ro(
-        ro_ip, a.identity, ro_known, serial, a.backups, require_existing_stock=a.restore,
-        allow_misc_drift=True, current_misc_out=current_misc,
-    )
+    try:
+        ro_ip, ro_known = start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, ro_host_priv, ro_host_pub)
+        bdir, backup_sums, live_misc_rec = back_up_unit_ro(
+            ro_ip, a.identity, ro_known, serial, a.backups, require_existing_stock=a.restore,
+            allow_misc_drift=True, current_misc_out=current_misc, staged_meta=staged_meta,
+        )
+    except techo5lib.Fail as e:
+        if a.flash_boot:
+            fail('%s (slot B was staged; run --select-a --flash-boot to return misc to slot A)' % e)
+        raise
 
     if a.backup_only:
-        step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
-        set_outcome('backup-done')
+        if a.flash_boot:
+            step('2b. returning misc to slot A so the Pop boots Fire OS again')
+            ret_loader = RamLoader('fastboot', expected_serial=serial)
+            ret_loader.allow_no_bis = True
+            ret_loader.load(access_8349, ver_8349)
+            ret_loader.flash('misc', build_misc_image('a'))
+            _STAGED[0] = False
+            ret_loader.reboot()
+            step('backup complete in %s (boot_b and uboot_b were staged; misc is back on slot A for Fire OS)'
+                 % mask_serial(bdir, serial))
+            set_outcome('backup-done-staged')
+        else:
+            step('backup complete in %s; nothing was written to flash' % mask_serial(bdir, serial))
+            set_outcome('backup-done')
         return
     if path != 'c':
         # Every mode, before anything that writes or wipes: only the factory boot chain.
@@ -4114,8 +4396,17 @@ def run(argv=None):
         unit_build, unit_ver, unit_access, unit_techo5b = build_loaders_from_bytes(
             fit_mod, img_mod, sig_mod, unit_uboot_a, unit_bl2, el3_stub
         )
-        note("unit's stock uboot_a is build %s (%s); built matched access (%s) and techo5b (%s)"
-             % (unit_build, unit_ver, sha(unit_access)[:16], sha(unit_techo5b)[:16]))
+        if a.flash_boot:
+            # This run already wrote slot B through the 8349 access loader, and the Pop started from the 8349
+            # techo5b. A Pop can need --flash-boot with a factory 2023 uboot_a (techo5-dot#216): the access
+            # loader built from that does not run its settings there, and without its marker it can't be told
+            # from Amazon's own U-Boot. So both loaders stay the ones this Pop has just run.
+            unit_ver, unit_access, unit_techo5b = ver_8349, access_8349, techo5b_8349
+            note("unit's stock uboot_a is build %s; going on with the 8349 loaders that started slot B: "
+                 "access (%s) and techo5b (%s)" % (unit_build, sha(unit_access)[:16], sha(unit_techo5b)[:16]))
+        else:
+            note("unit's stock uboot_a is build %s (%s); built matched access (%s) and techo5b (%s)"
+                 % (unit_build, unit_ver, sha(unit_access)[:16], sha(unit_techo5b)[:16]))
 
     t5conf_path = None
     host_priv = host_pub = None
@@ -4155,17 +4446,32 @@ def run(argv=None):
         t5conf_path = write_private_exclusive(priv_dir, 'tee2-t5conf.img', t5conf_img)
         misc_b = build_misc_image('b', unit_misc)
         misc_rec = misc_b[0x360:0x368].hex()
-        flash_plan = [
-            ('boot_b', a.boot_fit),
-            ('tee2', t5conf_path),
-            ('uboot_b', unit_techo5b),
-            ('misc', misc_b),
-        ]
+        if a.flash_boot:
+            # Staging left misc selecting slot B; flip misc back to slot A before rewriting
+            # slot B so power loss mid-write leaves the Pop booting untouched stock slot A.
+            misc_a = build_misc_image('a', unit_misc)
+            flash_plan = [
+                ('misc', misc_a),
+                ('boot_b', a.boot_fit),
+                ('tee2', t5conf_path),
+                ('uboot_b', unit_techo5b),
+                ('misc', misc_b),
+            ]
+        else:
+            flash_plan = [
+                ('boot_b', a.boot_fit),
+                ('tee2', t5conf_path),
+                ('uboot_b', unit_techo5b),
+                ('misc', misc_b),
+            ]
 
+    rescue_ip = rescue_known = None
     try:
         if path == 'c':
-            step('3. flashing %s via unit-matched RAM access loader' % ', '.join(v for v, _ in flash_plan))
+            step('3. flashing %s via %s RAM access loader' % (', '.join(v for v, _ in flash_plan),
+                                                              'the same' if a.flash_boot else 'unit-matched'))
             flash_loader = RamLoader('fastboot', expected_serial=serial)
+            flash_loader.allow_no_bis = a.flash_boot
             flash_loader.load(unit_access, unit_ver)
         else:
             step("3. flashing %s via the Pop's own unlocked fastboot" % ', '.join(v for v, _ in flash_plan))
@@ -4180,18 +4486,27 @@ def run(argv=None):
         for vol, src in first:
             written_meta[vol] = flash_loader.flash(vol, src)
 
-        step('4. mandatory read-only flash readback verification (before first flash boot)')
-        flash_loader.boot_ram_fit(a.ro_fit)
-        ro_ip2, ro_known2 = start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, ro_host_priv, ro_host_pub)
-        first_check = dict(written_meta)
-        if misc_after:
-            # misc as it must still be before it is written: the unit's misc with the record read at the
-            # backup, checked whole, as path (b) does.
-            expected_misc = bytearray(unit_misc)
-            expected_misc[0x360:0x368] = bytes.fromhex(live_misc_rec)
-            first_check['misc'] = (VOLMAX['misc'], sha(bytes(expected_misc)))
-        verify_written_ro(ro_ip2, a.identity, ro_known2, serial, backup_sums,
-                          live_misc_rec if misc_after else misc_rec, first_check)
+        if a.flash_boot:
+            step('4. first slot-B flash boot and readback verification in the TECHO5 rescue')
+            flash_loader.reboot()
+            rescue_ip, rescue_known = wait_flash_rescue_ssh(
+                serial, priv_dir, a.identity, host_pub, explicit_host=a.host, fallback_ip=ro_ip
+            )
+            verify_written_flash(rescue_ip, a.identity, rescue_known, serial,
+                                 backup_sums, misc_rec, written_meta)
+        else:
+            step('4. mandatory read-only flash readback verification (before first flash boot)')
+            flash_loader.boot_ram_fit(a.ro_fit)
+            ro_ip2, ro_known2 = start_ro_bench_ssh(serial, priv_dir, wpa_block, pubkey, ro_host_priv, ro_host_pub)
+            first_check = dict(written_meta)
+            if misc_after:
+                # misc as it must still be before it is written: the unit's misc with the record read at the
+                # backup, checked whole, as path (b) does.
+                expected_misc = bytearray(unit_misc)
+                expected_misc[0x360:0x368] = bytes.fromhex(live_misc_rec)
+                first_check['misc'] = (VOLMAX['misc'], sha(bytes(expected_misc)))
+            verify_written_ro(ro_ip2, a.identity, ro_known2, serial, backup_sums,
+                              live_misc_rec if misc_after else misc_rec, first_check)
         if misc_after:
             step("4b. writing misc last through the Pop's own unlocked fastboot, then the same read-back")
             misc_loader = UnitFastboot('fastboot', expected_serial=serial)
@@ -4221,24 +4536,33 @@ def run(argv=None):
         return
 
     step('5. flash rescue, A/B UBIFS volumes, and dual-slot root filesystem install')
-    if interactive():
-        input("   Readback verified. Power-cycle the Pop now to boot slot B behind BL31, then press Enter: ")
+    if rescue_ip is None:
+        if interactive():
+            input("   Readback verified. Power-cycle the Pop now to boot slot B behind BL31, then press Enter: ")
+        else:
+            note('power-cycle the Pop now so BL2 boots slot B (RAM boots carry no BL31 for PSCI reset)')
+        fallback = ro_ip2
+        rescue = None
     else:
-        note('power-cycle the Pop now so BL2 boots slot B (RAM boots carry no BL31 for PSCI reset)')
-    finish_install(a, serial, priv_dir, host_priv, host_pub, ro_ip2, ubiwipe_bin, wpa_block, pubkey, name,
-                   expected_release)
+        fallback = rescue_ip
+        rescue = (rescue_ip, rescue_known)
+    finish_install(a, serial, priv_dir, host_priv, host_pub, fallback, ubiwipe_bin, wpa_block, pubkey, name,
+                   expected_release, rescue=rescue)
 
 
 def finish_install(a, serial, priv_dir, host_priv, host_pub, fallback_ip, ubiwipe_bin, wpa_block, pubkey, name,
-                   expected_release):
+                   expected_release, rescue=None):
     """From the first flash boot of slot B: rescue over SSH, both root filesystem slots, healthy commit."""
-    rescue_ip, rescue_known = wait_flash_rescue_ssh(
-        serial, priv_dir, a.identity, host_pub, explicit_host=a.host, fallback_ip=fallback_ip
-    )
+    if rescue is None:
+        rescue_ip, rescue_known = wait_flash_rescue_ssh(
+            serial, priv_dir, a.identity, host_pub, explicit_host=a.host, fallback_ip=fallback_ip
+        )
+    else:
+        rescue_ip, rescue_known = rescue
     final_ip, keep_key = provision_rescue_and_slots(
         a, serial, priv_dir, rescue_ip, rescue_known, ubiwipe_bin, wpa_block, pubkey, host_priv, name
     )
-    wait_healthy_production(serial, final_ip, expected_release, keep_key)
+    final_ip = wait_healthy_production(serial, final_ip, expected_release, keep_key)
     step('done: healthy at %s (both slots a and b verified)' % final_ip)
     set_outcome('finished')
     print(mask_home('   Add it to Home Assistant: Settings > Devices & services > ESPHome, host %s, port 6053,\n'

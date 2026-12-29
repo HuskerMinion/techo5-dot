@@ -179,6 +179,7 @@ class Unit:
         if open(self.boot + '/extlinux/extlinux.conf', 'rb').read() == b'legacy':
             return '' if all(os.path.exists(self.boot + '/' + f) for f in
                              ('Image.gz', 'initramfs.gz', 'dtbs/mediatek/mt8516-amazon-lidar.dtb')) else None
+        # The fixed one: slot a, then, as U-Boot's handle_pxe_menu tries the labels it has not tried, slot b.
         return next((s for s in 'ab' if self.whole(s)), None)
 
 
@@ -258,6 +259,21 @@ class Lidar(unittest.TestCase):
         before = open(u.misc, 'rb').read()
         self.refused(u, u.ctl('a', 'install', u.tar('v2')), 'saved environment')
         self.assertEqual(open(u.misc, 'rb').read(), before)
+
+    def test_no_slot_chosen_while_b_runs(self):
+        """The running slot is named before the other one is touched, so no cut leaves U-Boot to try slot a first."""
+        def chosen_none():
+            u = self.committed()
+            u.write_misc(env_copy(DEFAULT_ENV, 1), b'\xff' * SIZE)
+            return u
+        u = chosen_none()
+        self.ok(u.ctl('b', 'install', u.tar('v3')))
+        for at in range(1, u.writes() + 1):
+            c = chosen_none()
+            c.ctl('b', 'install', c.tar('v3'), at=at, how='before')
+            if not c.whole('a') or c.state('a') != 'good':
+                self.assertIn(c.env().get('t5_slot'), ('a', 'b') if c.whole('a') else ('b',), at)
+        self.assertEqual(u.start(), 'a')
 
     def test_flag_wraps(self):
         u = self.unit()

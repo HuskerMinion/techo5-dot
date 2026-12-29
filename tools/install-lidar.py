@@ -928,7 +928,8 @@ def get_images(a):
             with gzip.open(system, 'rb') as src, open(out + '.new', 'wb') as dst:
                 shutil.copyfileobj(src, dst, 1 << 20)
         except (OSError, EOFError, zlib.error) as e:
-            os.remove(out + '.new')
+            if os.path.exists(out + '.new'):
+                os.remove(out + '.new')
             fail('%s does not unpack: %s' % (system, e))
         os.replace(out + '.new', out)
         system = out
@@ -997,7 +998,7 @@ def install(a, unit):
     make_backup(a, unit)
     state, console = load_state(a.work), LidarConsole()
     if {k: state.get(k) for k in sums} == sums:
-        note('this version is on the Echo already. Waiting up to 3 minutes for it to answer over USB. If the Echo is\n'
+        note('this version is on the Echo already. Waiting up to two and a half minutes for it to answer over USB. If the Echo is\n'
              '   off or in fastboot, unplug its power and plug it back in, with no button held')
         if running(console):
             note('it runs; going on with its settings. Nothing is erased')

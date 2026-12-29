@@ -136,6 +136,7 @@ env_get() { bx sed -n "s/^$1=//p" "$W/env" | bx head -n 1; }
 # written when nothing changes.
 env_set() {
 	(
+		mkdir -p "${ENV_LOCK%/*}" # a unit from before the slots may not have it
 		exec 8>> "$ENV_LOCK" || exit 1
 		bx flock -x 8 || exit 1
 		env_load || exit 1
@@ -222,8 +223,9 @@ cmd_install() {
 	[ $((free + ${held:-0})) -ge $need ] ||
 		die "not enough room for slot $T: $(((free + ${held:-0}) / 1024)) MB, needs $((need / 1024)) MB; nothing was changed"
 
-	# Nothing may lead U-Boot to the slot that is about to be emptied.
-	if [ "$(env_get upgrade_available)" = 1 ] || { [ -n "$(env_get t5_slot)" ] && [ "$(env_get t5_slot)" != "$B" ]; }; then
+	# Nothing may lead U-Boot to the slot that is about to be emptied. No choice at all does that too: the fixed
+	# extlinux.conf starts with slot a, and a kernel cut off half way restarts the unit over and over.
+	if [ "$(env_get upgrade_available)" = 1 ] || [ "$(env_get t5_slot)" != "$B" ]; then
 		pin "$B" || die "could not write U-Boot's environment; nothing was changed"
 	fi
 	set_state "$T" installing || die "could not write to $SLOTS"

@@ -6,6 +6,8 @@ bottom of the Dot, or in the Alexa app under the device's settings.
 You unlock the Dot and put the right Fire OS on it by hand. After that the installer does the work. You
 don't have to open the case or solder anything.
 
+On Windows? [This page](install-biscuit-windows.md) has every download and click in order.
+
 One warning first. Unlocking uses a bootloader exploit. It wipes the Dot, voids what's left of the
 warranty, and it can brick it. So use one you can live without, and never unplug it while anything is being
 written. Once it's unlocked, don't flash Fire OS 5 or an older amonet onto it to go back. That can
@@ -31,14 +33,19 @@ daemon is built on, runs on the unlocked Dot's Fire OS 6 with its own installer.
 
 On Windows, type `python` wherever this page says `python3`.
 
-Download these two files:
+Download these files:
 
-- The **amonet-biscuit release ZIP**, attached to the
+- **`amonet-biscuit-v2.0.1.zip`**, the unlock. It's attached to the first post of the
   [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-dot-2nd-gen-2016-biscuit.4761416/).
-  It holds `fastbrick.sh`, `fastbrick.bat`, `fastbrick.ps1` and `boot-root.zip`. Use this ZIP, not the bare
-  git repository.
-- The **Fire OS update file**, linked from the same thread:
+  Use this ZIP, not the bare git repository.
+- **`boot-root.zip`**, attached to the same post. You only need it for step 3.
+- **The Fire OS update file**, from
+  [FTVDB](https://ftvdb.com/echo/firmware/com.amazon.biscuit.android.os/f1678283cc18d681740410883eee3e2c-13121734532-fire-os-6-5-7-4-ns6574-7623-2026-08-03/):
   `update-kindle-biscuit_puffin-NS6574_user_7623_0013121734532.bin`
+- **On Windows, the USB driver**:
+  [kindle_fire_usb_driver.zip](https://amzndevresources.com/firetablets/kindle_fire_usb_driver.zip) from Amazon.
+  Unzip it and run the installer inside. If the Dot isn't found with it, use
+  [Google's driver](https://developer.android.com/studio/run/win-usb).
 
 Is your Dot already unlocked, on Fire OS 6, with root `adb`? With EchoLocal installed, for example? Go
 straight to [step 6](#step-6-install-techo5). Don't wipe it first, so it keeps its name and Home Assistant
@@ -51,10 +58,13 @@ R0rt1z2, and the XDA thread walks you through it.
 
 Unzip the amonet ZIP and open a terminal in that folder. Then:
 
-1. Plug the cable into your computer, not a wall adapter. The same port powers the Dot and carries USB.
-2. Hold the **Action** button while you plug the cable into the Dot. The light turns **green**.
-3. Run `fastbrick.bat` on Windows, or `./fastbrick.sh` on Linux and Mac.
-4. Check the device it found, and type `YES`.
+1. Unplug the Dot. Run `fastbrick.bat` on Windows, or `./fastbrick.sh` on Linux and Mac. It waits for the Dot.
+2. Hold the **Action** button, the one with the dot, while you plug the Dot into your computer. Don't use a wall
+   adapter: the same port powers the Dot and carries USB. The light turns **green**.
+3. Check the device it found, and type `YES`.
+
+**Don't unplug the Dot or close the window after that.** You get 10 seconds to change your mind. Stopping it later
+can brick the Dot.
 
 It ends with `Exploit most likely successful!`, and the Dot restarts into TWRP with a **white** light.
 
@@ -71,22 +81,23 @@ adb devices
 
 The Dot should be listed as `recovery`.
 
-## Step 2: Put Fire OS 6574.1 on both slots
+## Step 2: Put Fire OS 6 on both slots
 
 TECHO5's Bluetooth kernel is built for this Fire OS, and the Dot takes its Wi-Fi firmware from Fire OS's
-system partition. Use the file named here. With TWRP running:
+system partition. Use the file named here. With TWRP running, and in PowerShell if you're on Windows:
 
 ```
 adb shell twrp wipe cache
 adb shell twrp wipe data
 adb push update-kindle-biscuit_puffin-NS6574_user_7623_0013121734532.bin /sdcard/update.zip
 adb shell twrp install /sdcard/update.zip
+adb shell 's=$(bcbtool get_active); case $s in a) bcbtool set_active b;; b) bcbtool set_active a;; *) echo unexpected $s;; esac'
 adb reboot recovery
 adb shell twrp install /sdcard/update.zip
 ```
 
-After `adb reboot recovery`, wait for the white light before the last command. Installing twice puts it on
-both slots.
+The fifth command switches to the other slot, so the second install fills that one. If it says `unexpected`,
+stop and ask us. After `adb reboot recovery`, wait for the white light before the last command.
 
 **If the log says "no selinux policy bundled", stop.** The file doesn't match. Get the right one.
 
@@ -97,7 +108,7 @@ skip them, go to [step 6](#step-6-install-techo5).
 
 ## Step 3: Root it
 
-Still in TWRP, with `boot-root.zip` from the release ZIP:
+Still in TWRP, with the `boot-root.zip` you downloaded:
 
 ```
 adb push boot-root.zip /sdcard/

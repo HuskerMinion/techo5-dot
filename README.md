@@ -76,7 +76,7 @@ The Echo Dot 2nd gen, Echo 2nd gen, Echo Dot 3rd gen (2018) and Echo Input use t
 
 ### Coming from Fire OS 5
 
-TECHO5 needs Fire OS 6 first. On an Echo 2nd gen, follow [Coming from Fire OS 5](docs/install-radar.md#coming-from-fire-os-5). On an Echo Dot 2nd gen, [step 2 of its guide](docs/install-biscuit.md#step-2-put-fire-os-65741-on-both-slots) puts Fire OS 6 on.
+TECHO5 needs Fire OS 6 first. On an Echo 2nd gen, follow [Coming from Fire OS 5](docs/install-radar.md#coming-from-fire-os-5). On an Echo Dot 2nd gen, [step 2 of its guide](docs/install-biscuit.md#step-2-put-fire-os-6-on-both-slots) puts Fire OS 6 on.
 
 ### Giving it to someone else
 

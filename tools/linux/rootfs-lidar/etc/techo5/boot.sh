@@ -3,7 +3,8 @@
 # The Pop's boot.sh (churro) for the mainline kernel of github.com/LeagueRaINi/lidar-mainline: U-Boot starts
 # this system from system_b as an initramfs, so the root filesystem is in RAM and /data is a folder on that
 # partition. Fire OS stays in system_a, which is only ever mounted read-only, for the unit's own Wi-Fi
-# firmware and speaker tuning. No slots and no in-place update yet.
+# firmware and speaker tuning. TECHO5's own two slots are folders on system_b (/bootpart/boot/slots, see
+# usr/local/sbin/slotctl): U-Boot starts one, counts the starts of a new one, and goes back by itself.
 BB=/bin/busybox.static
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
@@ -64,12 +65,14 @@ mounted /config || $BB mount -t configfs configfs /config 2>/dev/null
 # 0755, not the 1777 a tmpfs gets without a mode: root's scripts and the daemon use fixed names in
 # /run (the DHCP script, pid files), and the root filesystem runs users other than root (TECHO5's
 # feature/addons).
-$BB mount -t tmpfs -o mode=0755 tmpfs /run 2>/dev/null
+# Bounded, as /var/log is below: this whole system is in memory already, and a full /run or log folder must
+# not take the rest. 128 MB: a microphone dump (echod's rawdump) writes up to 32 there and leaves 64 free.
+$BB mount -t tmpfs -o size=128m,mode=0755 tmpfs /run 2>/dev/null
 $BB chown 0:0 /run && $BB chmod 755 /run
 # /tmp and /var/tmp are memory anyone can write to: bounded, so a user other than root (an add-on) that
 # fills them cannot take the memory the daemon needs. Nothing of TECHO5's own keeps anything there.
 $BB mount -t tmpfs -o size=32m,mode=1777 tmpfs /tmp 2>/dev/null
-$BB mount -t tmpfs -o mode=0755 tmpfs /var/log 2>/dev/null
+$BB mount -t tmpfs -o size=8m,mode=0755 tmpfs /var/log 2>/dev/null
 $BB mount -t tmpfs -o size=16m,mode=1777 tmpfs /var/tmp 2>/dev/null
 [ -s /etc/hostname ] && $BB hostname -F /etc/hostname
 $BB mkdir -p /run/techo5
@@ -89,7 +92,7 @@ say "release $($BB cat /etc/techo5-release 2>/dev/null)"
 
 # --- The partitions by name, then /data: a folder on the partition this system was started from.
 part() {
-	for u in /sys/class/block/*/uevent; do
+	for u in /sys/class/block/mmcblk*p*/uevent; do
 		if $BB grep -qx "PARTNAME=$1" "$u"; then
 			d=${u%/uevent}
 			echo "/dev/${d##*/}"
@@ -97,19 +100,54 @@ part() {
 		fi
 	done
 }
+# U-Boot says which partition it was. Slot a is Fire OS's and never written; with no word from U-Boot it is b.
 slot=$($BB sed -n 's/.*lidar\.slot=\([ab]\).*/\1/p' /proc/cmdline)
-[ "$slot" = a ] && { say "started from slot a, where Fire OS belongs: not writing there"; slot=; }
+DATADEV=
 i=0
-while [ -n "$slot" ] && [ $i -lt 50 ] && [ -z "$(part system_$slot)" ]; do $BB sleep 0.2; i=$((i + 1)); done
+while [ "$slot" != a ] && [ $i -lt 50 ]; do
+	DATADEV=$(part system_b)
+	[ -n "$DATADEV" ] && break
+	$BB sleep 0.2
+	i=$((i + 1))
+done
+[ -n "$DATADEV" ] && [ ! -b "$DATADEV" ] && $BB mdev -s
 $BB mkdir -p /bootpart
-if [ -n "$slot" ] && $BB mount -t ext4 -o noatime,commit=60 "$(part system_$slot)" /bootpart; then
+mount_data() {
+	[ -n "$DATADEV" ] && $BB mount -t ext4 -o noatime,commit=60 "$DATADEV" /bootpart 2>/dev/null
+}
+# Checked before the mount, as the Echo Dot 3rd gen's userdata (lib/techo5-fsck.sh): repairs what a cut in
+# the power left, and does the full check when the quick one is not enough.
+[ -r /lib/techo5-fsck.sh ] && . /lib/techo5-fsck.sh && t5_fsck_dev "$DATADEV"
+if ! mount_data; then
+	command -v t5_fsck_dev > /dev/null && t5_fsck_dev "$DATADEV" force
+	$BB sleep 2
+	mount_data
+fi
+NODATA=
+if mounted /bootpart; then
 	$BB mkdir -p /bootpart/data
 	$BB mount --bind /bootpart/data /data
 	$BB mkdir -p /data/techo5-linux /data/techo5-store
+	if [ -L /data/techo5-linux/fsck-next-boot ]; then
+		$BB rm -f /data/techo5-linux/fsck-next-boot
+	elif [ -f /data/techo5-linux/fsck-next-boot ] && command -v e2fsck > /dev/null; then
+		$BB sync
+		if $BB umount /data && $BB umount /bootpart; then
+			t5_fsck_dev "$DATADEV" force
+			mount_data && $BB mount --bind /bootpart/data /data && $BB rm -f /data/techo5-linux/fsck-next-boot
+		fi
+	fi
+fi
+if mounted /bootpart && mounted /data; then
+	command -v t5_fsck_flush_log > /dev/null && t5_fsck_flush_log /data/techo5-linux
 	say "userdata mounted"
 else
-	say "no userdata: settings are lost at restart"
-	$BB mkdir -p /data/techo5-linux /data/techo5-store
+	# Never on with settings in memory: the unit would come up as a new one, and what is saved would be gone
+	# at the next restart. The daemon is held off (techo5-run), and the ring says so at the end of this start.
+	NODATA=1
+	: > /run/techo5/no-userdata
+	: > /run/techo5/hold
+	say "NO USERDATA: ${DATADEV:-system_b} does not mount (lidar.slot=$slot). TECHO5 is not started; the USB console has a shell"
 fi
 [ ! -L /data/techo5-linux ] && $BB chmod 700 /data/techo5-linux 2>/dev/null
 # And the logs in it are root's alone too, whatever made them before; links left there go.
@@ -117,10 +155,27 @@ for p in /data/techo5-linux/*.log*; do
 	[ -L "$p" ] && $BB rm -f "$p"
 	[ -e "$p" ] && [ ! -L "$p" ] && $BB chmod 600 "$p" 2>/dev/null
 done
-[ ! -L $STOREDIR ] && $BB chmod 700 $STOREDIR 2>/dev/null
-$BB mkdir -p $STOREDIR/techo5
-[ -e $STOREDIR/techo5/.techo5-store ] || : > $STOREDIR/techo5/.techo5-store
-mounted /store || $BB mount --bind $STOREDIR /store 2>/dev/null
+if [ -z "$NODATA" ]; then
+	[ ! -L $STOREDIR ] && $BB chmod 700 $STOREDIR 2>/dev/null
+	$BB mkdir -p $STOREDIR/techo5
+	[ -e $STOREDIR/techo5/.techo5-store ] || : > $STOREDIR/techo5/.techo5-store
+	mounted /store || $BB mount --bind $STOREDIR /store 2>/dev/null
+fi
+# The slot U-Boot started: a or b, or nothing for a system from before the slots. The daemon updates by
+# slot where the file is (TECHO5 internal/update), and finds the slots in the store as on the other Dots.
+SLOT=$($BB sed -n 's/.*techo5\.slot=\([ab]\).*/\1/p' /proc/cmdline)
+echo "$SLOT" > /run/techo5/slot
+if [ -z "$NODATA" ]; then
+	$BB mkdir -p /bootpart/boot/slots $S/slots
+	mounted $S/slots || $BB mount --bind /bootpart/boot/slots $S/slots
+fi
+TRIAL=$(/usr/local/sbin/slotctl reconcile)
+say "slot ${SLOT:-none}${TRIAL:+, on trial}"
+if [ -n "$NODATA" ] && [ -n "$TRIAL" ]; then
+	say "slot $SLOT on trial has no userdata; restarting to leave it"
+	$BB sleep 5
+	$BB reboot -f
+fi
 lock_store() {
 	local p
 	for p in $S/slots/*.state; do
@@ -158,21 +213,31 @@ t5_boot_reason() {
 		echo panic
 		return
 	fi
-	case " $($BB cat /proc/cmdline) " in
-	*" androidboot.bootreason=kernel_panic "* | *" boot_reason=8 "*) echo panic ;;
-	*" androidboot.bootreason=wdt"* | *" boot_reason=3 "* | *" boot_reason=4 "* | *" boot_reason=9 "* | *" boot_reason=10 "*) echo watchdog ;;
-	*" androidboot.bootreason=power_key "* | *" androidboot.bootreason=usb "* | *" boot_reason=0 "* | *" boot_reason=1 "*) echo power ;;
-	*) echo unknown ;;
-	esac
+	# U-Boot passes no reason on. The kernel's log of the start before is in memory: it is still there after
+	# a restart nobody asked for (the watchdog), and gone when the power was.
+	if $BB ls /sys/fs/pstore/console-* >/dev/null 2>&1; then echo watchdog; else echo power; fi
 }
 $BB mount -t pstore pstore /sys/fs/pstore 2>/dev/null
-t5_boot_reason > /run/techo5/boot-reason
-if [ -d /data/techo5-linux ] && [ -d /sys/fs/pstore ]; then
+if [ -d /sys/module/ramoops ]; then t5_boot_reason; else echo unknown; fi > /run/techo5/boot-reason
+# What a crash left is kept, the newest eight files of it. After a restart on purpose there is only that
+# start's plain log, which is not worth the flash. Numbered, as the clock is not set yet.
+if [ -d /sys/fs/pstore ]; then
+	why=$($BB cat /run/techo5/boot-reason)
+	n=$($BB ls /data/techo5-linux/crash 2>/dev/null | $BB sed -n 's/^\([0-9][0-9]*\)-.*/\1/p' | $BB sort -n | $BB tail -n 1)
+	n=$((${n:-0} + 1))
 	for f in /sys/fs/pstore/*; do
 		[ -e "$f" ] || continue
-		$BB mkdir -p /data/techo5-linux/crash
-		$BB cp "$f" "/data/techo5-linux/crash/$($BB date +%Y%m%d-%H%M%S)-${f##*/}" 2>/dev/null &&
-			say "kernel crash record kept: ${f##*/}" && $BB rm -f "$f"
+		case "$why" in panic | watchdog)
+			[ -d /data/techo5-linux ] || continue
+			$BB mkdir -p /data/techo5-linux/crash
+			$BB cp "$f" "/data/techo5-linux/crash/$n-${f##*/}" 2>/dev/null || continue
+			say "kernel crash record kept: ${f##*/}"
+			;;
+		esac
+		$BB rm -f "$f"
+	done
+	$BB ls /data/techo5-linux/crash 2>/dev/null | $BB sort -rn | $BB tail -n +9 | while read -r f; do
+		$BB rm -f "/data/techo5-linux/crash/${f:?}"
 	done
 fi
 if [ -d /usr/share/techo5/models ] && [ -d /data/misc/echolocal ]; then
@@ -186,35 +251,62 @@ if [ -d /usr/share/techo5/models ] && [ -d /data/misc/echolocal ]; then
 	[ $n -gt 0 ] && say "wake word models: $n files added from the image"
 fi
 
+# A slot on trial that hangs before it is ready restarts instead of waiting for someone to pull the plug, so
+# its starts are used up and U-Boot goes back (as on the Echo Dot 5th gen). busybox init holds a reboot
+# back until this script has ended, so it goes to the kernel directly. Never for a good slot, and not
+# while someone holds the daemon off (/run/techo5/hold).
+READY_DEADLINE=600
+if [ -n "$TRIAL" ]; then
+	(
+		$BB sleep $READY_DEADLINE
+		[ -e /run/techo5/ready ] && exit 0
+		[ -e /run/techo5/hold ] && { say "slot $SLOT on trial not ready; held for maintenance, not restarting"; exit 0; }
+		say "slot $SLOT on trial not ready after ${READY_DEADLINE}s; restarting to leave it"
+		[ -d /data/techo5-linux ] && echo recovery > /data/techo5-linux/restart-reason
+		$BB sync
+		$BB sleep 2
+		$BB reboot -f
+	) < /dev/null &
+fi
+
 # --- The loopback (AirPlay 2's receiver and nqptp talk over it), then inbound closed except what the
 # Dot serves, before any network exists.
 $BB ip link set lo up 2>/dev/null
-/usr/local/sbin/techo5-firewall 2>&1 | while read -r l; do say "$l"; done
+if ! /usr/local/sbin/techo5-firewall > /run/techo5/firewall.log 2>&1; then
+	: > /run/techo5/firewall-failed
+	say "FIREWALL FAILED: inbound is not closed"
+fi
+while read -r l; do say "$l"; done < /run/techo5/firewall.log
 
-# --- USB: a serial console (etc/inittab) and a network link, built from configfs.
+# --- USB: a serial console (etc/inittab), as the Pop has, built from configfs. No network link: the firewall
+# is for Wi-Fi.
 g=/config/usb_gadget/lidar
 if [ -d /config/usb_gadget ] && [ -n "$($BB ls /sys/class/udc 2>/dev/null)" ]; then
-	$BB mkdir -p $g/strings/0x409 $g/configs/c.1 $g/functions/acm.usb0 $g/functions/ncm.usb0
+	$BB mkdir -p $g/strings/0x409 $g/configs/c.1 $g/functions/acm.usb0
 	echo 0x1d6b > $g/idVendor
 	echo 0x0104 > $g/idProduct
 	echo TECHO5 > $g/strings/0x409/manufacturer
 	echo "TECHO5 Echo Plus 2" > $g/strings/0x409/product
 	$BB ln -s $g/functions/acm.usb0 $g/configs/c.1/
-	$BB ln -s $g/functions/ncm.usb0 $g/configs/c.1/
 	$BB ls /sys/class/udc | $BB head -n1 > $g/UDC
+	$BB mdev -s
 fi
-say "usb console $([ -e /sys/class/tty/ttyGS0 ] && echo up || echo missing)"
+say "usb console $([ -e /dev/ttyGS0 ] && echo up || echo missing)"
 
 # --- From Fire OS on system_a, read-only, at every start: the Wi-Fi firmware of this unit and Amazon's
 # speaker tuning. Both stay in RAM.
 $BB mkdir -p /run/fireos /vendor/etc/audio-algorithms
-a=$(part system_a)
+a=
+i=0
+while [ $i -lt 25 ]; do a=$(part system_a); [ -n "$a" ] && break; $BB sleep 0.2; i=$((i + 1)); done
 if [ -n "$a" ] && $BB mount -t ext4 -o ro,noload "$a" /run/fireos; then
 	for f in WIFI_RAM_CODE_MT7668.bin WIFI_RAM_CODE2_SDIO_MT7668.bin EEPROM_MT7668.bin TxPwrLimit_MT76x8.dat wifi.cfg; do
 		p=/run/fireos/system/vendor/firmware/$f
 		[ -f "$p" ] && [ ! -L "$p" ] && $BB cp "$p" /lib/firmware/
 	done
-	$BB cp /run/fireos/system/vendor/etc/audio-algorithms/* /vendor/etc/audio-algorithms/ 2>/dev/null
+	for p in /run/fireos/system/vendor/etc/audio-algorithms/*; do
+		[ -f "$p" ] && [ ! -L "$p" ] && $BB cp "$p" /vendor/etc/audio-algorithms/
+	done
 	# Amazon's Zigbee firmware for the radio, to load it back after Thread (echod's feature/zigbee).
 	p=/run/fireos/system/vendor/firmware/silabs/xncp-fw.gbl
 	[ -f "$p" ] && [ ! -L "$p" ] && $BB mkdir -p /run/techo5/radio && $BB cp "$p" /run/techo5/radio/zigbee.gbl
@@ -298,8 +390,49 @@ fi
 
 # --- Everything the daemon needs is there: let it start (techo5-run waits on this).
 $BB touch /run/techo5/ready
+[ -z "$NODATA" ] || for f in /sys/class/leds/ring*:red/brightness; do [ -w "$f" ] && echo 60 > "$f"; done
 say "ready at $($BB date)"
 [ -w /proc/sys/kernel/printk_devkmsg ] && echo ratelimit > /proc/sys/kernel/printk_devkmsg
+
+# A boot is healthy once the daemon has stayed up for a while: then a slot on trial is confirmed, which
+# ends U-Boot's count. If it is not, SSH is started here with the keys on userdata, for a look.
+(
+	$BB sleep 60
+	healthy=
+	n=0
+	while [ $n -lt 5 ]; do
+		p1=$($BB pidof echod)
+		$BB sleep 30
+		p2=$($BB pidof echod)
+		if [ -n "$p1" ] && [ "$p1" = "$p2" ]; then healthy=1; break; fi
+		n=$((n + 1))
+	done
+	if [ -n "$healthy" ]; then
+		/usr/local/sbin/slotctl commit > /dev/kmsg 2>&1 &&
+			echo "techo5-lidar boot: healthy; slot committed" > /dev/kmsg
+		# The file system is as large as the image it was installed with: let it have the whole partition. Once;
+		# nothing is written when it has it already.
+		/usr/local/bin/echod ext4fs grow /bootpart "$DATADEV" > /dev/kmsg 2>&1
+		exit
+	fi
+	if ! $BB pidof dropbear > /dev/null && [ -s $KEYS/authorized_keys ]; then
+		[ -s $HOSTKEYS/dropbear_ed25519_host_key ] ||
+			/usr/bin/dropbearkey -t ed25519 -f $HOSTKEYS/dropbear_ed25519_host_key > /dev/null 2>&1
+		/usr/sbin/dropbear -s -p 22 -r $HOSTKEYS/dropbear_ed25519_host_key 2>/dev/null &&
+			echo "techo5-lidar boot: the daemon is not staying up; ssh started for a look" > /dev/kmsg
+	fi
+	if [ -z "$TRIAL" ]; then
+		echo "techo5-lidar boot: the daemon is not staying up" > /dev/kmsg
+	elif [ -e /run/techo5/hold ]; then
+		echo "techo5-lidar boot: slot $SLOT on trial never became healthy; held for maintenance, not restarting" > /dev/kmsg
+	else
+		echo "techo5-lidar boot: slot $SLOT on trial never became healthy; restarting to leave it" > /dev/kmsg
+		[ -d /data/techo5-linux ] && echo recovery > /data/techo5-linux/restart-reason
+		$BB sync
+		$BB sleep 2
+		$BB reboot
+	fi
+) &
 
 # Anything of the owner's, kept on userdata (as on the Dot 3).
 if [ -x /data/techo5-linux/rc.local ]; then

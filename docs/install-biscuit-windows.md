@@ -40,7 +40,8 @@ Make a folder called `C:\dot2`. Save all of these into it. You also need a micro
    C:\dot2\techo5-dot-main
    ```
 
-   If a folder landed one level deeper, move it up.
+   If a folder landed one level deeper, move it up. If the unlock's folder has another name, rename it to `amonet`.
+   It's the one with `fastbrick.bat` in it.
 
 4. Click Start, type **PowerShell** and open it. Run these two lines:
 
@@ -73,10 +74,11 @@ Make a folder called `C:\dot2`. Save all of these into it. You also need a micro
 
 1. Unplug the Dot.
 
-2. Start the unlock. It waits for the Dot:
+2. Go to the unlock's folder and start it. It waits for the Dot:
 
    ```
-   .\amonet\fastbrick.bat
+   cd C:\dot2\amonet
+   .\fastbrick.bat
    ```
 
 3. Hold the **Action** button (the dot). Keep holding it while you plug the Dot into your computer, straight in, with no hub.
@@ -97,9 +99,10 @@ A white ring means the Dot is in TWRP, a small recovery system. Everything from 
 
 TECHO5 borrows its Wi-Fi firmware from Fire OS. The Dot has two copies of its system, called slot a and slot b, and both need this version.
 
-1. Check that Windows sees the Dot. It should be listed as `recovery`:
+1. Go back to the main folder and check that Windows sees the Dot. It should be listed as `recovery`:
 
    ```
+   cd C:\dot2
    adb devices
    ```
 

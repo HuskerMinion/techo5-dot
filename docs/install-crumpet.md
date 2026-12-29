@@ -18,7 +18,8 @@ it again to start over.
 
 - The Dot unlocked with [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer), with USB
   still connected to the board's test points, and the Dot's own power adapter. If the Dot doesn't show up over
-  USB, try a USB 2.0 hub between it and the computer. That fixed it for one person.
+  USB, or the connection keeps dropping, put a USB 2.0 hub between it and the computer. That fixed it for two
+  people.
 - Get that project as `echo-mt8167-installer.zip` from its
   [Releases page](https://github.com/Devily0204/echo-mt8167-installer/releases), not with `git clone` or GitHub's
   **Code** button. Only the zip has the ready-made files that tool and ours need. It has no folder of its own, so
@@ -240,7 +241,7 @@ The installer stops when something isn't right.
 | `boot_a` has a bad block in its boot image, or part of the flash doesn't read | Nothing was written. Open an issue with what it said. |
 | This Dot starts Fire OS from slot B | Run it with `--select a`, see that Fire OS starts from slot A, off the network, and then install. |
 | `misc` doesn't say which slot starts | The same: `--select a` first. |
-| The rescue does not start on this Dot | Nothing was written. Unplug the Dot, plug it in again and run it again. |
+| The rescue does not start on this Dot, perhaps with `Handoff failed during download` or `Short exploit_transfer_1` | Nothing was written. Unplug the Dot, plug it in again and run it again. If the unlock tool says one of those two, start the Dot in fastboot again before you go on. |
 | It couldn't see how the first start went | That alone isn't a failure. Look for the Dot in Home Assistant in a few minutes. |
 
 ### A bad block in boot_b

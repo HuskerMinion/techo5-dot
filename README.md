@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="images/biscuit.png" alt="BISCUIT" width="110">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="110">&nbsp;&nbsp;<img src="images/laser.png" alt="LASER" width="110">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="110">&nbsp;&nbsp;<img src="images/crumpet.png" alt="CRUMPET" width="110">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="110">&nbsp;&nbsp;<img src="images/brownie.png" alt="BROWNIE" width="110">&nbsp;&nbsp;<img src="images/ganache.png" alt="GANACHE" width="110">&nbsp;&nbsp;<img src="images/cannoli.png" alt="CANNOLI" width="110">&nbsp;&nbsp;<img src="images/churro.png" alt="CHURRO" width="110">
+  <img src="images/biscuit.png" alt="BISCUIT" width="110">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="110">&nbsp;&nbsp;<img src="images/laser.png" alt="LASER" width="110">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="110">&nbsp;&nbsp;<img src="images/crumpet.png" alt="CRUMPET" width="110">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="110">&nbsp;&nbsp;<img src="images/lidar.png" alt="LIDAR" width="110">&nbsp;&nbsp;<img src="images/brownie.png" alt="BROWNIE" width="110">&nbsp;&nbsp;<img src="images/ganache.png" alt="GANACHE" width="110">&nbsp;&nbsp;<img src="images/cannoli.png" alt="CANNOLI" width="110">&nbsp;&nbsp;<img src="images/churro.png" alt="CHURRO" width="110">
 </p>
 
 <h1 align="center">TECHO5 Dot</h1>
@@ -34,7 +34,7 @@
 
 ---
 
-TECHO5 Dot replaces Fire OS and Alexa on ten Amazon Echo speakers (Dots, Echos, the Input and the Pop) with a small Alpine Linux system and one daemon, `echod`. Each becomes a local Home Assistant voice satellite: it hears the wake word on the device, talks to Home Assistant over its encrypted native API, and sends nothing to Amazon. It uses the internet only to check this repo for ed25519-signed updates and set its clock. It's a sibling of [TECHO5](https://github.com/HuskerMinion/techo5), which does the same for the Echo Show 5; both run the same daemon source, built per device.
+TECHO5 Dot replaces Fire OS and Alexa on eleven Amazon Echo speakers (Dots, Echos, the Echo Plus, the Input and the Pop) with a small Alpine Linux system and one daemon, `echod`. Each becomes a local Home Assistant voice satellite: it hears the wake word on the device, talks to Home Assistant over its encrypted native API, and sends nothing to Amazon. It uses the internet only to check this repo for ed25519-signed updates and set its clock. It's a sibling of [TECHO5](https://github.com/HuskerMinion/techo5), which does the same for the Echo Show 5; both run the same daemon source, built per device.
 
 TECHO5 Dot's daemon began as [EchoLocal](https://github.com/ygelfand/echolocal)'s Echo Dot 2 daemon by Yuri Gelfand (MIT), which first made the Echo Dot 2 an ESPHome-native Home Assistant satellite. It has grown a great deal since, as TECHO5's `echod`. Most of EchoLocal's original code is still in it, including the wake word engine, the audio client and the service framework. See [NOTICE](NOTICE) for the full attribution.
 
@@ -49,6 +49,7 @@ I plan to support it for a long time. Keep your backups.
 | [Echo Dot 3rd gen, 2018](#echo-dot-3rd-gen) | D9N29T | `donut` | Working on several units | [install-donut.md](docs/install-donut.md) |
 | [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on ten units; Bluetooth audio since dot-v1.0.114 | [install-crumpet.md](docs/install-crumpet.md) |
 | [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on several units | [install-cupcake.md](docs/install-cupcake.md) |
+| [Echo Plus 2nd gen](#echo-plus-2nd-gen) (2018) | L9D29R | `lidar` | New, run on one unit | [install-lidar.md](docs/install-lidar.md) |
 | [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on several units | [install-brownie.md](docs/install-brownie.md) |
 | [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on several units | [install-ganache.md](docs/install-ganache.md) |
 | [Echo 4th gen](#echo-4th-gen) (2020) | L4S3RE | `laser` | Working on three units | [install-laser.md](docs/install-laser.md) |
@@ -64,7 +65,7 @@ The Echo Dot 3rd gen with clock is a different board and isn't supported.
 - A computer with Python 3, `git` and, for most devices, `adb`. Your device's guide says which system works.
 - Home Assistant.
 
-The Dots and Echos that use `install-dot.py` need unlocking first. So do the 2019 Dot 3rd gen and the Dot 5th gen. Their guides say what to use. The Echo Dot 4th gen, Echo Dot 4th gen with clock, Echo 4th gen and Echo Pop don't need rooting first.
+The Dots and Echos that use `install-dot.py` need unlocking first. So do the 2019 Dot 3rd gen, the Echo Plus 2nd gen and the Dot 5th gen. Their guides say what to use. The Echo Dot 4th gen, Echo Dot 4th gen with clock, Echo 4th gen and Echo Pop don't need rooting first.
 
 ## Installing
 
@@ -205,6 +206,29 @@ What's different:
 - One micro-USB socket carries power and data, so there's nothing to open or solder.
 
 Install: [docs/install-cupcake.md](docs/install-cupcake.md). It needs Fire OS 6.5.7.5 first. Board: [docs/hardware-cupcake.md](docs/hardware-cupcake.md).
+
+### Echo Plus 2nd gen
+
+<img src="images/lidar.png" alt="LIDAR" width="90" align="right">
+
+The 2018 model L9D29R (`lidar`): the fabric one with a temperature sensor and a Zigbee radio. It's new, and it runs on one unit so far.
+
+What works on that unit:
+
+- The wake word, spoken replies and all seven microphones
+- Music, the light ring and the buttons
+- Wi-Fi, and the light and temperature sensors
+- The radio, for Home Assistant. ZHA connects to it for Zigbee, and an OpenThread border router did for Thread. No Zigbee or Thread device has been paired through it yet. See [its guide](https://github.com/HuskerMinion/techo5/blob/main/docs/echo-plus-2-radio.md)
+
+What doesn't yet:
+
+- Bluetooth audio, the 3.5 mm jack and the line in are in the build, but not tried.
+- The speaker pops once after each restart.
+- There's no Speaker EQ, Clearer speech, Bass or Treble, no wake word direction, and no room brightness in lux.
+
+What's different: it runs Linux 7.3 (arm64) from [lidar-mainline](https://github.com/LeagueRaINi/lidar-mainline). You unlock it first, and connect USB wires to pads on its board. Fire OS stays in slot A, because TECHO5 reads its Wi-Fi firmware and speaker tuning from there.
+
+Install: [docs/install-lidar.md](docs/install-lidar.md).
 
 ### Echo Dot 4th gen
 
@@ -402,13 +426,14 @@ About the same, not faster. By Linux's own clock, the Dot is on Wi-Fi at 21 s an
 - [docs/hardware-cannoli.md](docs/hardware-cannoli.md): Echo Dot 5th gen board.
 - [docs/microphones.md](docs/microphones.md): array measurements, echo cancellation and the LED whine that turned out to be Fire OS's.
 - [docs/building.md](docs/building.md): building the kernel, modules, `wpa_supplicant`, `bluez-alsa`, the daemon and the root filesystems yourself.
-- `tools/`: the device installers (`install-dot.py`, `install-crumpet.py`, `install-cannoli.py`, `install-brownie.py`, `install-ganache.py`, `install-laser.py`, `install-churro.py`), plus `cannoli-boot-default.py`, `set-wifi.py`, `update-boot.py` and `backup-dot.py`.
+- `tools/`: the device installers (`install-dot.py`, `install-crumpet.py`, `install-lidar.py`, `install-cannoli.py`, `install-brownie.py`, `install-ganache.py`, `install-laser.py`, `install-churro.py`), plus `cannoli-boot-default.py`, `set-wifi.py`, `update-boot.py` and `backup-dot.py`.
 - `tools/linux/`: initramfs, root filesystem overlays, slot tool, firewall, kernel, and build scripts and patches for `cannoli_hwfixup`, `wpa_supplicant` and `bluez-alsa`.
 - `hardware/laser/`: two printable plugs for the Echo 4th gen's USB pads, for pogo pins or jumper wires.
 - `cmd/wmtup`: Wi-Fi chip bring-up without Android, for the Dot 2 and Echo 2.
 - `cmd/ubiblock`: UBI block management and volume updates, for the Dot 5.
 - Daemon source: [TECHO5](https://github.com/HuskerMinion/techo5), branch `main`, built with `-tags dot`. Other targets use:
   - `-tags dot,donut` for Echo Dot 3rd gen and Echo Input
+  - `-tags dot,lidar` for Echo Plus 2nd gen, built for arm64
   - `-tags dot,cannoli` for Echo Dot 5th gen
   - `-tags dot,cannoli,brownie` for Echo Dot 4th gen and with clock
   - `-tags dot,cannoli,brownie,laser` for Echo 4th gen
@@ -425,6 +450,7 @@ Codename badges are photos from Wikimedia Commons:
 | RADAR | 30-foot dish of NSSL's first research Doppler weather radar, NOAA Photo Library, OAR/ERL/National Severe Storms Laboratory, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Nssl0026_-_Flickr_-_NOAA_Photo_Library.jpg) | Public domain |
 | DONUT | Chocolate-glazed doughnut with sprinkles, photo by Kiran Foster, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Chocolate-glazed_doughnut_with_sprinkles_(7429937320).jpg) | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
 | CUPCAKE | Hazelnut cupcake with nougat frosting, photo by F_A from Ostwestfalen, Germany, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Hazel_cupcakes_with_nugat_frosting,_January_2013_(8409970387).jpg) | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
+| LIDAR | A San Francisco street crossing as an Ouster OS1-64 lidar sees it, by Daniel L. Lu, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Ouster_OS1-64_lidar_point_cloud_of_intersection_of_Folsom_and_Dore_St,_San_Francisco.png) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | BROWNIE | Chocolate brownie, photo by Ɱ, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Chocolatebrownie.JPG) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) (the cropped badge is CC BY-SA 3.0 too) |
 | CANNOLI | Sicilian cannoli with pistachio, candied orange and chocolate chips, photo by mat's eye, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Cannoli_siciliani_(7472226896).jpg) | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
 | CHURRO | Churros de lazo, looped churros, photo by Juan Emilio Prades Bel, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Churros_de_lazo.jpg) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
@@ -436,6 +462,7 @@ Codename badges are photos from Wikimedia Commons:
 - [EchoMuse / emOS](https://github.com/wilbowes/EchoMuse) (MIT, Wil Bowes): the first Linux userspace on this hardware. Its notes on the USB gadget, Wi-Fi patch download and mic array saved days.
 - amonet and kaeru ([R0rt1z2](https://github.com/R0rt1z2)): the unlock. Also the Echo Dot 3rd gen's kamakiri-donut kit and its [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-dot-3rd-gen-2018-donut.4801400/).
 - [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer) (Devily0204): the unlock for the 2019 Echo Dot 3rd gen (`crumpet`).
+- [lidar-mainline](https://github.com/LeagueRaINi/lidar-mainline) (LeagueRaINi): the Linux kernel, U-Boot and most of what's known about the Echo Plus 2nd gen's board. Its unlock is [echo-plus-2-unlock](https://github.com/davidwatters/echo-plus-2-unlock) by [davidwatters](https://github.com/davidwatters).
 - [firebreak](https://github.com/Gamer92000/firebreak) and [twrp_device_amazon_cannoli](https://github.com/Gamer92000/twrp_device_amazon_cannoli) (Gamer92000), plus [@Gurkengewuerz](https://github.com/Gurkengewuerz) and the contributors in [discussion #610](https://github.com/HuskerMinion/techo5/discussions/610): the Echo Dot 5th gen unlock, recovery, slot-B Linux bring-up and board-variant hardware support.
 - [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist) (MIT, Gamer92000): the Echo Input's firmware worked out (microphones, LED, buttons, line out and Wi-Fi driver) and the Dot 3's speaker findings before it. The Echo Input's kamakiri-cupcake kit and its [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-input-2018-cupcake.4797603/) are [R0rt1z2](https://github.com/R0rt1z2)'s.
 - [Pallav Aggarwal's teardown](https://pallavaggarwal.in/2023/01/10/teardown-amazon-echo-dot-3rd-gen/) of the Echo Dot 3rd gen.

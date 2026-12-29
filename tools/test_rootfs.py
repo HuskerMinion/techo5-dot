@@ -632,24 +632,32 @@ class Image(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), want, board)
 
     def test_a_chip_the_kernel_has_bluetooth_on_is_not_opened_twice(self):
-        """On LibreEcho's 6.1 a second opening through btbridge took the whole radio down, Wi-Fi with it (#211)."""
+        """On LibreEcho's 6.1 a second opening through btbridge took the whole radio down, Wi-Fi with it (#211):
+        the kernel's own hci0 is used there, and only with TECHO5's patch in it."""
         import subprocess
         with open(os.path.join(HERE, 'linux', 'rootfs', 'usr', 'local', 'sbin', 'techo5-bt'), encoding='utf-8') as f:
             bt = f.read()
-        m = re.search(r'(?ms)^\tcase \$\(readlink -f /sys/class/bluetooth/hci0.*?^\tesac$', bt)
+        m = re.search(r'(?ms)^STP_HCI=\ncase \$\(readlink -f /sys/class/bluetooth/hci0.*?^esac$', bt)
         self.assertIsNotNone(m)
-        self.assertLess(m.end(), bt.index('\tbtbridge -bdaddr'))
-        for target, opened in (('devices/virtual/stpbt/stpbt/hci0', False), ('devices/virtual/bluetooth/hci0', True), (None, True)):
-            with tempfile.TemporaryDirectory() as d, self.subTest(target):
+        self.assertLess(m.end(), bt.index('if [ -n "$TECHO5_BT_NATIVE" ]'))
+        stp = 'devices/virtual/stpbt/stpbt/hci0'
+        for target, fixed, want in ((stp, None, ''), (stp, 'N', ''), (stp, 'Y', 'native=1 stp=1'),
+                                    ('devices/virtual/bluetooth/hci0', None, 'native= stp='), (None, None, 'native= stp=')):
+            with tempfile.TemporaryDirectory() as d, self.subTest(target=target, fixed=fixed):
                 d = os.path.realpath(d)
                 hci = os.path.join(d, 'class', 'hci0')
                 os.makedirs(os.path.dirname(hci))
                 if target:
                     os.makedirs(os.path.join(d, target))
                     os.symlink(os.path.join(d, target), hci)
-                script = 'say() { :; }\n%s\necho opened' % m.group(0).replace('/sys/class/bluetooth/hci0', hci)
+                if fixed:
+                    os.makedirs(os.path.join(d, 'module', 'stp_chrdev_bt', 'parameters'))
+                    with open(os.path.join(d, 'module', 'stp_chrdev_bt', 'parameters', 'techo5_hci'), 'w') as f:
+                        f.write(fixed + '\n')
+                script = 'say() { :; }\nTECHO5_BT_NATIVE=\n%s\necho native=$TECHO5_BT_NATIVE stp=$STP_HCI' % (
+                    m.group(0).replace('/sys/class/bluetooth/hci0', hci).replace('/sys/module', d + '/module'))
                 r = subprocess.run(['sh', '-c', script], capture_output=True, text=True)
-                self.assertEqual((r.returncode, r.stdout.strip()), (0, 'opened' if opened else ''))
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, want))
 
     def test_the_echo_2_is_told_apart_wherever_its_type_id_is(self):
         """The Echo 2nd gen's 3.18 kernel has the type id in /proc/idme and the device tree both, 6.1 only in the latter."""

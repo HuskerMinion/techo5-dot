@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fetch the Echo Pop's (churro, MT8519, arm64) build inputs: the aarch64 Alpine base, busybox.static and the
 Dot package lists (packages-rescue.txt, packages-bt.txt, packages-rootfs.txt without the ext4 tools,
-packages-brownie.txt) for aarch64, into a folder of
+packages-brownie.txt) for aarch64, and the Echo Plus 2nd gen's own (packages-lidar.txt), into a folder of
 their own (default inputs-churro/), so they never mix with the armv7 inputs of the other Dots.
 
     python3 tools/linux/fetch-churro-inputs.py [--out inputs-churro] [--techo5 ../techo5]
@@ -85,7 +85,8 @@ def main():
     keep = {}
     lists = os.path.join(REPO, 'tools', 'linux')
     for lst, d in (('packages-rescue.txt', 'apks-dot'), ('packages-bt.txt', 'apks-bt-dot'),
-                   ('packages-rootfs.txt', 'apks-rootfs-dot'), ('packages-brownie.txt', 'apks-brownie-dot')):
+                   ('packages-rootfs.txt', 'apks-rootfs-dot'), ('packages-brownie.txt', 'apks-brownie-dot'),
+                   ('packages-lidar.txt', 'apks-lidar-dot')):
         dest = os.path.join(out, d)
         keep.setdefault(os.path.abspath(dest), set())
         with open(os.path.join(lists, lst)) as fh:
@@ -93,8 +94,9 @@ def main():
                 name = line.split('#', 1)[0].strip()
                 if not name or name.startswith('busybox-static-'):
                     continue
-                # The Pop's kernel has no ext4 (UBIFS only): no ext4 tools in its tight slots.
-                if name.startswith(CHURRO_SKIP):
+                # The Pop's kernel has no ext4 (UBIFS only): no ext4 tools in its tight slots. The Echo Plus
+                # 2nd gen's own list has them.
+                if lst != 'packages-lidar.txt' and name.startswith(CHURRO_SKIP):
                     continue
                 f.keep_apk(keep, f.get_apk(name, dest, arch=ARCH))
     f.prune_apks(keep)

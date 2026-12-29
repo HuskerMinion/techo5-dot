@@ -241,6 +241,34 @@ Echo Pop 1st gen (churro): kernel and boot images (GPL-2.0 and others)
   The Echo Pop's root filesystem (techo5-churro-rootfs-<version>.tar.gz) is assembled from Alpine
   3.24 aarch64 packages, unmodified, among them busybox-static-1.37.0-r32; see Alpine Linux below.
 
+Echo Plus 2nd gen (lidar): U-Boot, kernel and radio firmware (GPL-2.0 and others)
+  lidar-mainline, https://github.com/LeagueRaINi/lidar-mainline, by LeagueRaINi, is the mainline Linux and
+  U-Boot port for this Echo Plus, and TECHO5 runs on it. echo-plus-2-unlock,
+  https://github.com/davidwatters/echo-plus-2-unlock, by davidwatters, is the unlock both depend on (not
+  redistributed).
+  Releases with the Echo Plus's files ship its U-Boot (techo5-lidar-uboot-<version>.img) and, inside
+  techo5-lidar-rootfs-<version>.tar.gz and techo5-lidar-system-<version>.ext4.gz, its Linux kernel, device
+  tree and modules. They are GPL-2.0, and each of those releases carries their complete source beside them:
+  techo5-lidar-source.tar.xz.
+    - Base: Linux 7.3 from kernel.org and U-Boot 2026.10, with the files of lidar-mainline's lidar-linux and
+      lidar-uboot folders (commit b4632ac02a9efc5a4104a2ab6a8ace1bf483d90e) on top.
+    - Changes: the patches in tools/linux/lidar/linux-patches and tools/linux/lidar/uboot-patches.
+    - Configuration: arm64's defconfig with lidar-mainline's lidar.config and tools/linux/kernel-lidar.fragment.
+    - The Wi-Fi module, wlan_mt76x8_sdio.ko, is built from lidar-mainline's lidar-wifi folder: MediaTek's
+      MT7668 driver, GPL-2.0 or BSD-3-Clause.
+    - The script that does all of it is tools/linux/build-lidar.sh.
+  The same root filesystem carries:
+    - The MT7668's ROM patch from linux-firmware (mt7668pr2h.bin), unmodified, under the MediaTek license
+      (/usr/share/licenses/linux-firmware/LICENCE.mediatek).
+    - The wireless rules of wireless-regdb (regulatory.db), ISC license
+      (/usr/share/licenses/wireless-regdb/LICENSE).
+    - The Thread firmware for its EFR32 radio, built by tools/linux/lidar-rcp/build.sh from Silicon Labs' Gecko
+      SDK with OpenThread, Mbed TLS and newlib. Their licenses are in /usr/share/licenses/thread-rcp and in
+      tools/linux/licenses/thread-rcp here.
+  The rest of its Wi-Fi firmware, its radio calibration and its speaker tuning are Amazon's. They are never
+  distributed: each unit reads them from its own Fire OS. tools/linux/lidar/check-image.py stops a build
+  that holds any file from elsewhere than the sources above.
+
 wpa_supplicant, https://w1.fi/wpa_supplicant/
   Copyright (c) Jouni Malinen and contributors, BSD license. The Echo Dot 3rd gen's root filesystem
   carries Alpine's 2.11 rebuilt with tools/linux/wpa-patches/0100-donut-no-wmm-replay-counters.patch
@@ -307,7 +335,7 @@ The Go programming language, https://go.dev (BSD 3-Clause)
 
 Alpine Linux, https://alpinelinux.org
   The release root filesystems are assembled from Alpine 3.24 packages (armv7; aarch64 for the
-  Echo Pop), unmodified except bluealsa; each package keeps its own license (several GPL, among them e2fsprogs and iptables), and
+  Echo Pop and the Echo Plus 2nd gen), unmodified except bluealsa; each package keeps its own license (several GPL, among them e2fsprogs and iptables), and
   its source is published by Alpine.
 
 docs/dumps/*.config are kernel configurations generated from Amazon's GPL 3.18.19 kernel for

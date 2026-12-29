@@ -55,6 +55,13 @@
     boot-churro-flash.fit             its read-only verification kernel, which install-churro.py boots
                                       from RAM before it writes anything (GPL-2.0)
     linux-6.18.56-techo5-mt8519-source.tar.xz  the complete source of both kernels
+    echod-arm64-lidar                 the Echo Plus 2nd gen's daemon (-tags dot,lidar, arm64)
+    techo5-lidar-rootfs-<version>.tar.gz  its update: Linux 7.3, device tree and root filesystem in one slot
+    techo5-lidar-system-<version>.ext4.gz  its whole system partition, for a first install
+    techo5-lidar-uboot-<version>.img  its U-Boot, for a first install (GPL-2.0)
+    techo5-lidar-source.tar.xz        the complete source of its U-Boot, kernel and modules (GPL-2.0)
+    techo5-lidar-inputs-<version>.tar  the Alpine packages and models it was built from
+                                      all of the Echo Plus's come from tools/linux/build-lidar.sh
     techo5-dot-rescue-apks.tar        the packages the rescue initramfs is built from
     manifest.json                     versions, URLs, sizes and sha256 of all of those (cmd/mkmanifest)
     manifest.json.sig                 the release key's ed25519 signature over manifest.json
@@ -158,6 +165,13 @@ param(
     # Leave the Echo Dot 4th gen's 6.18 files out. Said out loud, because a Dot 4 already on 6.18 is offered
     # nothing by a release without them.
     [switch]$NoBrownie618,
+    # The Echo Plus 2nd gen: CI's echod-arm64-lidar, and the release folder tools/linux/build-lidar.sh made with that
+    # same file (`build-lidar.sh boot`, then `system --daemon echod-arm64-lidar --release <version>`; Linux, with Docker
+    # or Podman), copied to build/lidar-release.
+    [string]$PrebuiltArm64Lidar = '',
+    [string]$LidarRelease = (Join-Path (Join-Path (Join-Path $PSScriptRoot '..') 'build') 'lidar-release'),
+    # A release without the Echo Plus 2nd gen's files. Its units then stay on the version they run.
+    [switch]$NoLidar,
     # The sources of the programs the root filesystems carry built from others' sources (Shairport Sync,
     # nqptp, librespot; NOTICE), from TECHO5's tools/linux/third-party-sources.sh: their licenses want the
     # source beside the binaries. Published as techo5-third-party-sources.tar.gz.
@@ -211,6 +225,10 @@ if (-not $NoBrownie618) {
     if (-not (Test-Path -LiteralPath $Brownie618KernelSource -PathType Leaf)) { throw "no Echo Dot 4 6.18 kernel source at ${Brownie618KernelSource}: the kernel build writes it beside the FIT, or pass -Brownie618KernelSource" }
 }
 if (-not (Test-Path (Join-Path $InputsChurro 'busybox.static'))) { throw "no Echo Pop inputs at ${InputsChurro}: fetch them (tools/linux/fetch-churro-inputs.py) or pass -InputsChurro" }
+if (-not $NoLidar) {
+    if (-not $PrebuiltArm64Lidar) { throw "-PrebuiltArm64Lidar is required: the Echo Plus 2nd gen's files are built around CI's daemon (or pass -NoLidar)" }
+    if (-not (Test-Path -LiteralPath $LidarRelease -PathType Container)) { throw "no Echo Plus 2nd gen files at ${LidarRelease}: build them (tools/linux/build-lidar.sh), or pass -LidarRelease or -NoLidar" }
+}
 # A kernel on the wrong board comes up on the other board's device trees, if at all, and leaves no rescue
 # to reach, so each kernel is proved to be its board's before anything is built: the two must differ,
 # and each must carry its own board's config (CONFIG_ARCH_MTK_PROJECT, read by tools/dotimage.py).
@@ -313,7 +331,7 @@ function Assert-PrebuiltIs([string]$Path, [string]$Name) {
     $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
     if ($got -ne $want) { throw "$Path is not CI's $Name (sha256 $got, SHA256SUMS says $want)" }
 }
-if ($PrebuiltArmDot -or $PrebuiltArmDonut -or $PrebuiltArmCannoli -or $PrebuiltArmBrownie -or $PrebuiltArmLaser -or $PrebuiltArm64Churro -or $PrebuiltArm64Brownie) {
+if ($PrebuiltArmDot -or $PrebuiltArmDonut -or $PrebuiltArmCannoli -or $PrebuiltArmBrownie -or $PrebuiltArmLaser -or $PrebuiltArm64Churro -or $PrebuiltArm64Brownie -or $PrebuiltArm64Lidar) {
     $tagCommit = (git -C $Techo5 rev-list -n 1 "refs/tags/$tag" 2>$null)
     if (-not $tagCommit -or $tagCommit.Trim() -ne (git -C $Techo5 rev-parse HEAD).Trim()) { throw "$Techo5 HEAD is not tag ${tag}: check out the tag so the vendor-wake helpers match CI's daemons" }
 }
@@ -702,6 +720,29 @@ foreach ($b in 'techo5-shairport-sync', 'techo5-nqptp', 'techo5-librespot') {
 $koInChurro = @($inChurro | Where-Object { $_ -match '\.ko$' })
 if ($koInChurro.Count) { throw "$rootfsChurro carries kernel modules ($($koInChurro -join ', ')), but the Echo Pop's kernel has every driver built in" }
 
+# The Echo Plus 2nd gen: build-lidar.sh's files, once they are proved to be this version's, whole, and built
+# around the daemon CI attested. Its source is beside its GPL-2.0 kernel and U-Boot, or nothing is released.
+$lidarArgs = @()
+$lidarNames = @()
+if (-not $NoLidar) {
+    Write-Host "== the Echo Plus 2nd gen's files (tools/linux/build-lidar.sh)"
+    if (-not (Test-Path -LiteralPath $PrebuiltArm64Lidar -PathType Leaf)) { throw "prebuilt binary not found: $PrebuiltArm64Lidar" }
+    & gh attestation verify $PrebuiltArm64Lidar --repo HuskerMinion/techo5 --source-ref "refs/tags/$tag" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "$PrebuiltArm64Lidar is not attested as built by CI from tag $tag" }
+    Assert-PrebuiltIs $PrebuiltArm64Lidar 'echod-arm64-lidar'
+    & $py (Join-Path (Join-Path (Join-Path (Join-Path $root 'tools') 'linux') 'lidar') 'check-release.py') $LidarRelease $Version $PrebuiltArm64Lidar
+    if ($LASTEXITCODE -ne 0) { throw "$LidarRelease is not the Echo Plus 2nd gen's release files for $Version" }
+    Copy-Item $PrebuiltArm64Lidar (Join-Path $out 'echod-arm64-lidar') -Force
+    $lidarNames = @("techo5-lidar-rootfs-$Version.tar.gz", "techo5-lidar-system-$Version.ext4.gz", "techo5-lidar-uboot-$Version.img",
+        'techo5-lidar-source.tar.xz', "techo5-lidar-inputs-$Version.tar")
+    foreach ($n in $lidarNames) { Copy-Item -LiteralPath (Join-Path $LidarRelease $n) (Join-Path $out $n) -Force }
+    # The installer takes the system image and U-Boot only as the signed manifest names them.
+    $lidarArgs = @('-arm64-lidar', (Join-Path $out 'echod-arm64-lidar'), '-rootfs-arm64-lidar', (Join-Path $out "techo5-lidar-rootfs-$Version.tar.gz"),
+        '-asset', (Join-Path $out "techo5-lidar-system-$Version.ext4.gz"), '-asset', (Join-Path $out "techo5-lidar-uboot-$Version.img"),
+        '-asset', (Join-Path $out 'techo5-lidar-source.tar.xz'))
+    $lidarNames += 'echod-arm64-lidar'
+}
+
 Write-Host "== delta packs: the Echo Dot 4th and 5th gen, and the 2019 Echo Dot 3rd gen, fetch only the files that changed"
 # Each regular file of the root filesystem compressed alone, and the index naming them (TECHO5 cmd/mkpack).
 # mkmanifest makes the index again from the tarball below and refuses to sign a pair that differs.
@@ -745,7 +786,7 @@ $from = "https://github.com/$repo/releases/download/$tag"
     -delta "arm-cannoli=$($deltaCannoli[0]),$($deltaCannoli[1])" -delta "arm-brownie=$($deltaBrownie[0]),$($deltaBrownie[1])" `
     -delta "arm-donut=$($deltaDonut[0]),$($deltaDonut[1])" `
     -expires $ManifestExpires `
-    -arm64-churro (Join-Path $out 'echod-arm64-churro') -rootfs-arm64-churro $rootfsChurro `
+    -arm64-churro (Join-Path $out 'echod-arm64-churro') -rootfs-arm64-churro $rootfsChurro @lidarArgs `
     -asset (Join-Path $out 'boot-churro-techo5.fit') -asset (Join-Path $out 'boot-churro-flash.fit') `
     -asset (Join-Path $out 'linux-6.18.56-techo5-mt8519-source.tar.xz') `
     -asset (Join-Path $out 'techo5-dot-kernel-bt.zImage-dtb') -asset (Join-Path $out 'techo5-dot-kernel-bt-radar.zImage-dtb') `
@@ -765,6 +806,7 @@ $names = 'echod-arm-dot', "techo5-dot-rootfs-$Version.tar.gz", 'manifest.json', 
     'echod-arm-laser', "techo5-laser-rootfs-$Version.tar.gz",
     'echod-arm64-churro', "techo5-churro-rootfs-$Version.tar.gz", 'boot-churro-techo5.fit', 'boot-churro-flash.fit', 'linux-6.18.56-techo5-mt8519-source.tar.xz'
 $names += $brownie618Names
+$names += $lidarNames
 if ($ThirdPartySources) {
     Copy-Item $ThirdPartySources (Join-Path $out 'techo5-third-party-sources.tar.gz') -Force
     $names += 'techo5-third-party-sources.tar.gz'
@@ -780,7 +822,7 @@ if ($DryRun) {
     return
 }
 Write-Host "== release $tag on $repo"
-$Notes += "`n`nThe Bluetooth kernel (techo5-dot-kernel-bt.zImage-dtb, Linux 3.18.19, GPL-2.0) is built by tools/linux/build-kernel.sh from Amazon's GPL source for the Echo Dot 2nd gen (Echo_Dot_src-6.5.7.1) with the configuration and backports in tools/linux. The Echo 2nd gen's (techo5-dot-kernel-bt-radar.zImage-dtb) is built the same way, by build-kernel.sh --board radar, from Amazon's GPL source for the Echo 2nd gen (Echo_v2_src-6.5.7.1). The Echo 2nd gen's Linux 6.1 kernel (techo5-dot-kernel-61-radar.zImage-dtb, GPL-2.0) is LibreEcho's (https://github.com/aslater3/LibreEcho-Linux, commit 56a648f00166012bb1dce18ef9636adb5c8dcafc) with the configuration in tools/linux/kernel-61-radar.fragment, built by tools/linux/build-kernel-61.sh. The Echo Dot 3rd gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, cmac.ko in techo5-donut-rootfs, Linux 4.4.22, GPL-2.0) are built by tools/linux/build-bt-modules.sh from Amazon's GPL source for the Echo Input (Echo_Input_src-6.5.4.7) with the Bluetooth code of the Civil Infrastructure Platform's 4.4 kernel (v4.4.302-cip116) and the other sources it lacks from mainline 4.4.22; their complete source is techo5-donut-bt-modules-source.tar.xz. The 2019 Echo Dot 3rd gen's (the same four in modules/crumpet there, for its 32-bit kernel) are built by tools/linux/build-crumpet-bt-modules.sh from the same sources; their complete source is techo5-crumpet-bt-modules-source.tar.xz. The Echo Dot 5th gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, ecdh_generic.ko, ecc.ko in techo5-cannoli-rootfs, Linux 5.4.86, GPL-2.0) are built by tools/linux/build-cannoli-bt-modules.sh from Amazon's GPL sources for the Echo Dot 5th gen (Echo_Dot_5th_Gen_src-6.5.7.1-20251027 and Echo_Dot_5th_Gen_src-6.5.5.5-20221208); their complete source is techo5-cannoli-bt-modules-source.tar.xz. The Echo Dot 4th gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko in techo5-brownie-rootfs, Linux 4.9.77, GPL-2.0) are built by tools/linux/build-brownie-bt-modules.sh from Amazon's GPL source for the Echo Dot 4th gen (Echo_Dot_4th_Gen_src-6.5.6.4-20240803) with the Bluetooth code of mainline 4.9.337; the same script builds t5_dsphold.ko (TECHO5's own, GPL-2.0, tools/linux/dsphold), the restart fix for the Echo Dot 4th gen with clock and the Echo 4th gen. The complete source of all four is techo5-brownie-bt-modules-source.tar.xz. Each unit keeps its own kernel, Wi-Fi/Bluetooth driver, and firmware. The Echo 4th gen's root filesystem (techo5-laser-rootfs) is built by build-dot-rootfs.py --board laser and carries the same four modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, t5_dsphold.ko) as the Echo Dot 4th gen's, from the same source archive. The Echo Pop 1st gen's kernels (boot-churro-techo5.fit and boot-churro-flash.fit, Linux 6.18.56, GPL-2.0) are built by TECHO5's tools/linux/mt8519/kernel/build.sh from mainline Linux 6.18.56 with the patches, device trees and configuration in that folder; their complete source is linux-6.18.56-techo5-mt8519-source.tar.xz.$(if (-not $NoBrownie618) { " The Echo Dot 4th gen's Linux 6.18 kernel (techo5-boot-brownie618-$Version.fit, Linux 6.18.56, GPL-2.0) is built the same way by TECHO5's tools/linux/mt8512/kernel/build.sh; its complete source is linux-6.18.56-techo5-mt8512-source.tar.xz." })`n`nEcho Dot 4th gen known limits: with Fire OS kept, Home Assistant updates replace the one slot on userdata in place (no automatic rollback); a Dot 4 installed from this release needs nothing more, one installed before it updates boot_b and stages the new release once with tools/update-boot.py --stage (docs/install-brownie.md). A Dot 4 running TECHO5 only updates A/B with rollback as usual.`n`nEcho 4th gen known limits: sending its sound to a Bluetooth speaker and the Bluetooth proxy have not been tried. The Zigbee and Thread radio is new, off by default, and was tried with one device.`n`nEcho Dot 5th gen with Fire OS kept: updates now run in place. A Dot 5 on dot-v1.0.103 or earlier takes one step from a computer first, tools/update-boot.py --stage with this release's techo5-cannoli-rootfs (docs/install-cannoli.md, Updates with Fire OS kept); after that Home Assistant updates it in place. Its speaker plays Fire OS's own tuning, which the root filesystem adopts from the unit at its first start."
+$Notes += "`n`nThe Bluetooth kernel (techo5-dot-kernel-bt.zImage-dtb, Linux 3.18.19, GPL-2.0) is built by tools/linux/build-kernel.sh from Amazon's GPL source for the Echo Dot 2nd gen (Echo_Dot_src-6.5.7.1) with the configuration and backports in tools/linux. The Echo 2nd gen's (techo5-dot-kernel-bt-radar.zImage-dtb) is built the same way, by build-kernel.sh --board radar, from Amazon's GPL source for the Echo 2nd gen (Echo_v2_src-6.5.7.1). The Echo 2nd gen's Linux 6.1 kernel (techo5-dot-kernel-61-radar.zImage-dtb, GPL-2.0) is LibreEcho's (https://github.com/aslater3/LibreEcho-Linux, commit 56a648f00166012bb1dce18ef9636adb5c8dcafc) with the configuration in tools/linux/kernel-61-radar.fragment, built by tools/linux/build-kernel-61.sh. The Echo Dot 3rd gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, cmac.ko in techo5-donut-rootfs, Linux 4.4.22, GPL-2.0) are built by tools/linux/build-bt-modules.sh from Amazon's GPL source for the Echo Input (Echo_Input_src-6.5.4.7) with the Bluetooth code of the Civil Infrastructure Platform's 4.4 kernel (v4.4.302-cip116) and the other sources it lacks from mainline 4.4.22; their complete source is techo5-donut-bt-modules-source.tar.xz. The 2019 Echo Dot 3rd gen's (the same four in modules/crumpet there, for its 32-bit kernel) are built by tools/linux/build-crumpet-bt-modules.sh from the same sources; their complete source is techo5-crumpet-bt-modules-source.tar.xz. The Echo Dot 5th gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, ecdh_generic.ko, ecc.ko in techo5-cannoli-rootfs, Linux 5.4.86, GPL-2.0) are built by tools/linux/build-cannoli-bt-modules.sh from Amazon's GPL sources for the Echo Dot 5th gen (Echo_Dot_5th_Gen_src-6.5.7.1-20251027 and Echo_Dot_5th_Gen_src-6.5.5.5-20221208); their complete source is techo5-cannoli-bt-modules-source.tar.xz. The Echo Dot 4th gen's Bluetooth modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko in techo5-brownie-rootfs, Linux 4.9.77, GPL-2.0) are built by tools/linux/build-brownie-bt-modules.sh from Amazon's GPL source for the Echo Dot 4th gen (Echo_Dot_4th_Gen_src-6.5.6.4-20240803) with the Bluetooth code of mainline 4.9.337; the same script builds t5_dsphold.ko (TECHO5's own, GPL-2.0, tools/linux/dsphold), the restart fix for the Echo Dot 4th gen with clock and the Echo 4th gen. The complete source of all four is techo5-brownie-bt-modules-source.tar.xz. Each unit keeps its own kernel, Wi-Fi/Bluetooth driver, and firmware. The Echo 4th gen's root filesystem (techo5-laser-rootfs) is built by build-dot-rootfs.py --board laser and carries the same four modules (bluetooth.ko, hci_vhci.ko, rfcomm.ko, t5_dsphold.ko) as the Echo Dot 4th gen's, from the same source archive. The Echo Pop 1st gen's kernels (boot-churro-techo5.fit and boot-churro-flash.fit, Linux 6.18.56, GPL-2.0) are built by TECHO5's tools/linux/mt8519/kernel/build.sh from mainline Linux 6.18.56 with the patches, device trees and configuration in that folder; their complete source is linux-6.18.56-techo5-mt8519-source.tar.xz.$(if (-not $NoBrownie618) { " The Echo Dot 4th gen's Linux 6.18 kernel (techo5-boot-brownie618-$Version.fit, Linux 6.18.56, GPL-2.0) is built the same way by TECHO5's tools/linux/mt8512/kernel/build.sh; its complete source is linux-6.18.56-techo5-mt8512-source.tar.xz." })$(if (-not $NoLidar) { " The Echo Plus 2nd gen's U-Boot (techo5-lidar-uboot-$Version.img, U-Boot 2026.10) and kernel (Linux 7.3, in techo5-lidar-rootfs and techo5-lidar-system), GPL-2.0, are LeagueRaINi's lidar-mainline (https://github.com/LeagueRaINi/lidar-mainline) with TECHO5's patches and configuration, built by tools/linux/build-lidar.sh; their complete source is techo5-lidar-source.tar.xz." })`n`nEcho Dot 4th gen known limits: with Fire OS kept, Home Assistant updates replace the one slot on userdata in place (no automatic rollback); a Dot 4 installed from this release needs nothing more, one installed before it updates boot_b and stages the new release once with tools/update-boot.py --stage (docs/install-brownie.md). A Dot 4 running TECHO5 only updates A/B with rollback as usual.`n`nEcho 4th gen known limits: sending its sound to a Bluetooth speaker and the Bluetooth proxy have not been tried. The Zigbee and Thread radio is new, off by default, and was tried with one device.`n`nEcho Dot 5th gen with Fire OS kept: updates now run in place. A Dot 5 on dot-v1.0.103 or earlier takes one step from a computer first, tools/update-boot.py --stage with this release's techo5-cannoli-rootfs (docs/install-cannoli.md, Updates with Fire OS kept); after that Home Assistant updates it in place. Its speaker plays Fire OS's own tuning, which the root filesystem adopts from the unit at its first start."
 $ghArgs = @('release', 'create', $tag) + $assets + @('--repo', $repo, '--title', "TECHO5 Dot $Version", '--notes', $Notes)
 # A version with a suffix (-rc.1, -beta) is a prerelease whether or not -Prerelease was given: GitHub
 # otherwise makes it /releases/latest, which is what the installers and every unit's updater follow.

@@ -207,6 +207,30 @@ The 64-bit images on Linux 6.18 (`--board churro` for the Echo Pop, `--board bro
 must fit beside Fire OS. It takes it from `bin/techo5-librespot-small`. TECHO5's
 `tools/linux/build-librespot.sh -o <that path>` writes it.
 
+### The Echo Plus 2nd gen (Linux)
+
+One script builds everything this Echo runs: U-Boot, Linux 7.3 with its modules, and the system image. You
+need Docker or Podman and about 12 GB of space.
+
+```
+tools/linux/build-lidar.sh boot
+python3 tools/linux/fetch-churro-inputs.py
+tools/linux/build-lidar.sh system --daemon bin/echod-arm64-lidar --release v0.0.0-test
+```
+
+Build the daemon with `GOARCH=arm64` and `-tags dot,lidar`. `system` also needs
+Spotify Connect and AirPlay 2 in `bin/`, as for the Echo Pop above, and the radio's Thread firmware as
+`bin/lidar-ot-rcp.gbl` ([tools/linux/lidar-rcp](../tools/linux/lidar-rcp) builds it).
+
+The files are in `build/lidar`. The ones a release publishes are in `build/lidar/release`.
+
+Every source is pinned, and nothing is downloaded while it builds. Two builds of the same checkout make the same files.
+The last step checks that every file in the image comes from a source the build names. It stops if one
+doesn't, so nothing of Amazon's gets out by accident.
+
+If `system` says your inputs don't match `inputs.sha256`, Alpine has moved to newer packages. Unpack
+`techo5-lidar-inputs-<version>.tar` from a release into `inputs-churro` and build again.
+
 ## 7. Install your build
 
 On a Dot in TWRP or rooted Fire OS, the installer takes your files in place of the release's:

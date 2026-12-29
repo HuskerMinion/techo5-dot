@@ -83,8 +83,8 @@ The Dot should be listed as `recovery`.
 
 ## Step 2: Put Fire OS 6 on both slots
 
-TECHO5's Bluetooth kernel is built for this Fire OS, and the Dot takes its Wi-Fi firmware from Fire OS's
-system partition. Use the file named here. With TWRP running, and in PowerShell if you're on Windows:
+The Dot takes its Wi-Fi firmware from Fire OS's system partition, so both slots need it. With TWRP running,
+and in PowerShell if you're on Windows:
 
 ```
 adb shell twrp wipe cache
@@ -101,7 +101,8 @@ stop and ask us. After `adb reboot recovery`, wait for the white light before th
 
 **If the log says "no selinux policy bundled", stop.** The file doesn't match. Get the right one.
 
-A Dot that already has 6575.1 in its slots works too.
+Other Fire OS 6 builds work too: the [Windows page](install-biscuit-windows.md) uses 6574.1, the one the XDA thread
+names, and a Dot that already has 6575.1 in its slots is fine as it is.
 
 You can skip steps 3, 4 and 5. The installer also works straight from TWRP, and asks for your Wi-Fi. If you
 skip them, go to [step 6](#step-6-install-techo5).

@@ -436,6 +436,7 @@ class Install(unittest.TestCase):
                 '--work', os.path.join(self.tmp, 'work')] + list(args)
         stubs = dict(stub_firebreak(), laser_os=types.ModuleType('laser_os'))
         loader = mock.Mock(serial='G0SERIAL')
+        loader.var.side_effect = {'current-slot': 'a', 'product': il.LASER.product}.get
         m = SimpleNamespace(loader=loader)
         with mock.patch.object(sys, 'argv', argv), \
                 mock.patch.object(il.sys, 'prefix', os.path.join(self.tmp, '.venv')), \
@@ -559,11 +560,16 @@ class SlotInUse(unittest.TestCase):
                 self.check('_b', 'y', product=product)
             self.assertIn('stopped answering', str(e.exception))
 
-    def test_no_answer_or_an_odd_one_goes_on(self):
+    def test_no_answer_or_an_odd_one_is_asked(self):
         for said in (techo5lib.Fail('no current-slot from the loader'), '', '_c', 'yes'):
-            notes, asked = self.check(said, '')
+            notes, asked = self.check(said, 'y')
             self.assertIn('did not say which slot', notes)
-            self.assertFalse(asked)
+            self.assertTrue(asked)
+            for answer in ('', None):
+                with self.assertRaises(techo5lib.Fail) as e:
+                    self.check(said, answer)
+                self.assertIn('nothing was written', str(e.exception))
+            self.assertFalse(self.check(said, None, replace=True)[1])
 
 
 class Restarts(unittest.TestCase):

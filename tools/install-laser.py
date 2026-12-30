@@ -265,24 +265,26 @@ def active_slot(loader):
 
 def check_slot(loader, replace=False):
     """Before the first write: says so and asks where slot B, which the install replaces, is the slot in
-    use. The loader can't tell a Fire OS in slot B from a TECHO5 there, so a reinstall is asked too.
+    use, or the loader gives no usable answer. The loader can't tell a Fire OS in slot B from a TECHO5
+    there, so a reinstall is asked too.
     replace (--replace-slot-b) is the yes given ahead; with nobody at the terminal it is needed."""
     slot = active_slot(loader)
     if slot == 'a':
         note('slot A is in use; slot B gets TECHO5')
         return
     if slot is None:
-        note('the loader did not say which slot is in use; going on. The install replaces slot B and leaves slot A alone')
-        return
-    note('slot B is the one in use on this Echo, and the install replaces what is in it.')
-    note('If TECHO5 is already on it, that is expected. If not, the Fire OS it runs now is replaced and is not')
-    note('saved. Slot A keeps the other Fire OS, which may be an older version. That is the one you can go back to.')
+        note('the loader did not say which slot is in use. The install replaces slot B and leaves slot A alone.')
+        note('If slot B is the one in use, the Fire OS it runs now is replaced and is not saved.')
+    else:
+        note('slot B is the one in use on this Echo, and the install replaces what is in it.')
+        note('If TECHO5 is already on it, that is expected. If not, the Fire OS it runs now is replaced and is not')
+        note('saved. Slot A keeps the other Fire OS, which may be an older version. That is the one you can go back to.')
     if replace:
         note('going on: --replace-slot-b was given')
         return
     if not interactive():
-        fail('slot B is in use and nobody is at the terminal to confirm this; pass --replace-slot-b to replace it\n'
-             '   (nothing was written)')
+        fail('%s and nobody is at the terminal to confirm this; pass --replace-slot-b to replace it\n'
+             '   (nothing was written)' % ('slot B is in use' if slot else 'slot B may be in use'))
     try:
         answer = input('   Go on? [y/N]: ')
     except EOFError:

@@ -110,7 +110,9 @@ for less than a second, and WSL is too slow to catch it. Also:
 - You can read the serial there too. It's the last part of the instance path,
   `USB\VID_1949&PID_0660\<serial>`, when you plug the Dot in with the action button held.
 
-**Mac:** the installer is written to run on macOS, but I don't have a report of a Dot 5 install from one.
+**Mac:** tonygauderman unlocked and installed a Dot 5 from an Apple Silicon Mac
+([#246](https://github.com/HuskerMinion/techo5-dot/issues/246)). After `cannoli-boot-default.py --reboot`, the script
+may say it timed out even though the Dot started TECHO5 fine.
 
 **Arch Linux:** there's no `dialout` group, so firebreak's `usermod` line fails as a whole and adds you to
 neither group ([#136](https://github.com/HuskerMinion/techo5-dot/issues/136)). Run

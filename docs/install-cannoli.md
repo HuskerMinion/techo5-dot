@@ -28,6 +28,10 @@ don't pull the power or the USB cable while anything is being written.
   [Read this first](cannoli-details.md#windows-mac-and-raspberry-pi).
 - Home Assistant with the ESPHome integration. It's built in.
 
+**Installing before the next release is out?** These steps need a release newer than dot-v1.0.119. For
+dot-v1.0.119, follow [the earlier version of this guide](https://github.com/HuskerMinion/techo5-dot/blob/6810012d73ec44bba0917b420a502bc702235828/docs/install-cannoli.md)
+instead. It has you build two small pieces first.
+
 ## Step 1: Connect USB to the board
 
 The Dot 5 has no USB port, but the board has USB pads under the rubber foot on the bottom. Unplug the Dot

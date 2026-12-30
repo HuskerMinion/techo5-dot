@@ -236,6 +236,10 @@ python3 tools/cannoli-boot-default.py --serial $DOT_SERIAL probe
 | No button | `would boot TECHO5` |
 | Holding Volume Up | `would boot Fire OS` |
 
+The probe writes nothing — it only previews the new logic in RAM. Until the `techo5` command below flips it,
+the Dot still boots Fire OS on no button and TECHO5 on Volume Up, which is why the next step plugs in with no
+button to reach Fire OS.
+
 If either one is different, stop here and ask. If both are right, unplug the Dot, plug it back in with no
 button so it starts Fire OS, and run:
 

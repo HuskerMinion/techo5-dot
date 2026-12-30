@@ -233,6 +233,10 @@ assert '--bundle' in sys.argv and '--adb' in sys.argv
 if state != 'fastboot':
     print(json.dumps({'success': False, 'error': 'RuntimeError', 'detail': 'no fastboot device'}))
     sys.exit(1)
+if '--check' in sys.argv and os.path.exists(root + '/faults/check-says'):
+    print(json.dumps({'success': False, 'error': 'RuntimeError', 'detail': open(root + '/faults/check-says').read()}, indent=2),
+          file=sys.stderr)
+    sys.exit(1)
 if '--execute' in sys.argv:
     n = root + '/faults/no-start'
     left = int(open(n).read()) if os.path.exists(n) else 0
@@ -727,6 +731,25 @@ class Stops(Bench):
         d = self.dot()
         d.fault('no-start', '9')
         self.stops(d, 'nothing was written')
+
+    def test_a_rescue_made_for_another_bootloader(self):
+        d = self.dot()
+        d.fault('check-says', "Unexpected LK build: connected 'OKAYdf24712-20210312_072713' does not match bundle LK "
+                              "'6f7225e-20230407_002912'")
+        self.stops(d, 'is made for another version of its bootloader')
+
+    def test_what_the_check_says_is_shown(self):
+        self.dot().fault('check-says', 'Access denied (insufficient "permissions")')
+        out, stopped = self.run_installer('--force')
+        self.assertIn('timed out', stopped)
+        self.assertIn('the check for the Dot in fastboot says: Access denied (insufficient "permissions")', out)
+
+    def test_no_dot_yet_is_not_news(self):
+        for said in ('no fastboot device', 'Fastboot device 0bb4:0c01 not found'):
+            self.assertEqual(ic.check_said(json.dumps({'detail': said}).encode()), '')
+        self.assertEqual(ic.check_said(b''), '')
+        self.assertEqual(ic.check_said(b"Traceback (most recent call last):\nModuleNotFoundError: No module named 'usb'\n"),
+                         "ModuleNotFoundError: No module named 'usb'")
 
     def test_a_flash_laid_out_otherwise(self):
         d = self.dot()

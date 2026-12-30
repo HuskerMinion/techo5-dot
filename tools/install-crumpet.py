@@ -294,13 +294,38 @@ class Rescue:
         os.replace(part, local)
 
 
+def check_said(out):
+    """What run_echo_fastboot.py --check gave as its reason, or '' while there is no Dot in fastboot."""
+    text = out.decode('utf-8', 'replace').strip()
+    m = re.findall(r'"detail": ("(?:[^"\\]|\\.)*")', text)
+    said = json.loads(m[-1]) if m else (text.splitlines() or [''])[-1]
+    return '' if re.search(r'no fastboot device|fastboot device \S+ not found', said, re.I) else said
+
+
 def enter_rescue(a, u, image, enter, python):
     if not u.up():
         cmd = [python, enter, '--bundle', image, '--adb', tool(a.adb)[0], '--timeout', '60']
 
+        told = set()
+
         def fastboot():
-            return bool(u.up()) or subprocess.run(cmd + ['--check'], env=usb_env(), stdin=subprocess.DEVNULL,
-                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            if u.up():
+                return True
+            r = subprocess.run(cmd + ['--check'], env=usb_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+            if r.returncode == 0:
+                return True
+            said = check_said(r.stdout)
+            if re.search(r'LK build.*does not match', said):
+                # Waiting does not change this one: the rescue image is made for one version of the bootloader (LK).
+                fail("the Dot is in fastboot, but the rescue image in %s is made for another version of its bootloader "
+                     "(%s). Nothing was written. Run echo-mt8167-installer from that folder again with the Dot in "
+                     "fastboot: it makes the rescue image for the version it finds. Then run this again"
+                     % (os.path.dirname(image), said))
+            if said and said not in told:
+                told.add(said)
+                note('the check for the Dot in fastboot says: %s' % said)
+            return False
         print('   Unplug the Dot. Hold its Action button (the one with the dot), plug the power back in, and let go\n'
               '   when the ring stays green.')
         wait_for('the Dot in fastboot', 1800, fastboot, 2)

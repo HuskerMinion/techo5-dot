@@ -48,6 +48,7 @@ copy back instead, with slot A selected in it and every other byte as saved. Lin
 and fastboot, run with firebreak's virtual environment (it re-runs itself under <firebreak>/.venv/bin/python).
 """
 import argparse
+import contextlib
 import importlib.util
 import os
 import pathlib
@@ -262,10 +263,10 @@ def active_slot(loader):
     return {'a': 'a', '_a': 'a', 'b': 'b', '_b': 'b'}.get(said)
 
 
-def check_slot(loader):
+def check_slot(loader, replace=False):
     """Before the first write: says so and asks where slot B, which the install replaces, is the slot in
-    use. The loader can't tell a Fire OS in slot B from a TECHO5 there, so a reinstall is asked too. With
-    nobody at the terminal it says it and goes on, so a reinstall from a script still works."""
+    use. The loader can't tell a Fire OS in slot B from a TECHO5 there, so a reinstall is asked too.
+    replace (--replace-slot-b) is the yes given ahead; with nobody at the terminal it is needed."""
     slot = active_slot(loader)
     if slot == 'a':
         note('slot A is in use; slot B gets TECHO5')
@@ -276,12 +277,30 @@ def check_slot(loader):
     note('slot B is the one in use on this Echo, and the install replaces what is in it.')
     note('If TECHO5 is already on it, that is expected. If not, the Fire OS it runs now is replaced and is not')
     note('saved. Slot A keeps the other Fire OS, which may be an older version. That is the one you can go back to.')
-    if interactive() and input('   Go on? [y/N]: ').strip().lower() not in ('y', 'yes'):
+    if replace:
+        note('going on: --replace-slot-b was given')
+        return
+    if not interactive():
+        fail('slot B is in use and nobody is at the terminal to confirm this; pass --replace-slot-b to replace it\n'
+             '   (nothing was written)')
+    try:
+        answer = input('   Go on? [y/N]: ')
+    except EOFError:
+        answer = ''
+    if answer.strip().lower() not in ('y', 'yes'):
         fail('stopped; nothing was written. Power-cycle the Echo and it starts as before')
+    # The Echo may have gone while the question waited: found here rather than 300 s into a write.
+    try:
+        there = loader.var('product') == LASER.product
+    except Fail:
+        there = False
+    if not there:
+        fail('the Echo stopped answering while the question waited; run the installer again (nothing was written)')
 
 
 def write_slot_b(loader, images):
-    """misc last: until it selects slot B, a first install that stops leaves Fire OS starting."""
+    """misc last: where slot A was in use, an install that stops before it leaves Fire OS starting. Where
+    slot B was, the Echo needs the installer again, or --select-a."""
     loader.flash('boot_b', images['boot_b'])
     loader.flash('system_b', images['payload'])
     loader.flash('misc', images['misc_b'])
@@ -299,14 +318,21 @@ class RestartWatch:
     LOOP, WITHIN = 5, 45
 
     def __init__(self, preloader):
-        self.preloader, self.starts = preloader, []
-        self.there = bool(preloader())
+        self.preloader, self.starts, self.there = preloader, [], False
+        self.there = self.look()
+
+    def look(self):
+        """Whether the window is open; as last seen where the ports could not be listed just now."""
+        try:
+            return bool(self.preloader())
+        except OSError:
+            return self.there
 
     def pause(self, seconds):
         """Waits, in place of time.sleep, looking for the window all the while."""
         end = time.monotonic() + seconds
         while True:
-            there = bool(self.preloader())
+            there = self.look()
             now = time.monotonic()
             if there and not self.there:
                 self.starts = [t for t in self.starts if now - t < self.WITHIN] + [now]
@@ -341,6 +367,18 @@ def bad_writes(console, images):
     return bad
 
 
+@contextlib.contextmanager
+def slot_b_selected():
+    """Once misc selects slot B, stopping no longer leaves the Echo as it was: whatever stops the install
+    also says so, and the way out."""
+    try:
+        yield
+    except Fail as e:
+        raise Fail('%s\n   misc selects slot B now, so the Echo starts that at every power-on. Run the installer again, or run\n'
+                   '   it with --select-a to go back to the Fire OS in slot A' % e) from None
+
+
+@slot_b_selected()
 def checked_rescue(loader, images, console):
     """Waits for the rescue and checks what was written. A bad write, whether it shows as a wrong hash or as
     a slot B that keeps restarting, is written again once; a second one stops the install."""
@@ -356,13 +394,17 @@ def checked_rescue(loader, images, console):
         except Restarting:
             why = 'slot B keeps restarting and the rescue does not come up, which a bad write can cause'
         if again:
-            fail('%s, also after writing it again. Make the USB wires shorter (under a foot, 30 cm), check the\n'
-                 '   connections and run the installer again. --select-a goes back to the Fire OS in slot A' % why)
+            fail('%s, also after writing it again. Make the USB wires shorter (under a foot, 30 cm), and check\n'
+                 '   the connections' % why)
         note(why + '; writing slot B once more')
         serial = loader.serial
-        loader.load(images['access'])
+        # Found afresh after the restart: the preloader's window can take the port name the rescue had, and
+        # nothing may be typed into that.
+        console.port = None
+        loader.load(images['access'], written=True)
         if loader.serial != serial:
-            fail('this is another Echo (%s, not %s); nothing was written to it' % (loader.serial, serial))
+            fail('this is another Echo (%s); nothing was written to it. This is about the first one, %s'
+                 % (loader.serial, serial))
         write_slot_b(loader, images)
 
 
@@ -380,6 +422,8 @@ def main():
     ap.add_argument('--key-file', help="a Home Assistant key to use (32 bytes of base64); default: the Echo's own, else a new one")
     ap.add_argument('--ssh-key', help='an SSH public key allowed in as root; its private key pushes the root filesystem')
     ap.add_argument('--identity', help='the private key for the push (default: --ssh-key without .pub)')
+    ap.add_argument('--replace-slot-b', action='store_true', help='replace slot B without asking, also where it is the '
+                    'slot in use (needed for that when nobody is at the terminal, or the output is piped)')
     ap.add_argument('--dry-run', action='store_true', help='build everything, touch no unit')
     ap.add_argument('--select-a', action='store_true', help="write misc's slot A block only: back to Fire OS")
     ap.add_argument('--misc', help="with --select-a: a saved copy of this Echo's misc to put back, slot A selected in it")
@@ -444,7 +488,7 @@ def main():
         loader.flash('misc', images['misc_a'])
         step('slot A selected: power-cycle the Echo and it boots Fire OS')
         return
-    check_slot(loader)
+    check_slot(loader, a.replace_slot_b)
     write_slot_b(loader, images)
     step('4. the rescue, the root filesystem, Home Assistant')
     console = Console(loader.serial, CONSOLE_TECHO5)

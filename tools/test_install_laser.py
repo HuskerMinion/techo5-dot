@@ -473,6 +473,12 @@ class Install(unittest.TestCase):
         self.assertIn('push-brownie-rootfs.py', push[1])
         self.assertEqual(push[2:6], ['--board', 'laser', '--only', '--installer'])
 
+    def test_replace_slot_b_reaches_the_check(self):
+        for given in ([], ['--replace-slot-b']):
+            with mock.patch.object(il, 'check_slot') as check:
+                m = self.run_main('--rootfs', self.rootfs, '--ssh-key', self.key + '.pub', *given)
+            check.assert_called_once_with(m.loader, bool(given))
+
     def test_select_a_writes_misc_only(self):
         m = self.run_main('--select-a')
         self.assertEqual(self.written(m), [('misc', self.images['misc_a'])])
@@ -499,18 +505,23 @@ class SlotInUse(unittest.TestCase):
     """check_slot, before the first write: which slot the loader says is in use, and the question where it
     is the one the install replaces (#245)."""
 
-    def check(self, said, answer=None):
+    def check(self, said, answer=None, replace=False, product=il.LASER.product):
+        """answer: what is typed, an exception input() raises, or None for nobody at the terminal."""
         loader = mock.Mock()
-        loader.var.side_effect = said if isinstance(said, Exception) else None
-        loader.var.return_value = said
+
+        def var(name):
+            value = {'current-slot': said, 'product': product}[name]
+            if isinstance(value, Exception):
+                raise value
+            return value
+        loader.var.side_effect = var
         notes = []
         with mock.patch.object(il, 'note', side_effect=notes.append), \
                 mock.patch.object(il, 'interactive', return_value=answer is not None), \
-                mock.patch('builtins.input', return_value=answer) as asked:
+                mock.patch('builtins.input', side_effect=[answer]) as asked:
             try:
-                il.check_slot(loader)
+                il.check_slot(loader, replace)
             finally:
-                loader.var.assert_called_once_with('current-slot')
                 loader.flash.assert_not_called()
         return ' '.join(notes), asked.called
 
@@ -526,15 +537,27 @@ class SlotInUse(unittest.TestCase):
             self.assertIn('slot B is the one in use', notes)
             self.assertIn('Slot A keeps the other Fire OS', notes)
             self.assertTrue(asked)
-        for answer in ('', 'n', 'what'):
+        for answer in ('', 'n', 'what', EOFError()):
             with self.assertRaises(techo5lib.Fail) as e:
                 self.check('_b', answer)
             self.assertIn('nothing was written', str(e.exception))
 
-    def test_nobody_to_ask_is_told_and_goes_on(self):
-        notes, asked = self.check('_b')
-        self.assertIn('slot B is the one in use', notes)
-        self.assertFalse(asked)
+    def test_nobody_to_ask_needs_the_switch(self):
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.check('_b')
+        self.assertIn('--replace-slot-b', str(e.exception))
+        self.assertIn('nothing was written', str(e.exception))
+        for answer in (None, ''):
+            notes, asked = self.check('_b', answer, replace=True)
+            self.assertIn('slot B is the one in use', notes)
+            self.assertFalse(asked)
+        self.assertFalse(self.check('_a')[1])  # slot A in use: nothing to confirm
+
+    def test_an_echo_gone_while_asked_stops(self):
+        for product in (techo5lib.Fail('no answer in 30 s'), 'other'):
+            with self.assertRaises(techo5lib.Fail) as e:
+                self.check('_b', 'y', product=product)
+            self.assertIn('stopped answering', str(e.exception))
 
     def test_no_answer_or_an_odd_one_goes_on(self):
         for said in (techo5lib.Fail('no current-slot from the loader'), '', '_c', 'yes'):
@@ -572,6 +595,59 @@ class Restarts(unittest.TestCase):
             self.assertIsNone(self.watch(windows, 240), what)
 
 
+    def test_ports_that_cannot_be_listed(self):
+        now, looks = [0.0], [0]
+
+        def preloader():
+            looks[0] += 1
+            if looks[0] % 2:
+                raise OSError('usb')
+            return ['port']  # there all along: listing errors in between are not restarts
+        with mock.patch.object(il.time, 'monotonic', side_effect=lambda: now[0]), \
+                mock.patch.object(il.time, 'sleep', side_effect=lambda s: now.__setitem__(0, now[0] + s)):
+            il.RestartWatch(preloader).pause(30)
+        self.assertGreater(looks[0], 100)
+
+
+class LoadAgain(unittest.TestCase):
+    """RamLoader.load after slot B was written: no message says that nothing was (the retry of a bad write)."""
+
+    def stop(self, board, written, devices=None, refused=None, size=None):
+        stubs = stub_firebreak()
+        laser, error = stubs['firebreak.laser'], stubs['firebreak.ui'].FatalError
+        up = []
+
+        def window(data, fresh, seconds):
+            if refused:
+                e = error()
+                e.message = refused
+                raise e
+            up.append(data)
+        laser.through_window = window
+        laser.fastboot_devices = lambda: devices if up else ''
+        loader = ib.RamLoader(board)
+        now = [0]
+        with mock.patch.dict(sys.modules, stubs), mock.patch.object(ib, 'interactive', return_value=False), \
+                mock.patch.object(ib, 'note'), \
+                mock.patch.object(ib.time, 'monotonic', side_effect=lambda: now[0]), \
+                mock.patch.object(ib.time, 'sleep', side_effect=lambda s: now.__setitem__(0, now[0] + 1)), \
+                mock.patch.object(loader, 'var', side_effect=lambda n: board.product if n == 'product' else size), \
+                self.assertRaises(techo5lib.Fail) as e:
+            loader.load(os.devnull, **({'written': True} if written else {}))
+        return str(e.exception)
+
+    def test_messages(self):
+        for board in (ib.BROWNIE, il.LASER):
+            for case, first in ((dict(devices=''), '(nothing was written)'),
+                                (dict(devices='A\tfastboot\nB\tfastboot\n'), '(nothing was written)'),
+                                (dict(refused='No window in 180 s; nothing was written. Power-cycle'), 'nothing was written'),
+                                (dict(devices='A\tfastboot\n', size='0x1'), 'stopping before any write')):
+                self.assertIn(first, self.stop(board, False, **case))
+                again = self.stop(board, True, **case)
+                self.assertNotIn('nothing was written', again)
+                self.assertNotIn('before any write', again)
+
+
 class CheckedRescue(unittest.TestCase):
     """checked_rescue: what is read back in the rescue, and the one more write after a bad one."""
 
@@ -586,18 +662,27 @@ class CheckedRescue(unittest.TestCase):
                 f.write(n.encode() * 1000)
 
     def run_it(self, rescues, serials=('G0SERIAL',)):
-        """rescues: for each start, Restarting or the partitions found bad in the rescue."""
+        """rescues: for each start, Restarting, a Fail, or the partitions found bad in the rescue."""
         loader = mock.Mock(serial='G0SERIAL')
         serials = iter(serials)
-        loader.load.side_effect = lambda access: setattr(loader, 'serial', next(serials))
-        waits = [r if r is il.Restarting else None for r in rescues]
+        console = mock.Mock(port='/dev/ttyACM0')
+
+        def load(access, written=False):
+            self.assertTrue(written)
+            self.assertIsNone(console.port)  # looked for afresh: the preloader may have that name now
+            got = next(serials)
+            if isinstance(got, Exception):
+                raise got
+            loader.serial = got
+        loader.load.side_effect = load
+        waits = [None if isinstance(r, list) else r for r in rescues]
         notes = []
         with mock.patch.dict(sys.modules, self.firebreak()), \
                 mock.patch.object(ib, 'wait_rescue', side_effect=waits) as wait, \
-                mock.patch.object(il, 'bad_writes', side_effect=[r for r in rescues if r is not il.Restarting]), \
+                mock.patch.object(il, 'bad_writes', side_effect=[r for r in rescues if isinstance(r, list)]), \
                 mock.patch.object(il, 'note', side_effect=notes.append):
             try:
-                il.checked_rescue(loader, self.images, mock.Mock())
+                il.checked_rescue(loader, self.images, console)
                 error = None
             except techo5lib.Fail as e:
                 error = str(e)
@@ -620,7 +705,7 @@ class CheckedRescue(unittest.TestCase):
         for bad in (il.Restarting, ['boot_b'], ['boot_b', 'system_b']):
             loader, _, error = self.run_it([bad, []])
             self.assertIsNone(error)
-            loader.load.assert_called_once_with(self.images['access'])
+            loader.load.assert_called_once_with(self.images['access'], written=True)
             self.assertEqual([c.args for c in loader.flash.call_args_list],
                              [('boot_b', self.images['boot_b']), ('system_b', self.images['payload']),
                               ('misc', self.images['misc_b'])])
@@ -635,7 +720,15 @@ class CheckedRescue(unittest.TestCase):
     def test_another_echo_is_not_written(self):
         loader, _, error = self.run_it([il.Restarting], serials=('G0OTHER',))
         self.assertIn('another Echo', error)
+        self.assertIn('--select-a', error)
         loader.flash.assert_not_called()
+
+    def test_every_stop_names_the_way_back(self):
+        gone = techo5lib.Fail('the Echo did not answer on USB')
+        for rescues, serials in (([gone], ()), ([il.Restarting], (techo5lib.Fail('no fastboot came up'),))):
+            _, _, error = self.run_it(rescues, serials)
+            self.assertIn('misc selects slot B now', error)
+            self.assertIn('--select-a', error)
 
     def unit(self, boot_b, system_b):
         """A console that runs the read-back in a shell, on a stand-in for the unit's sysfs and /dev."""

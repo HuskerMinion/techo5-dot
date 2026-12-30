@@ -294,13 +294,44 @@ class Rescue:
         os.replace(part, local)
 
 
+def check_said(out):
+    """What run_echo_fastboot.py --check gave as its reason, or '' while there is no Dot in fastboot."""
+    text = out.decode('utf-8', 'replace').strip()
+    m = re.findall(r'"detail": ("(?:[^"\\]|\\.)*")', text)
+    said = json.loads(m[-1]) if m else (text.splitlines() or [''])[-1]
+    return '' if re.search(r'no fastboot device|fastboot device \S+ not found', said, re.I) else said
+
+
 def enter_rescue(a, u, image, enter, python):
     if not u.up():
         cmd = [python, enter, '--bundle', image, '--adb', tool(a.adb)[0], '--timeout', '60']
 
+        told = set()
+
         def fastboot():
-            return bool(u.up()) or subprocess.run(cmd + ['--check'], env=usb_env(), stdin=subprocess.DEVNULL,
-                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            if u.up():
+                return True
+            r = subprocess.run(cmd + ['--check'], env=usb_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+            if r.returncode == 0:
+                return True
+            said = check_said(r.stdout)
+            if re.search(r'LK build.*does not match', said):
+                # Waiting does not change this one: the rescue image is made for one version of the bootloader (LK).
+                fail("the Dot is in fastboot, but the rescue image in %s is made for another version of its bootloader "
+                     "(%s). Nothing was written. To make the right one, with the Dot still in fastboot:\n"
+                     "   1. Start echo-mt8167-installer from that folder and pick 2 (Bootchain). Don't pick 0 or 1.\n"
+                     "   2. Let it start the rescue on the Dot. Answer N when it offers a backup.\n"
+                     "   3. When it says 'Type YES to install', type no. It says it was canceled, and nothing is written.\n"
+                     "   4. Leave the Dot plugged in and run this again" % (os.path.dirname(image), said))
+            if re.search(r'Unexpected LK build', said):
+                fail("the Dot is in fastboot, but the echo-mt8167-installer in %s doesn't know the version of its "
+                     "bootloader (%s). Nothing was written. Get that project's newest release, unpack it into a new "
+                     "folder and give that one with --mt8167" % (os.path.dirname(image), said))
+            if said and said not in told:
+                told.add(said)
+                note('the check for the Dot in fastboot says: %s' % said)
+            return False
         print('   Unplug the Dot. Hold its Action button (the one with the dot), plug the power back in, and let go\n'
               '   when the ring stays green.')
         wait_for('the Dot in fastboot', 1800, fastboot, 2)

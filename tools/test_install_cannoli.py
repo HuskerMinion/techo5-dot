@@ -21,6 +21,7 @@ spec = importlib.util.spec_from_file_location('install_cannoli', os.path.join(HE
 ic = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ic)
 import techo5lib  # noqa: E402
+from test_cannoli_module import CRCS, make_fit, make_kernel, make_ko, stock_ko  # noqa: E402
 
 SIM = os.path.join(HERE, 'sim-cannoli-adb.py')
 SERIAL = 'G0000TEST0000001'
@@ -446,13 +447,14 @@ class Simulated(unittest.TestCase):
         os.makedirs(os.path.join(self.m0, 'firmware'))
         for n in (1, 2, 7, 8):
             with open(os.path.join(self.m0, 'u_%d.bin' % n), 'wb') as f:
-                f.write(fit(bytes([n]) * 300))
+                # boot_a (7) has a kernel, which cannoli_hwfixup.ko is checked against.
+                f.write(make_fit(make_kernel()) + b'\xff' * 5000 if n == 7 else fit(bytes([n]) * 300))
         for n in range(4):
             with open(os.path.join(self.m0, 'brhgptlk_%d.bin' % n), 'wb') as f:
                 f.write(b'\x55' * 4096)
         for m in ic.MODULES:
             with open(os.path.join(self.m0, 'modules', m + '.ko'), 'wb') as f:
-                f.write(m.encode())
+                f.write(stock_ko(name=m))
         with open(os.path.join(self.m0, 'firmware', 'bt.cfg'), 'wb') as f:
             f.write(b'cfg')
         self.inputs = os.path.join(self.d, 'inputs')
@@ -463,7 +465,7 @@ class Simulated(unittest.TestCase):
         self.hwfixup = os.path.join(self.d, 'unit', 'builds', 'cannoli_hwfixup.ko')
         os.makedirs(os.path.dirname(self.hwfixup))
         with open(self.hwfixup, 'wb') as f:
-            f.write(b'\x7fELF hwfixup')
+            f.write(make_ko())
         self.env = dict(os.environ, TECHO5_SIM_M0=self.m0, TECHO5_SIM_SERIAL=SERIAL, TECHO5_SIM_DIR=os.path.join(self.d, 'sim'),
                         TECHO5_NO_PROMPT='1', TECHO5_BACKUPS=os.path.join(self.d, 'backups'))
 
@@ -931,12 +933,85 @@ class Simulated(unittest.TestCase):
         open(built, 'wb').close()
         self.assertEqual(ic.find_hwfixup(self.hwfixup_args(), repo), built)
 
+    def rootfs(self, module, name='rootfs.tar.gz'):
+        path = os.path.join(self.d, name)
+        make_rootfs(path, [('sbin/wpa_supplicant', b'WPA')] + ([('./' + ic.ROOTFS_HWFIXUP, module)] if module is not None else []))
+        return path
+
+    def fits(self):
+        return {8349: self.unit_boot_a(), 8888: ic.fit_image(fit(b'other build' * 30))}
+
+    def used(self, *extra, **kw):
+        cmd = self.main_rooted('NS6575/8349', '0013323246980', self.fits(), *extra, **kw)[0]
+        return cmd[cmd.index('--hwfixup') + 1]
+
+    def test_the_release_module_is_the_default(self):
+        # The root filesystem's, over a build of the owner's; and with nothing built at all.
+        module = make_ko() + b'release'
+        rootfs = self.rootfs(module)
+        for _ in range(2):
+            path = self.used('--rootfs', rootfs, '--accept-bl2', dry_run=False)
+            self.assertEqual(path, os.path.join(self.d, 'backups', SERIAL, 'builds', 'cannoli_hwfixup.from-rootfs.ko'))
+            with open(path, 'rb') as f:
+                self.assertEqual(f.read(), module)
+            if os.path.exists(self.hwfixup):
+                os.remove(self.hwfixup)
+
+    def test_the_flags_win_over_the_release_module(self):
+        rootfs = self.rootfs(make_ko())
+        mine = os.path.join(self.d, 'mine.ko')
+        with open(mine, 'wb') as f:
+            f.write(make_ko() + b'mine')
+        self.assertEqual(self.used('--rootfs', rootfs, '--hwfixup', mine), mine)
+        self.assertTrue(self.used('--rootfs', rootfs, '--no-hwfixup').endswith('no-hwfixup.ko'))
+
+    def test_a_release_without_the_module_leaves_a_build_of_the_owners(self):
+        self.assertEqual(self.used('--rootfs', self.rootfs(None)), self.hwfixup)
+
+    def test_an_8888_unit_takes_the_same_module(self):
+        with open(os.path.join(self.m0, 'u_7.bin'), 'wb') as f:
+            f.write(make_fit(make_kernel(release='-ab0013759592448')) + b'\xff' * 5000)
+        for m in ic.MODULES:
+            with open(os.path.join(self.m0, 'modules', m + '.ko'), 'wb') as f:
+                f.write(stock_ko(8888, m))
+        fits = {8888: self.unit_boot_a(), 8349: ic.fit_image(fit(b'other build' * 30))}
+        cmd = self.main_rooted('NS65751/8888', '0013759592580', fits, '--rootfs', self.rootfs(make_ko()))[0]
+        self.assertTrue(cmd[cmd.index('--hwfixup') + 1].endswith('from-rootfs.ko'))
+
+    def test_a_module_that_does_not_fit_stops_before_slot_b(self):
+        good = make_ko()
+        for bad, text in ((make_ko(crcs=dict(CRCS, module_layout=1)), 'module_layout'),
+                          (make_ko(vermagic='5.4.86-ab0013323246848 SMP mod_unload ARMv7 '), 'is built for kernel'),
+                          (good[:len(good) // 2], 'cut short'), (b'<html>', 'not a kernel module'), (b'', 'not a kernel module')):
+            mine = os.path.join(self.d, 'mine.ko')
+            with open(mine, 'wb') as f:
+                f.write(bad)
+            for extra in (['--rootfs', self.rootfs(bad, 'bad.tar.gz')], ['--rootfs', self.rootfs(good), '--hwfixup', mine]):
+                for dry in (True, False):
+                    with self.assertRaises(techo5lib.Fail) as e:
+                        self.main_rooted('NS6575/8349', '0013323246980', self.fits(), *extra, dry_run=dry)
+                    for part in (text, "does not fit this Dot's kernel", 'Slot B was not written'):
+                        self.assertIn(part, str(e.exception))
+                    self.assertEqual(self.built, [])
+
+    def test_a_cut_root_filesystem_stops_before_touching_the_unit(self):
+        path = self.rootfs(os.urandom(200000))
+        with open(path, 'r+b') as f:
+            f.truncate(os.path.getsize(path) // 2)
+        with self.assertRaises(techo5lib.Fail) as e:
+            self.main_rooted('NS6575/8349', '0013323246980', self.fits(), '--rootfs', path)
+        self.assertIn('not a readable tarball', str(e.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')))
+
+    def test_rescue_only_does_not_need_the_root_filesystem(self):
+        self.assertEqual(self.used('--rescue-only', '--rootfs', self.rootfs(make_ko())), self.hwfixup)
+
     def test_without_hwfixup_it_is_said_up_front(self):
         os.remove(self.hwfixup)
         for dry, then in ((False, 'This run stops once the backup is taken'), (True, 'This dry run goes on without it')):
             with mock.patch('sys.stdout', io.StringIO()) as out:
                 self.assertIsNone(ic.find_hwfixup(self.hwfixup_args(dry_run=dry), os.path.join(self.d, 'repo')))
-            for text in ('no cannoli_hwfixup.ko', 'no speaker, microphones, wake word or LED ring', 'never in the release',
+            for text in ('no cannoli_hwfixup.ko', 'no speaker, microphones, wake word or LED ring', 'techo5-cannoli-rootfs-<version>.tar.gz',
                          'tools/linux/build-cannoli-hwfixup.sh', '--hwfixup <file>', then):
                 self.assertIn(text, out.getvalue())
 

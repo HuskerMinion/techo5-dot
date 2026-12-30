@@ -19,7 +19,8 @@ The Echo Input (cupcake) is the Dot 3's board and runs this same root filesystem
 
 --board cannoli builds the Echo Dot 5th gen's: echod built with -tags dot,cannoli, its boot scripts
 (rootfs-cannoli, over the Dot 2's), our wpa_supplicant, and the Bluetooth stack for its stock kernel
-(build-cannoli-bt-modules.sh, with their load-order) and ubiblock (through which boot.sh adopts the unit's
+(build-cannoli-bt-modules.sh, with their load-order), cannoli_hwfixup.ko (build-cannoli-hwfixup.sh), which
+install-cannoli.py takes out of it for the slot-B ramdisk, and ubiblock (through which boot.sh adopts the unit's
 speaker tuning from system_a); no wmtup. Its Wi-Fi and Bluetooth driver and
 firmware are the unit's own and stay out: the slot-B ramdisk, built from the unit's backup, adopts them
 into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's.
@@ -452,6 +453,9 @@ def main(argv=None):
     ap.add_argument('--bt-modules', default=j(REPO, 'build', 'bt-modules'),
                     help="with --board donut: build-bt-modules.sh's cmac.ko, bluetooth.ko, hci_vhci.ko and rfcomm.ko; "
                          "with --board cannoli the default is build/cannoli-bt-modules, build-cannoli-bt-modules.sh's")
+    ap.add_argument('--hwfixup', default=j(REPO, 'build', 'cannoli-hwfixup', 'cannoli_hwfixup.ko'),
+                    help="with --board cannoli: build-cannoli-hwfixup.sh's module, which install-cannoli.py takes from the "
+                         "root filesystem for slot B's ramdisk; without it the installer needs one given")
     ap.add_argument('--crumpet-bt-modules', default=j(REPO, 'build', 'crumpet-bt-modules'),
                     help="with --board donut: the same four for the 2019 Echo Dot 3's 32-bit kernel, "
                          "build-crumpet-bt-modules.sh's; without them the image has no Bluetooth audio there")
@@ -495,6 +499,7 @@ def main(argv=None):
     # The Echo 4th gen (laser) is the Echo Dot 4th gen's image with its own overlay over rootfs-brownie
     # (rootfs-laser: eMMC in place of UBI) and echod built with -tags dot,cannoli,brownie,laser.
     laser = a.board == 'laser'
+    hwfixup = None
     brownie = a.board == 'brownie' or laser
     cannoli = a.board == 'cannoli' or brownie
     busybox = j(a.inputs, 'busybox.static')
@@ -511,6 +516,10 @@ def main(argv=None):
             with open(order_file) as f:
                 order = [l.strip() for l in f if l.strip()]
             modules = [j(a.bt_modules, m + '.ko') for m in order] + [order_file]
+        if not brownie:
+            hwfixup = a.hwfixup if os.path.exists(a.hwfixup) else None
+            if not hwfixup:
+                print('no %s: install-cannoli.py will need one given (tools/linux/build-cannoli-hwfixup.sh builds it)' % a.hwfixup)
         if brownie:
             # Built beside the Bluetooth modules, not in their load-order: boot.sh loads it by name, on the
             # Echo Dot 4th gen with clock and on the Echo 4th gen (laser).
@@ -599,6 +608,9 @@ def main(argv=None):
         cmd += ['--add', a.wpa_supplicant + '=/sbin/wpa_supplicant']
         for m in modules:
             cmd += ['--data', '%s=/usr/lib/techo5/modules/%s' % (m, os.path.basename(m))]
+        if hwfixup:
+            # Not in the load-order, so no slot loads it: the ramdisk has it loaded before a slot starts.
+            cmd += ['--data', hwfixup + '=/usr/lib/techo5/modules/cannoli_hwfixup.ko']
         for m in crumpet_modules:
             cmd += ['--data', '%s=/usr/lib/techo5/modules/crumpet/%s' % (m, os.path.basename(m))]
     else:

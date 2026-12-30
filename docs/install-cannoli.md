@@ -11,8 +11,8 @@ They run the same TECHO5 and install the same way. A few commands differ for the
 says so. **Use the right ones.** The clock model has its own bootloader. It has been installed on far fewer Dots
 too, so expect more surprises with it.
 
-This is one of the harder installs. You connect a USB cable to the board, and you build two small pieces on
-a Linux computer. Take your time with those. After that the installer does the work.
+This is one of the harder installs. You connect a USB cable to the board. Take your time with
+that. After that the installer does the work.
 
 One warning first. If something goes wrong, this can brick the Dot. So use one you can live without, and
 don't pull the power or the USB cable while anything is being written.
@@ -64,7 +64,7 @@ done, because it slows everything on the Pi's USB.
 Install the tools:
 
 ```
-sudo apt install git python3 build-essential bc bison flex libssl-dev curl xz-utils bzip2 pkgconf adb fastboot libusb-1.0-0
+sudo apt install git python3 curl adb fastboot libusb-1.0-0
 curl -LsSf https://astral.sh/uv/install.sh | sh
 . "$HOME/.local/bin/env"
 ```
@@ -90,12 +90,9 @@ sudo usermod -aG plugdev,dialout "$USER"
 
 Now log out and back in. On Arch, there's no `dialout` group, so use `uucp` in both places.
 
-Last, download two files from the
+Last, download `techo5-cannoli-rootfs-<version>.tar.gz` from the
 [latest release](https://github.com/HuskerMinion/techo5-dot/releases/latest) into the folder that holds the
-three projects:
-
-- `techo5-cannoli-rootfs-<version>.tar.gz`: TECHO5 itself.
-- `techo5-cannoli-bt-modules-source.tar.xz`: the kernel source you need in step 4.
+three projects. That's TECHO5 itself.
 
 ## Step 3: Unlock it
 
@@ -155,56 +152,26 @@ With a clock, firebreak roots the build your Dot already has. If that isn't 8349
 [Firebreak's guide](https://github.com/Gamer92000/firebreak/blob/main/docs/cheesecake.md#restore-stock) has the
 steps. That isn't one-way.
 
-## Step 4: Build the two pieces
+## Step 4: Do a dry run
 
-One is a Wi-Fi program that works with the Dot's Wi-Fi chip. The other is `cannoli_hwfixup.ko`, a small
-driver that turns on the speaker, the microphones and the light ring. **Without it the Dot starts, but it
-can't hear or make a sound.**
-
-The driver is made for your own Dot, so the installer backs the Dot up first. Nothing is written to the Dot
-in this step.
+This backs up the Dot, checks everything and builds the image for your Dot. It writes nothing to the Dot.
 
 ```
 cd ../techo5-dot
 python3 ../techo5/tools/fetch-inputs.py --device dot --dot . --out inputs
-bash tools/linux/build-wpa-supplicant.sh
 python3 tools/install-cannoli.py --serial $DOT_SERIAL --rootfs ../techo5-cannoli-rootfs-<version>.tar.gz --dry-run
 ```
 
-If the second command can't download from musl.cc, that site is down. Get the same file from
-[this GitHub mirror](https://github.com/musl-cc/musl.cc/releases/tag/v0.0.1), then run the last two commands again:
-
-```
-mkdir -p ~/wpa-build/dl
-curl -fL -o ~/wpa-build/dl/armv7l-linux-musleabihf-cross.tgz https://github.com/musl-cc/musl.cc/releases/download/v0.0.1/armv7l-linux-musleabihf-cross.tgz
-```
-
-The build checks the file before it uses it.
-
-The dry run may ask for your Wi-Fi and a name. It'll say `cannoli_hwfixup.ko` is missing. That's expected, you're about to build it:
-
-```
-mkdir -p ~/cannoli-kernel-6571/kernel/mediatek
-tar xJf ../techo5-cannoli-bt-modules-source.tar.xz -C ~/cannoli-kernel-6571/kernel/mediatek
-M0=backups/$DOT_SERIAL/m0
-BOOT=$(awk -F'\t' '$2 == "boot_a" {print $1}' $M0/ubi-sha256.txt)
-bash tools/linux/build-cannoli-hwfixup.sh none $M0/$BOOT.bin $M0/modules/*.ko
-```
-
-This one takes a while, from about 8 minutes to half an hour. Long stretches with no output are normal.
+It may ask for your Wi-Fi and a name. Look for a line that starts with `cannoli_hwfixup.ko:` and says the symbol checks
+match this Dot's kernel. That's the driver for the speaker, the microphones and the light ring. It comes with the
+release. If it doesn't fit your Dot, the installer stops and says so.
 
 You may see a note that there's no Bluetooth payload. You can ignore it. Bluetooth is already in the release.
 That piece is only for the [rescue system](cannoli-details.md#bluetooth-in-the-rescue-system).
 
 ## Step 5: Install TECHO5
 
-Do one more dry run. This time the `hwfixup:` line should show a file:
-
-```
-python3 tools/install-cannoli.py --serial $DOT_SERIAL --rootfs ../techo5-cannoli-rootfs-<version>.tar.gz --dry-run
-```
-
-Then do it for real:
+Now do it for real:
 
 ```
 python3 tools/install-cannoli.py --serial $DOT_SERIAL --rootfs ../techo5-cannoli-rootfs-<version>.tar.gz
@@ -304,7 +271,7 @@ The steps are in [TECHO5 only](cannoli-details.md#techo5-only).
 | The computer never sees the Dot | Check the three wires, and plug straight into the computer. On Linux, `dmesg` saying "Maybe the USB cable is bad?" means one of the contacts is poor. |
 | `adb devices` says `unauthorized` | The Dot isn't rooted yet, or another computer rooted it. Run step 3 on this computer. |
 | "Permission denied" on `/dev/ttyACM0` | The `72-techo5.rules` line from step 2 is missing, or you haven't logged out and back in since. Fix that and run the installer again. |
-| No sound, no wake word and no light ring | The driver from step 4 is missing. [Add it](cannoli-details.md#no-sound-wake-word-or-light-ring), no reinstall needed. |
+| No sound, no wake word and no light ring | The driver for them is missing. [Add it](cannoli-details.md#no-sound-wake-word-or-light-ring), no reinstall needed. |
 | It doesn't react to the wake word, but the rest works | Look at **Microphone mute** in Home Assistant first. |
 | It's back in Fire OS after a restart | Do step 6. |
 | Home Assistant doesn't find it | Add the ESPHome integration by hand with the Dot's IP address and port 6053. |

@@ -11,7 +11,7 @@
 #
 # The tree: Amazon's Echo_Dot_5th_Gen_src-6.5.7.1-20251027 drop, with FILL set to the 5.4 tree of the
 # complete 6.5.5.5 drop for what the newer one leaves out (cannoli_tree). With it every CRC matched the
-# shipped kernel's (2026-11-21: Bluetooth's 265, the hwfixup's 16); 6.5.5.5's own tree differs in half.
+# shipped kernel's (2026-11-21: Bluetooth's 265; 2026-12-30: the hwfixup's 47); 6.5.5.5's own tree differs in half.
 # The config is the shipped kernel's own (IKCONFIG, out of the stock boot.img), or CONFIG, with the
 # Bluetooth stack as modules on top: one tree serves both scripts, and modules change nothing built in.
 # LOCALVERSION -ab0013323246848 as the shipped release (8349's).

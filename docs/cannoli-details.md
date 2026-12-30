@@ -88,9 +88,9 @@ The others come from what owners reported in
 
 `update-boot.py` takes the names from the image already on the Dot.
 
-**`cannoli_hwfixup.ko`** builds with step 4 of the guide as it is written. The one on my Dot was built from Amazon's
-own source for the clock model (6.5.7.1). The release's kernel source also builds against that Dot's kernel, with
-every check passing, but that build hasn't run on a Dot yet.
+**`cannoli_hwfixup.ko`** in the release is the same file for both models. All 47 of its symbol checks pass on this
+model's own 8349 and 8888 kernels. The one on my Dot is an earlier build, from Amazon's own source for the clock
+model (6.5.7.1).
 
 DieSchatten added this model to the installer
 ([#125](https://github.com/HuskerMinion/techo5-dot/pull/125)). graetzu worked out the display and the change that
@@ -98,22 +98,18 @@ makes TECHO5 start first ([techo5-cheesecake](https://github.com/graetzu/techo5-
 
 ## Windows, Mac and Raspberry Pi
 
-The unlock and install run on Windows and a Raspberry Pi too. Two builds are pickier: `build-wpa-supplicant.sh`
-and `build-cannoli-hwfixup.sh` need an ordinary 64-bit PC (x86_64) with Linux.
-
-**Raspberry Pi:** do the unlock and install on the Pi, and the two builds on a PC. Copy `backups/<serial>/`
-to the PC first, then copy `build/wpa_supplicant/` and `build/cannoli-hwfixup/` back.
+The unlock and install run on Windows and a Raspberry Pi too. There's nothing to compile. The release carries the
+Wi-Fi program and the driver that the guide used to have you build.
 
 **Windows:** run firebreak and the installer with Windows' own Python, not in WSL. The Dot shows up on USB
-for less than a second, and WSL is too slow to catch it. Do the two builds in WSL's Ubuntu. Then:
+for less than a second, and WSL is too slow to catch it. Also:
 
 - Device Manager may show the Dot with error Code 28. Give it Google's "Android ADB Interface" driver by
   hand. You may have to do that again for TWRP, which shows up as a new device.
 - You can read the serial there too. It's the last part of the instance path,
   `USB\VID_1949&PID_0660\<serial>`, when you plug the Dot in with the action button held.
 
-**Mac:** the installer is written to run on macOS, but I don't have a report of a Dot 5 install from one. The
-two builds need a Linux PC.
+**Mac:** the installer is written to run on macOS, but I don't have a report of a Dot 5 install from one.
 
 **Arch Linux:** there's no `dialout` group, so firebreak's `usermod` line fails as a whole and adds you to
 neither group ([#136](https://github.com/HuskerMinion/techo5-dot/issues/136)). Run
@@ -130,7 +126,9 @@ and builds, and writes nothing to the Dot.
 4. **Backs it up** to `backups/<serial>/m0/`: every volume but `cache` and `userdata`, and the Wi-Fi and
    Bluetooth drivers. Each copy is checked against the Dot. If something changed since the last run, the new
    copy goes beside the old one, so a few runs can take several hundred MB.
-5. **Builds slot B.** A real run stops here if `cannoli_hwfixup.ko` is missing.
+5. **Builds slot B.** It takes `cannoli_hwfixup.ko` from the release's root filesystem and checks it against
+   the kernel it just backed up. It stops here if the driver doesn't fit, and a real run stops if it's missing.
+   `--hwfixup <file>` uses your own build, and `--no-hwfixup` leaves the driver out.
 6. **Asks for your Wi-Fi and a name**, and makes the Home Assistant key. If the Dot already has them, it keeps
    them.
 7. **Writes slot B**, reads it back, then copies TECHO5 onto `userdata`. If room is tight, it sends TECHO5 in
@@ -394,12 +392,17 @@ The Dot joins Wi-Fi and Home Assistant, but it's silent and the ring is dark. Sl
 
 You don't have to reinstall. Turn on the Dot's SSH switch, then:
 
-1. Build the driver from the backup you already have. Run every command in
-   [step 4 of the guide](install-cannoli.md#step-4-build-the-two-pieces) except the `install-cannoli.py` one.
-2. Do a dry run:
+1. Take the driver out of the release. Download `techo5-cannoli-rootfs-<version>.tar.gz`, newer than
+   dot-v1.0.119, into your `techo5-dot` folder and run this there:
 
    ```
-   python3 tools/update-boot.py --serial <serial> --address <address> --hwfixup build/cannoli-hwfixup/cannoli_hwfixup.ko --dry-run
+   tar xzf techo5-cannoli-rootfs-<version>.tar.gz usr/lib/techo5/modules/cannoli_hwfixup.ko
+   ```
+
+2. Do a dry run. It checks the driver against your Dot's kernel:
+
+   ```
+   python3 tools/update-boot.py --serial <serial> --address <address> --hwfixup usr/lib/techo5/modules/cannoli_hwfixup.ko --dry-run
    ```
 
 3. Run it again without `--dry-run`, and add `--accept-ramdisk-changes <digest>` with the digest it printed.

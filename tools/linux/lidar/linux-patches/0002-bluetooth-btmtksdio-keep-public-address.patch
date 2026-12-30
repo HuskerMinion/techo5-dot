@@ -8,7 +8,7 @@ so bluetoothd showed a phone none of its audio services, and the phone paired an
 left 4 s later. Program hdev->public_addr at the end of a successful setup; on
 failure log it and keep the chip's own address.
 
-The same change as TECHO5's for the Echo Pop (tools/linux/mt8512/kernel/patches/0016).
+The same change as TECHO5's for the Echo Pop (tools/linux/mt8519/kernel/patches/0026).
 
 SPDX-License-Identifier: GPL-2.0
 

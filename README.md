@@ -333,7 +333,7 @@ The one with a clock (AEOCZ, `cheesecake`) runs the same build. Its dot display 
 What's different:
 
 - Fire OS stays in slot A, rooted by [firebreak](https://github.com/Gamer92000/firebreak). TECHO5 goes in slot B, and you choose which starts by default.
-- You connect USB to pads under the rubber foot, and build two small pieces on Linux.
+- You connect USB to pads under the rubber foot.
 - Which Fire OS you have matters ([#135](https://github.com/HuskerMinion/techo5-dot/issues/135), TECHO5 discussion [#610](https://github.com/HuskerMinion/techo5/discussions/610)). Keep the unit off Wi-Fi until it's installed.
 
 Install: [docs/install-cannoli.md](docs/install-cannoli.md). Board: [docs/hardware-cannoli.md](docs/hardware-cannoli.md).

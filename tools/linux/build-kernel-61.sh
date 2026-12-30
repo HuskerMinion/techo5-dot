@@ -67,7 +67,7 @@ LibreEcho-Linux-$COMMIT/, with the patches in kernel-61-patches applied on top. 
 device tree libreecho-radar-puffin.dtb appended in a 64 KiB slot. build-kernel-61.sh is the script that
 builds it.
 EOT
-	tar -C "$tmp" -rf "$tmp/src.tar" "$top/techo5"
+	tar -C "$tmp" --owner=0 --group=0 --numeric-owner -rf "$tmp/src.tar" "$top/techo5"
 	mkdir -p "$(dirname "$SRC_TARBALL")"
 	xz -T0 -9 -c "$tmp/src.tar" > "$SRC_TARBALL"
 	sha256sum "$SRC_TARBALL"
@@ -78,6 +78,8 @@ for p in "$ROOT"/tools/linux/kernel-61-patches/*.patch; do
 	git -C "$WORK/src" apply "$p" || { echo "$(basename "$p") does not apply" >&2; exit 1; }
 done
 
+# Keep the builder's account, host and zone out of the image, whose version string names them.
+export KBUILD_BUILD_USER=techo5 KBUILD_BUILD_HOST=techo5-dot TZ=UTC
 K=$WORK/out
 mk() { make -s -C "$WORK/src" O="$K" ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" LD="${CROSS_COMPILE}ld.bfd" "$@"; }
 mk mt8163_arm32_defconfig

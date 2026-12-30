@@ -533,6 +533,25 @@ def tar_extract_all(path, dest):
             t.extractall(dest)
 
 
+def rootfs_wpa_supplicant(rootfs, dest, board='Echo Dot 4'):
+    """The root filesystem's /sbin/wpa_supplicant, written to dest. The release carries the patched one
+    (build-wpa-supplicant.sh's, as build-dot-rootfs.py puts it in), so the rescue joins Wi-Fi with the
+    same binary the installed system does, without one built on this computer."""
+    with tarfile.open(rootfs, 'r:gz') as t:
+        member = None
+        for m in t:  # the last entry of a name is the one an unpack leaves
+            if (m.name[2:] if m.name.startswith('./') else m.name) == 'sbin/wpa_supplicant':
+                member = m
+        if member is None or not member.isfile():
+            fail('%s has no /sbin/wpa_supplicant to give the rescue; is it a TECHO5 %s root '
+                 'filesystem? (or give --wpa-supplicant)' % (rootfs, board))
+        data = t.extractfile(member).read()
+    with open(dest, 'wb') as f:
+        f.write(data)
+    os.chmod(dest, 0o755)
+    return dest
+
+
 # ------------------------------------------------------------------------------------------ adb, fastboot
 
 class Adb:

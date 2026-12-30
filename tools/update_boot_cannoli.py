@@ -19,7 +19,7 @@ import time  # noqa: F401 (shared stdlib module, patched by tests)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import techo5lib  # noqa: E402
-from techo5lib import fail, hash_file, note, step  # noqa: E402
+from techo5lib import fail, hash_file, note, rootfs_wpa_supplicant, step  # noqa: E402
 import update_boot_ubi as ubi  # noqa: E402
 from update_boot_ubi import (  # noqa: E402, F401
     BINARIES, CRITICAL, INCOMING_DIR, INCOMING_TAR, INPLACE_MARK, INPLACE_TAR,
@@ -63,6 +63,40 @@ def current_hwfixup(tool, fit):
     files = cpio_files(rd, ('lib/modules/techo5/cannoli_hwfixup.ko', 'lib/modules/techo5/cannoli_hwfixup.args'))
     args = files.get('lib/modules/techo5/cannoli_hwfixup.args', b'').decode('utf-8', 'replace').strip()
     return 'lib/modules/techo5/cannoli_hwfixup.ko' in files, args
+
+
+def find_wpa_supplicant(a, old_rd, stage_path, out_dir, repo_root, board='cannoli'):
+    """The wpa_supplicant the new boot_b gets, in order:
+    1. explicit --wpa-supplicant (must exist);
+    2. the unit's current boot_b ramdisk (kept byte-for-byte so the critical ramdisk check stays unchanged);
+    3. --stage root filesystem's /sbin/wpa_supplicant;
+    4. local build/wpa_supplicant/wpa_supplicant.
+    """
+    if a.wpa_supplicant:
+        if not os.path.isfile(a.wpa_supplicant):
+            fail('no patched wpa_supplicant at %s (--wpa-supplicant); nothing was written' % a.wpa_supplicant)
+        return a.wpa_supplicant
+    old_wpa = cpio_files(old_rd, {'sbin/wpa_supplicant'}).get('sbin/wpa_supplicant')
+    if old_wpa:
+        # Keep the wpa_supplicant the unit's rescue joins Wi-Fi with today, byte for byte, so the
+        # critical ramdisk check finds it unchanged even when --stage or build/ carries another copy.
+        wpa = os.path.join(out_dir, 'wpa_supplicant.from-boot_b')
+        with open(wpa, 'wb') as f:
+            f.write(old_wpa)
+        os.chmod(wpa, 0o755)
+        note('wpa_supplicant: the one in the image the unit boots now (%s)' % hashlib.sha256(old_wpa).hexdigest()[:12])
+        return wpa
+    if stage_path:
+        label = 'Echo Dot 5th gen with clock' if board == 'cheesecake' else 'Echo Dot 5th gen'
+        wpa = rootfs_wpa_supplicant(stage_path, os.path.join(out_dir, 'wpa_supplicant.from-stage'), label)
+        note("wpa_supplicant: the staged root filesystem's (%s)" % hash_file(wpa)[:12])
+        return wpa
+    built = os.path.join(repo_root, 'build', 'wpa_supplicant', 'wpa_supplicant')
+    if os.path.isfile(built):
+        return built
+    fail('no patched wpa_supplicant: none in the image the unit boots now, no --stage root filesystem, '
+         'no --wpa-supplicant, and no %s (tools/linux/build-wpa-supplicant.sh); without it the rescue '
+         'environment could not join Wi-Fi; nothing was written' % built)
 
 
 def stage_only(a, ssh, remote, repo_root):
@@ -189,22 +223,8 @@ def update(a, ssh, remote, repo_root):
     rc, out = remote('head -c %d /dev/ubi0_%d | sha256sum' % (size_b, un))
     if size_b > uroom or out.split()[:1] != [hash_file(uboot_b)]:
         fail('the unit\'s uboot_b volume is not the one in the backup (%s); nothing was written' % uboot_b)
-    wpa = a.wpa_supplicant or os.path.join(repo_root, 'build', 'wpa_supplicant', 'wpa_supplicant')
-    if not a.wpa_supplicant and not os.path.exists(wpa):
-        # Without a build of its own, the new image carries the wpa_supplicant the unit's rescue joins Wi-Fi
-        # with today, byte for byte: the one in the image it boots now (the ramdisk check then finds it
-        # unchanged). Most people updating a unit have no build of it, and should not need one.
-        old_wpa = cpio_files(old_rd, {'sbin/wpa_supplicant'}).get('sbin/wpa_supplicant')
-        if old_wpa:
-            wpa = os.path.join(out_dir, 'wpa_supplicant.from-boot_b')
-            with open(wpa, 'wb') as f:
-                f.write(old_wpa)
-            os.chmod(wpa, 0o755)
-            note('wpa_supplicant: the one in the image the unit boots now (%s)' % hashlib.sha256(old_wpa).hexdigest()[:12])
-    if not os.path.exists(wpa):
-        fail('no patched wpa_supplicant at %s (tools/linux/build-wpa-supplicant.sh, or --wpa-supplicant), and none '
-             'in the image the unit boots now: without it the rescue environment could not join Wi-Fi; nothing '
-             'was written' % wpa)
+    board = getattr(a, 'board', 'cannoli')
+    wpa = find_wpa_supplicant(a, old_rd, stage_path, out_dir, repo_root, board)
     # Keep busybox.static, the SSH programs and the rescue libraries from the image the unit boots now so freshly fetched
     # Alpine inputs cannot break or replace the binaries and libraries the rescue already runs.
     kept_busybox, kept_libs, kept_lib_count = ubi.extract_current_rescue(old_rd, out_dir)
@@ -246,7 +266,6 @@ def update(a, ssh, remote, repo_root):
     elif not has_hw:
         note('cannoli_hwfixup.ko is added: %s (the image on the unit has none)' % hwfixup)
     args = a.hwfixup_args if a.hwfixup_args is not None else hw_args
-    board = getattr(a, 'board', 'cannoli')
     if board == 'cheesecake' and hwfixup and not args:
         fail("the image on the unit doesn't name its light ring and display chips to cannoli_hwfixup.ko, and without "
              'them both stay dark: pass them with --hwfixup-args, or run tools/install-cannoli.py again from Fire OS, '

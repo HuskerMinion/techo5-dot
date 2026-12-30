@@ -83,7 +83,8 @@ def main():
     ap.add_argument('--no-hwfixup', action='store_true',
                     help='Echo Dot 5th gen: rebuild an image that has no cannoli_hwfixup.ko without one (no speaker, '
                          'microphones, wake word or LED ring); without this or --hwfixup such an image is refused')
-    ap.add_argument('--wpa-supplicant', help="Echo Dot 5th gen: build-wpa-supplicant.sh's (default build/wpa_supplicant/)")
+    ap.add_argument('--wpa-supplicant',
+                    help="Echo Dot 5th gen: patched wpa_supplicant (default: the unit's current boot_b, else --stage, else build/wpa_supplicant/)")
     ap.add_argument('--dry-run', action='store_true',
                     help="Echo Dot 4th / 5th gen: every read-only and local step, then stop: nothing is written to the unit or to --backups")
     ap.add_argument('--accept-ramdisk-changes', metavar='DIGEST',

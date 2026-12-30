@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -29,6 +30,25 @@ def fit(body, pad=b'\xff' * 5000):
     """A blob that starts like a FIT of len(body) + 8 bytes, then a volume's unused bytes."""
     total = 8 + len(body)
     return b'\xd0\x0d\xfe\xed' + total.to_bytes(4, 'big') + body + pad
+
+
+def make_rootfs(path, entries, release='techo5-cannoli v1.0.99 (test)\n'):
+    """Build a small rootfs .tar.gz with etc/techo5-release and entries in order."""
+    with tarfile.open(path, 'w:gz') as tf:
+        all_entries = [('etc/techo5-release', release.encode())] + list(entries)
+        for item in all_entries:
+            if len(item) == 3 and item[1] == 'symlink':
+                name, _, target = item
+                info = tarfile.TarInfo(name)
+                info.type = tarfile.SYMTYPE
+                info.linkname = target
+                tf.addfile(info)
+            else:
+                name, data = item
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mode = 0o755
+                tf.addfile(info, io.BytesIO(data))
 
 
 class Build(unittest.TestCase):
@@ -708,6 +728,81 @@ class Simulated(unittest.TestCase):
             self.main_rooted('NS65751/8888', '0013323246980', {8349: self.unit_boot_a(), 8888: other})
         self.assertIn("not Fire OS NS65751/8888's stock boot FIT", str(e.exception))
 
+    def test_slot_b_build_takes_wpa_supplicant_from_rootfs(self):
+        rootfs = os.path.join(self.d, 'rootfs.tar.gz')
+        make_rootfs(rootfs, [('sbin/wpa_supplicant', b'OLD-ALPINE'), ('./sbin/wpa_supplicant', b'PATCHED-WPA')])
+        work = os.path.join(self.d, 'work')
+        other = ic.fit_image(fit(b'other build' * 30))
+        built = self.main_rooted('NS6575/8349', '0013323246980', {8349: self.unit_boot_a(), 8888: other},
+                                 '--rootfs', rootfs, '--work', work)
+        cmd = built[0]
+        self.assertIn('--wpa-supplicant', cmd)
+        used = cmd[cmd.index('--wpa-supplicant') + 1]
+        with open(used, 'rb') as f:
+            self.assertEqual(f.read(), b'PATCHED-WPA')
+        self.assertTrue(os.stat(used).st_mode & 0o111)
+
+    def test_slot_b_build_keeps_explicit_wpa_supplicant(self):
+        rootfs = os.path.join(self.d, 'rootfs.tar.gz')
+        make_rootfs(rootfs, [('sbin/wpa_supplicant', b'FROM-ROOTFS')])
+        mine = os.path.join(self.d, 'my-wpa')
+        with open(mine, 'wb') as f:
+            f.write(b'MY-OWN-WPA')
+        work = os.path.join(self.d, 'work')
+        other = ic.fit_image(fit(b'other build' * 30))
+        built = self.main_rooted('NS6575/8349', '0013323246980', {8349: self.unit_boot_a(), 8888: other},
+                                 '--rootfs', rootfs, '--wpa-supplicant', mine, '--work', work)
+        cmd = built[0]
+        used = cmd[cmd.index('--wpa-supplicant') + 1]
+        self.assertEqual(used, os.path.abspath(mine))
+        with open(used, 'rb') as f:
+            self.assertEqual(f.read(), b'MY-OWN-WPA')
+
+    def test_missing_wpa_supplicant_stops_before_touching_the_unit(self):
+        code, out = self.run_installer('stock', '--wpa-supplicant', os.path.join(self.d, 'missing-wpa'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('--wpa-supplicant', out)
+        self.assertIn('Nothing was written', out)
+        self.assertNotIn('firebreak: ', out)
+        self.assertFalse(os.path.exists(os.path.join(self.d, 'backups')), out)
+
+    def test_rescue_only_leaves_builders_default_wpa_supplicant(self):
+        work = os.path.join(self.d, 'work')
+        other = ic.fit_image(fit(b'other build' * 30))
+        built = self.main_rooted('NS6575/8349', '0013323246980', {8349: self.unit_boot_a(), 8888: other},
+                                 '--rescue-only', '--work', work)
+        self.assertNotIn('--wpa-supplicant', built[0])
+
+        mine = os.path.join(self.d, 'my-wpa')
+        with open(mine, 'wb') as f:
+            f.write(b'MY-OWN-WPA')
+        built = self.main_rooted('NS6575/8349', '0013323246980', {8349: self.unit_boot_a(), 8888: other},
+                                 '--rescue-only', '--wpa-supplicant', mine, '--work', work)
+        cmd = built[0]
+        self.assertEqual(cmd[cmd.index('--wpa-supplicant') + 1], os.path.abspath(mine))
+
+    def test_cheesecake_slot_b_build_takes_wpa_supplicant_from_rootfs(self):
+        saved = {k: ic.__dict__[k] for k in ('BOARD',) + tuple(ic.CHEESECAKE)}
+        self.addCleanup(ic.__dict__.update, saved)
+        # main_rooted's own cleanup puts back the environment as it found it, with this in it.
+        self.addCleanup(os.environ.pop, 'TECHO5_SIM_PRODUCT', None)
+        rootfs = os.path.join(self.d, 'rootfs.tar.gz')
+        make_rootfs(rootfs, [('sbin/wpa_supplicant', b'ALPINE'), ('./sbin/wpa_supplicant', b'CLOCK-WPA')])
+        work = os.path.join(self.d, 'work')
+        other = ic.fit_image(fit(b'other build' * 30))
+        fits = {8349: self.unit_boot_a(), 8888: other}
+        table = {k: v[:3] + (hashlib.sha256(fits[k]).hexdigest(),) for k, v in ic.CHEESECAKE['FIRE_OS_BUILDS'].items()}
+        with mock.patch.dict(os.environ, {'TECHO5_SIM_PRODUCT': 'cheesecake'}), \
+                mock.patch.dict(ic.CHEESECAKE, {'FIRE_OS_BUILDS': table}):
+            built = self.main_rooted('NS6575/8349', '0013323246980', fits,
+                                     '--rootfs', rootfs, '--hwfixup-args', 'nodes=/soc/i2c@10019100/lp5036@31',
+                                     '--work', work)
+        cmd = built[0]
+        self.assertEqual(cmd[cmd.index('--board') + 1], 'cheesecake')
+        used = cmd[cmd.index('--wpa-supplicant') + 1]
+        with open(used, 'rb') as f:
+            self.assertEqual(f.read(), b'CLOCK-WPA')
+
     def test_rooted_8888_unit_goes_past_the_gate(self):
         # Its build passes; the made-up unit's tee1 is not 8349's (as an 8888 unit's is), so that stops it.
         code, out = self.run_installer('rooted', build='NS65751/8888')
@@ -1347,6 +1442,67 @@ class BootDefault(unittest.TestCase):
 
     def test_an_unknown_uboot_a_is_taken_as_firebreaks(self):
         self.assertEqual(ic.read_boot_default(self.FakeUnit('0' * 64)), 'fireos')
+
+
+class RescueWpaSupplicant(unittest.TestCase):
+    """Taking /sbin/wpa_supplicant from the root filesystem for slot B's rescue."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.dest = os.path.join(self.d, 'wpa_supplicant')
+
+    def test_last_entry_wins_and_is_executable(self):
+        rootfs = os.path.join(self.d, 'rootfs.tar.gz')
+        make_rootfs(rootfs, [('sbin/wpa_supplicant', b'ALPINE'), ('./sbin/wpa_supplicant', b'PATCHED')])
+        out = techo5lib.rootfs_wpa_supplicant(rootfs, self.dest, 'Echo Dot 5th gen')
+        self.assertEqual(out, self.dest)
+        with open(out, 'rb') as f:
+            self.assertEqual(f.read(), b'PATCHED')
+        self.assertEqual(os.stat(out).st_mode & 0o777, 0o755)
+
+    def test_missing_or_symlink_fails_with_board_name(self):
+        missing = os.path.join(self.d, 'missing.tar.gz')
+        make_rootfs(missing, [('sbin/init', b'init')])
+        with self.assertRaises(techo5lib.Fail) as e:
+            techo5lib.rootfs_wpa_supplicant(missing, self.dest, 'Echo Dot 5th gen')
+        self.assertIn('Echo Dot 5th gen', str(e.exception))
+        self.assertIn('sbin/wpa_supplicant', str(e.exception))
+
+        link = os.path.join(self.d, 'link.tar.gz')
+        make_rootfs(link, [('sbin/wpa_supplicant', 'symlink', '/bin/true')])
+        with self.assertRaises(techo5lib.Fail) as e:
+            techo5lib.rootfs_wpa_supplicant(link, self.dest, 'Echo Dot 5th gen with clock')
+        self.assertIn('Echo Dot 5th gen with clock', str(e.exception))
+
+    def test_precedence_and_cheesecake_board_label(self):
+        rootfs = os.path.join(self.d, 'rootfs.tar.gz')
+        make_rootfs(rootfs, [('sbin/wpa_supplicant', b'FROM-ROOTFS')])
+        mine = os.path.join(self.d, 'mine')
+        with open(mine, 'wb') as f:
+            f.write(b'EXPLICIT')
+
+        got = ic.rescue_wpa_supplicant(SimpleNamespace(wpa_supplicant=mine), rootfs, self.d)
+        self.assertEqual(got, os.path.abspath(mine))
+
+        with self.assertRaises(techo5lib.Fail):
+            ic.rescue_wpa_supplicant(SimpleNamespace(wpa_supplicant=os.path.join(self.d, 'nope')), rootfs, self.d)
+
+        got = ic.rescue_wpa_supplicant(SimpleNamespace(wpa_supplicant=None), rootfs, self.d)
+        self.assertEqual(got, self.dest)
+        with open(got, 'rb') as f:
+            self.assertEqual(f.read(), b'FROM-ROOTFS')
+
+        self.assertIsNone(ic.rescue_wpa_supplicant(SimpleNamespace(wpa_supplicant=None), None, self.d))
+
+        old_board = ic.BOARD
+        ic.BOARD = 'cheesecake'
+        self.addCleanup(setattr, ic, 'BOARD', old_board)
+        empty = os.path.join(self.d, 'empty.tar.gz')
+        make_rootfs(empty, [('sbin/init', b'init')])
+        with self.assertRaises(techo5lib.Fail) as e:
+            ic.rescue_wpa_supplicant(SimpleNamespace(wpa_supplicant=None), empty, self.d)
+        self.assertIn('Echo Dot 5th gen with clock', str(e.exception))
 
 
 if __name__ == '__main__':

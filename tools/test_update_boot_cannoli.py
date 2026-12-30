@@ -57,18 +57,22 @@ def fake_fit(label, techo5=True):
     return FIT + (8 + len(body)).to_bytes(4, 'big') + body
 
 
-def make_rootfs_tar(path, release='techo5-cannoli v1.0.99 (test)', extra_bytes=0):
+def make_rootfs_tar(path, release='techo5-cannoli v1.0.99 (test)', extra_bytes=0, wpa=None):
     with tarfile.open(path, 'w:gz') as t:
-        entries = {
-            'etc/techo5-release': (release + '\n').encode(),
-            'sbin/init': b'#!/bin/sh\n',
-            'usr/local/bin/echod': b'ELF',
-            'etc/techo5/boot.sh': b'#!/bin/sh\n',
-            'etc/inittab': b'::sysinit:/etc/techo5/boot.sh\n',
-        }
+        entries = [
+            ('etc/techo5-release', (release + '\n').encode()),
+            ('sbin/init', b'#!/bin/sh\n'),
+            ('usr/local/bin/echod', b'ELF'),
+            ('etc/techo5/boot.sh', b'#!/bin/sh\n'),
+            ('etc/inittab', b'::sysinit:/etc/techo5/boot.sh\n'),
+        ]
         if extra_bytes:
-            entries['usr/share/pad.bin'] = b'\x00' * extra_bytes
-        for name, data in entries.items():
+            entries.append(('usr/share/pad.bin', b'\x00' * extra_bytes))
+        if isinstance(wpa, (bytes, bytearray)):
+            entries.append(('sbin/wpa_supplicant', bytes(wpa)))
+        elif wpa is not None:
+            entries.extend(wpa)
+        for name, data in entries:
             info = tarfile.TarInfo(name)
             info.size = len(data)
             t.addfile(info, io.BytesIO(data))
@@ -625,6 +629,74 @@ class Update(unittest.TestCase):
         with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: newc({'etc/motd': b'x'})):
             self.refused('wpa_supplicant')
 
+    def test_stage_rootfs_supplies_wpa_supplicant_when_boot_b_has_none(self):
+        self.args.wpa_supplicant = None
+        self.args.stage = self._stage_tar(wpa=[('sbin/wpa_supplicant', b'ALPINE-WPA'),
+                                               ('./sbin/wpa_supplicant', b'PATCHED-STAGE-WPA')])
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: inplace_ramdisk(True)):
+            self.go()
+        cmd = self.built[0]
+        used = cmd[cmd.index('--wpa-supplicant') + 1]
+        with open(used, 'rb') as f:
+            self.assertEqual(f.read(), b'PATCHED-STAGE-WPA')
+
+    def test_stage_rootfs_missing_wpa_supplicant_stops_when_boot_b_has_none(self):
+        self.args.wpa_supplicant = None
+        self.args.stage = self._stage_tar()
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: inplace_ramdisk(True)):
+            with self.assertRaises(techo5lib.Fail) as e:
+                self.go()
+        self.assertIn('has no /sbin/wpa_supplicant', str(e.exception))
+        self.assertIn('Echo Dot 5th gen', str(e.exception))
+        self.assertEqual(self.unit.writes, [])
+
+    def test_boot_b_wpa_supplicant_wins_over_stage_and_local_build(self):
+        self.args.wpa_supplicant = None
+        built_wpa = os.path.join(self.d, 'build', 'wpa_supplicant', 'wpa_supplicant')
+        os.makedirs(os.path.dirname(built_wpa), exist_ok=True)
+        with open(built_wpa, 'wb') as f:
+            f.write(b'LOCAL-BUILD-WPA')
+        self.args.stage = self._stage_tar(wpa=b'STAGE-WPA')
+        rd = newc({'sbin/wpa_supplicant': b'UNIT-BOOT-B-WPA',
+                   'init': b'slotctl inplace-apply\n',
+                   'usr/local/sbin/slotctl': b'inplace-apply) cmd_inplace_apply;;\n'})
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: rd):
+            self.go()
+        cmd = self.built[0]
+        used = cmd[cmd.index('--wpa-supplicant') + 1]
+        with open(used, 'rb') as f:
+            self.assertEqual(f.read(), b'UNIT-BOOT-B-WPA')
+
+    def test_local_build_wpa_supplicant_still_works_when_boot_b_and_stage_lack_it(self):
+        self.args.wpa_supplicant = None
+        built_wpa = os.path.join(self.d, 'build', 'wpa_supplicant', 'wpa_supplicant')
+        os.makedirs(os.path.dirname(built_wpa), exist_ok=True)
+        with open(built_wpa, 'wb') as f:
+            f.write(b'LOCAL-BUILD-WPA')
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: newc({'etc/motd': b'x'})):
+            self.go()
+        cmd = self.built[0]
+        self.assertEqual(cmd[cmd.index('--wpa-supplicant') + 1], built_wpa)
+
+    def test_cheesecake_stage_rootfs_supplies_wpa_supplicant(self):
+        self.args.board = 'cheesecake'
+        self.args.wpa_supplicant = None
+        self.args.stage = self._stage_tar(wpa=b'CLOCK-STAGE-WPA')
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: inplace_ramdisk(True)):
+            self.go()
+        cmd = self.built[0]
+        self.assertEqual(cmd[cmd.index('--board') + 1], 'cheesecake')
+        used = cmd[cmd.index('--wpa-supplicant') + 1]
+        with open(used, 'rb') as f:
+            self.assertEqual(f.read(), b'CLOCK-STAGE-WPA')
+
+        self.unit = FakeUnit()
+        self.args.stage = self._stage_tar(name='clock-empty.tar.gz')
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: inplace_ramdisk(True)):
+            with self.assertRaises(techo5lib.Fail) as e:
+                self.go()
+        self.assertIn('Echo Dot 5th gen with clock', str(e.exception))
+
     def test_current_busybox_static_and_critical_libs_are_passed_to_build(self):
         rd = newc_mode({
             'bin/busybox.static': (0o100755, b'UNIT-BUSYBOX-STATIC'),
@@ -1122,9 +1194,9 @@ class Update(unittest.TestCase):
         self.assertEqual(self.unit.writes, [self.new, self.unit.old])
         self.assertEqual(self.unit.volume[:len(self.unit.old)], self.unit.old)
 
-    def _stage_tar(self, release='techo5-cannoli v1.0.99 (test)', extra_bytes=0, name='rootfs.tar.gz'):
+    def _stage_tar(self, release='techo5-cannoli v1.0.99 (test)', extra_bytes=0, name='rootfs.tar.gz', wpa=None):
         path = os.path.join(self.d, name)
-        make_rootfs_tar(path, release=release, extra_bytes=extra_bytes)
+        make_rootfs_tar(path, release=release, extra_bytes=extra_bytes, wpa=wpa)
         return path
 
     def go_stage(self, old_capable=False, new_capable=True):

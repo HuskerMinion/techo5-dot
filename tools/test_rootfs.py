@@ -1408,5 +1408,30 @@ class SmallerImage(unittest.TestCase):
         self.assertGreaterEqual(table.count('    # '), 7)
 
 
+class KernelBuilds(unittest.TestCase):
+    """A kernel's version string names who built it and where, on every unit and in every release: each
+    script that builds a kernel image has to set both, to fixed names."""
+
+    # Builds the Image only for the modules' sake: no version string is in a module, and only they ship.
+    ONLY_MODULES = ('build-bt-modules.sh',)
+
+    def test_the_version_string_does_not_name_the_builder(self):
+        seen = []
+        for name in sorted(os.listdir(os.path.join(HERE, 'linux'))):
+            if not name.endswith('.sh') or name in self.ONLY_MODULES:
+                continue
+            with open(os.path.join(HERE, 'linux', name), encoding='utf-8') as f:
+                code = [line for line in f if not line.lstrip().startswith('#')]
+            # A make line with an image among its targets.
+            if not any(re.search(r'\b(make|mk) .*\s(z?Image(\.gz)?(-dtb)?)(\s|$)', line) for line in code):
+                continue
+            seen.append(name)
+            for var in 'KBUILD_BUILD_USER', 'KBUILD_BUILD_HOST':
+                self.assertTrue(any(re.search(r'\b%s=[a-z]' % var, line) for line in code),
+                                '%s builds a kernel and does not set %s' % (name, var))
+        for name in 'build-kernel.sh', 'build-kernel-61.sh', 'build-lidar.sh':
+            self.assertIn(name, seen)
+
+
 if __name__ == '__main__':
     unittest.main()

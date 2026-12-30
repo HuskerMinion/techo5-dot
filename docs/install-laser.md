@@ -141,7 +141,11 @@ It asks what to call the Echo in Home Assistant. Then follow it:
 1. When it says to, **disconnect the Echo's power**, wait 5 seconds and press Enter.
 2. When it says it's listening, **plug the power in. Don't touch any button.** Holding the action button
    starts Fire OS's own fastboot, which refuses every write. The installer now writes slot B.
-3. When it asks, **power-cycle the Echo again**. It starts TECHO5's rescue system.
+   If slot B is the slot in use, or it can't tell, it asks first. The Fire OS in slot B is replaced and not
+   saved. Slot A keeps the other one, which may be older. When TECHO5 is already on the Echo, just say yes. If you pipe the output
+   or run it from a script, it can't ask. Add `--replace-slot-b` to say yes ahead of time.
+3. When it asks, **power-cycle the Echo again**. It starts TECHO5's rescue system, and the installer checks what
+   it wrote. If something went wrong on the way, it asks for the power again and writes it once more.
 4. Type your Wi-Fi passphrase when asked. Only the key made from it leaves your computer.
 
 Then it copies TECHO5 over, restarts the Echo and waits for a healthy start. This takes a few minutes, and
@@ -251,9 +255,10 @@ Echo's `misc` partition earlier, [you can put it back](laser-details.md#put-your
 | `run with firebreak's environment` | Run `uv sync` in the `firebreak` folder. |
 | `another fastboot device is attached` | Unplug it and run the installer again. |
 | `the access loader was not taken` | Check the three wires and the udev rule. Then run it again, and plug the power in only after it says it's listening. |
-| It stops before writing `misc` on a first install | Fire OS still starts. Run the installer again. |
+| It stops before writing `misc` on a first install | If slot A was the slot in use, Fire OS still starts. If it was slot B, the Echo may not start. Either way, run the installer again. |
+| `slot B is in use` or `may be in use`, `and nobody is at the terminal` | Run it without piping the output, or add `--replace-slot-b`. |
 | The Echo doesn't start after `misc` was written | [Go back to Fire OS](#going-back-to-fire-os). That works even when the Echo won't start. |
-| Slot B restarts every few seconds and the rescue never appears | Shorten the USB wires to under a foot, then run the installer again. |
+| `slot B keeps restarting` or `did not read back as written` | The installer writes it once more by itself. If it stops after that, shorten the USB wires to under a foot, check the connections and run it again. |
 | `did not get an address on Wi-Fi` | Check that your router isn't blocking the Echo. TECHO5 uses the same MAC address as Fire OS, so an old block still counts. Then run it again with `--wifi` and your network's name. |
 | `did not report healthy in 5 minutes` | The Echo falls back to its rescue system by itself. Its USB console and the logs in `/data/techo5-linux/` say why. |
 | It doesn't react to the wake word | Press the microphone button. It may be muted. |

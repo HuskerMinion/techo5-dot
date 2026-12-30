@@ -43,8 +43,11 @@ The installer runs under firebreak's environment and uses firebreak and
 3. It catches the preloader's USB download window, which opens for about 1.3 seconds at power-on, before
    anything on the eMMC is read. It loads the access loader into RAM and checks the product and partition
    sizes.
-4. It writes `boot_b`, `system_b` and, last, `misc`. It doesn't write slot A or either U-Boot.
-5. In the rescue system, over the USB console, it sets the key, the name, your SSH key and Wi-Fi. It pushes
+4. It reads `current-slot` and asks before replacing slot B if that's the slot in use. Then it writes `boot_b`,
+   `system_b` and, last, `misc`. It doesn't write slot A or either U-Boot.
+5. In the rescue system, it compares the sha256 of `boot_b` and `system_b` with what it sent. If they differ, or
+   the Echo starts five times within 45 seconds and the rescue doesn't come up, it writes slot B once more.
+6. Then, over the USB console, it sets the key, the name, your SSH key and Wi-Fi. It pushes
    the root filesystem over SSH, restarts and waits for a healthy start.
 
 `misc` is written whole: the recovery request and the slot selection, with the rest zeroed. What was there

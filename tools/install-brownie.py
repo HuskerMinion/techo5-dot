@@ -361,9 +361,12 @@ class RamLoader:
                 return line[len(name) + 2:].strip()
         fail('no ' + name + ' from the loader')
 
-    def load(self, access):
+    def load(self, access, written=False):
+        """The access loader into RAM through the preloader's window, and the unit checked. written: slot B
+        was written before this, so no message may say that nothing was."""
         from firebreak import laser
         from firebreak.ui import FatalError
+        unwritten = '' if written else ' (nothing was written)'
         with open(access, 'rb') as f:
             data = f.read()
         # Any other fastboot device on this computer could be taken for the Dot: none may be attached.
@@ -376,22 +379,24 @@ class RamLoader:
         try:
             laser.through_window(data, fresh=True, seconds=180)
         except FatalError as e:
-            fail('the access loader was not taken: ' + e.message)
+            fail('the access loader was not taken: '
+                 + (e.message.replace('; nothing was written', '') if written else e.message))
         deadline = time.monotonic() + 25
         while time.monotonic() < deadline and not laser.fastboot_devices().strip():
             time.sleep(0.3)
         lines = laser.fastboot_devices().strip().splitlines()
         if not lines:
-            fail('no fastboot came up; power-cycle the %s and run again (nothing was written)' % self.board.short)
+            fail('no fastboot came up; power-cycle the %s and run again%s' % (self.board.short, unwritten))
         if len(lines) != 1:
-            fail('more than one fastboot device came up; unplug the others and run again (nothing was written)')
+            fail('more than one fastboot device came up; unplug the others and run again' + unwritten)
         self.serial = lines[0].split()[0]
         product = self.var('product')
         if product != self.board.product:
             fail('not an %s (product %s)' % (self.board.title, product))
         for part, size in self.board.partitions.items():
             if int(self.var('partition-size:' + part), 16) != size:
-                fail('%s is not the size surveyed on %s; stopping before any write' % (part, self.board.product))
+                fail('%s is not the size surveyed on %s; stopping%s'
+                     % (part, self.board.product, '' if written else ' before any write'))
         note('loader in RAM: %s %s, partitions as surveyed' % (self.board.product, self.serial))
 
     def flash(self, part, path):
@@ -459,11 +464,14 @@ def run_ok(console, command, wait, what, secrets=(), board=BROWNIE):
     return out
 
 
-def wait_rescue(console, board=BROWNIE):
+def wait_rescue(console, board=BROWNIE, pause=None):
+    """Waits for the rescue on the unit's USB console. pause, where given, waits the seconds between two
+    looks instead of time.sleep, and may raise to end the wait (install-laser.py watches for restarts)."""
+    pause = pause or time.sleep
     note('waiting for the TECHO5 rescue on USB (power-cycle the %s now)' % board.short)
     deadline = time.monotonic() + 240
     while time.monotonic() < deadline and console.run('cat /etc/techo5-release', 10) is None:
-        time.sleep(3)
+        pause(3)
     rel = console.run('cat /etc/techo5-release', 10)
     if not rel or board.release not in rel:
         fail('the %s did not answer on USB (%s)' % (board.short, console.waiting_hint() or 'no answer'))
@@ -480,7 +488,7 @@ def wait_rescue(console, board=BROWNIE):
             rel = console.run('cat /etc/techo5-release', 10)
             if rel and 'rescue' in rel:
                 break
-            time.sleep(3)
+            pause(3)
         if not rel or 'rescue' not in rel:
             fail('the %s did not come back in the rescue' % board.short)
     note('rescue up: ' + rel.strip().splitlines()[-1])
@@ -539,10 +547,12 @@ def wait_healthy(console, board=BROWNIE):
     return False
 
 
-def rescue_setup(a, serial, console, pub, name, board=BROWNIE):
+def rescue_setup(a, serial, console, pub, name, board=BROWNIE, waited=False):
     """Over the rescue's USB console: the Home Assistant key and name, the SSH key, Wi-Fi and SSH. Returns
-    the address, the key and a known_hosts file holding the rescue's host key."""
-    wait_rescue(console, board)
+    the address, the key and a known_hosts file holding the rescue's host key. waited: the caller has
+    already had wait_rescue find the rescue."""
+    if not waited:
+        wait_rescue(console, board)
     keep = a.key_file or os.path.join(a.work, 'techo5-%s-assistant.key' % serial)
     # psk is written with printf %s, so it has no newline at its end: the echo ends the line, or the console's
     # end marker would land on the key's line, the read time out, and a new key be made (dot#153)

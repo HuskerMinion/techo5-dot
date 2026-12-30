@@ -59,7 +59,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, Adb, Console, Fail, Fastboot, adb_devices, ask, ask_name, ask_wifi, check_gift, confirm,  # noqa: E402
                        default_dir, download_checked, fail, hash_file, interactive, need, new_api_key, note,
-                       repo_root, run_main, step, valid_api_key, write_private)
+                       repo_root, rootfs_wpa_supplicant, run_main, step, valid_api_key, write_private)
 from techo5lib import wifi_conf as techo5_wifi_conf  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1063,6 +1063,9 @@ def main():
                          'or LED ring (#132)')
     ap.add_argument('--hwfixup-args', default='',
                     help="the module's parameters at boot, e.g. ring=/soc/i2c@10019100/lp5036@31 (#780)")
+    ap.add_argument('--wpa-supplicant',
+                    help='patched wpa_supplicant for the rescue environment (default: /sbin/wpa_supplicant from '
+                         'the root filesystem, else build/wpa_supplicant/wpa_supplicant)')
     ap.add_argument('--no-bluetooth', action='store_true', help='leave out the Bluetooth payload')
     ap.add_argument('--name', help='the name Home Assistant shows (asked for when missing)')
     ap.add_argument('--key-file', help='where the Home Assistant key is kept (default backups/<serial>/home-assistant.key)')
@@ -1117,6 +1120,8 @@ def main():
     a.unit = os.path.abspath(a.unit or os.path.join(os.path.dirname(repo_root()), 'cannoli-' + a.serial))
     # Said before anything touches the unit: without the module slot B comes up with no sound card and no ring.
     hwfixup = find_hwfixup(a, repo_root())
+    if a.wpa_supplicant and not os.path.isfile(a.wpa_supplicant):
+        fail('no %s (--wpa-supplicant). Nothing was written.' % a.wpa_supplicant)
     bundle = a.bundle or os.path.join(a.unit, 'bundle')
     if a.bundle:
         check_bundle(a.bundle, a.serial)
@@ -1334,9 +1339,25 @@ def main():
     step("this unit's slot-B image")
     builds = os.path.join(root, 'builds')
     os.makedirs(builds, exist_ok=True)
+    rootfs = None
+    if not a.rescue_only:
+        rootfs = os.path.abspath(a.rootfs or os.path.join(a.work, 'techo5-cannoli-rootfs.tar.gz'))
+        if not os.path.exists(rootfs):
+            if not a.dry_run:
+                fail('no root filesystem at %s; build it, pass --rootfs, or --rescue-only for the rescue environment' % rootfs)
+            note('no root filesystem at %s yet (a real run needs it, or --rescue-only)' % rootfs)
+            rootfs = None
+        else:
+            err = push.board_error(rootfs)
+            if err:
+                fail(err + '. Nothing was written.')
+            note('root filesystem %s, %d bytes: %s' % (rootfs, os.path.getsize(rootfs), push.rootfs_release(rootfs)))
+    wpa = rescue_wpa_supplicant(a, rootfs, builds)
     image = os.path.join(builds, 'techo5-cannoli-boot_b.img')
     cmd = [sys.executable, os.path.join(HERE, 'linux', 'build-cannoli-image.py'), '--unit', root, '--inputs', a.inputs,
            '--boot', files['boot_a'], '--uboot', files['uboot_b'], '-o', image, '--board', BOARD]
+    if wpa:
+        cmd += ['--wpa-supplicant', wpa]
     if hwfixup:
         cmd += ['--hwfixup', hwfixup]
         hwfixup_args = a.hwfixup_args or (read_cheesecake_hwfixup(adb) if BOARD == 'cheesecake' else '')
@@ -1362,19 +1383,6 @@ def main():
         else:
             run_tool([sys.executable, os.path.join(HERE, 'linux', 'build-cannoli-bt-payload.py'), '--unit', root,
                       '--inputs', a.inputs, '-o', bt], 'the Bluetooth payload')
-    rootfs = None
-    if not a.rescue_only:
-        rootfs = os.path.abspath(a.rootfs or os.path.join(a.work, 'techo5-cannoli-rootfs.tar.gz'))
-        if not os.path.exists(rootfs):
-            if not a.dry_run:
-                fail('no root filesystem at %s; build it, pass --rootfs, or --rescue-only for the rescue environment' % rootfs)
-            note('no root filesystem at %s yet (a real run needs it, or --rescue-only)' % rootfs)
-            rootfs = None
-        else:
-            err = push.board_error(rootfs)
-            if err:
-                fail(err + '. Nothing was written.')
-            note('root filesystem %s, %d bytes: %s' % (rootfs, os.path.getsize(rootfs), push.rootfs_release(rootfs)))
 
     # ---------------------------------------------------------------------------------------- 6
     step('Wi-Fi and Home Assistant identity')
@@ -1753,6 +1761,23 @@ def need_hwfixup(a, hwfixup, m0):
     fail('no cannoli_hwfixup.ko: %s. The backup is in %s now (the boot_a row of ubi-sha256.txt names the stock boot '
          'FIT, and modules/ holds the stock modules): build the module from it and run this again. --no-hwfixup '
          'installs without it anyway. Slot B was not written.' % (HWFIXUP_MISSING, m0))
+
+
+def rescue_wpa_supplicant(a, rootfs, out):
+    """The wpa_supplicant slot B's rescue gets: --wpa-supplicant's, else the root filesystem's
+    /sbin/wpa_supplicant, else None (which leaves build-cannoli-image.py's default
+    build/wpa_supplicant/wpa_supplicant, for --rescue-only or a dry run with no root filesystem yet)."""
+    if a.wpa_supplicant:
+        if not os.path.isfile(a.wpa_supplicant):
+            fail('no %s (--wpa-supplicant). Nothing was written.' % a.wpa_supplicant)
+        note('wpa_supplicant for the rescue: %s' % a.wpa_supplicant)
+        return os.path.abspath(a.wpa_supplicant)
+    if rootfs:
+        board = 'Echo Dot 5th gen with clock' if BOARD == 'cheesecake' else 'Echo Dot 5th gen'
+        path = rootfs_wpa_supplicant(rootfs, os.path.join(out, 'wpa_supplicant'), board)
+        note("wpa_supplicant for the rescue: the root filesystem's (%s)" % hash_file(path)[:16])
+        return path
+    return None
 
 
 def first_file(*paths):

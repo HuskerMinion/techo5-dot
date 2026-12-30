@@ -60,7 +60,8 @@ from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, Console, Fail, ask_keep_vendor_wake, ask_name,  # noqa: E402
                        ask_wifi, check_console_line, check_serial_access, check_ssh_identity,
                        convert_techo5_only, fail, interactive, new_api_key, note, repo_root,
-                       run_main, step, valid_api_key, write_private)
+                       rootfs_wpa_supplicant as _rootfs_wpa_supplicant, run_main, step, valid_api_key,
+                       write_private)
 
 # --- What everything is built from: brownie's Fire OS 6.5.7.5 (NS6575/8349) OTA.
 OTA_NAME = 'update-kindle-brownie_mt8512_nand-NS6575_user_8349_0013323246980.bin'
@@ -257,22 +258,7 @@ def misc_image(slot):
 
 
 def rootfs_wpa_supplicant(rootfs, dest, board=None):
-    """The root filesystem's /sbin/wpa_supplicant, written to dest. The release's carries the patched one
-    (build-wpa-supplicant.sh's, as build-dot-rootfs.py --board brownie puts it in), so the rescue joins
-    Wi-Fi with the same binary the installed system does, without one built on this computer."""
-    with tarfile.open(rootfs, 'r:gz') as t:
-        member = None
-        for m in t:  # the last entry of a name is the one an unpack leaves
-            if (m.name[2:] if m.name.startswith('./') else m.name) == 'sbin/wpa_supplicant':
-                member = m
-        if member is None or not member.isfile():
-            fail('%s has no /sbin/wpa_supplicant to give the rescue; is it a TECHO5 %s root '
-                 'filesystem? (or give --wpa-supplicant)' % (rootfs, board.title if board else 'Echo Dot 4'))
-        data = t.extractfile(member).read()
-    with open(dest, 'wb') as f:
-        f.write(data)
-    os.chmod(dest, 0o755)
-    return dest
+    return _rootfs_wpa_supplicant(rootfs, dest, board.title if board else 'Echo Dot 4')
 
 
 def payload_wpa_supplicant(a, out, board=None):

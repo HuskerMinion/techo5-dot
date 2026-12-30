@@ -22,7 +22,7 @@ It flashes boot_a and system_b and nothing else. U-Boot keeps its own settings a
 part Fire OS does not use, and step 4 saves them there. Run it again after any interruption: it goes on
 from what is already there.
 
---restore writes the copy of boot_a back. That has not been tried on an Echo yet.
+--restore writes the copy of boot_a back. That worked on the one Echo it was tried on.
 """
 import argparse
 import gzip
@@ -965,7 +965,7 @@ def restore(a, unit):
     if not path:
         fail('there is no copy of this Echo\'s boot_a in %s. Give --work with the folder you installed from, or '
              '--boot-a with your copy' % a.work)
-    note('Going back has not been tried on an Echo yet. It writes boot_a, the one part of Fire OS the install changed.')
+    note('Going back worked on the one Echo it was tried on. It writes boot_a, the one part of Fire OS the install changed.')
     confirm(a.force, ['This Echo will start Fire OS again. TECHO5 stays in system_b until Fire OS writes over it.'],
             'RESTORE')
     unit.wait('kaeru', KAERU_HOW)
@@ -1076,7 +1076,7 @@ def main():
     what = ap.add_mutually_exclusive_group()
     what.add_argument('--dry-run', action='store_true', help='get and check the files; touch no Echo')
     what.add_argument('--backup-only', action='store_true', help='make the copy of boot_a and stop')
-    what.add_argument('--restore', action='store_true', help='write boot_a back: the way to Fire OS, untried so far')
+    what.add_argument('--restore', action='store_true', help='write boot_a back: the way to Fire OS')
     ap.add_argument('--brom-read', metavar='FOLDER', help=argparse.SUPPRESS)
     a = ap.parse_args()
     a.work = os.path.abspath(os.path.expanduser(a.work))

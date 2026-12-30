@@ -216,14 +216,14 @@ The 2018 model L9D29R (`lidar`): the fabric one with a temperature sensor and a 
 What works on that unit:
 
 - The wake word, spoken replies and all seven microphones
-- Music, the light ring and the buttons
+- Music, Bluetooth audio, AirPlay, the 3.5 mm jack and the line in
+- The light ring and the buttons
 - Wi-Fi, and the light and temperature sensors
+- Updates from Home Assistant, and going back to Fire OS
 - The radio, for Home Assistant. ZHA connects to it for Zigbee, and an OpenThread border router did for Thread. No Zigbee or Thread device has been paired through it yet. See [its guide](https://github.com/HuskerMinion/techo5/blob/main/docs/echo-plus-2-radio.md)
 
 What doesn't yet:
 
-- Bluetooth audio, the 3.5 mm jack and the line in are in the build, but not tried.
-- The speaker pops once after each restart.
 - There's no Speaker EQ, Clearer speech, Bass or Treble, no wake word direction, and no room brightness in lux.
 
 What's different: it runs Linux 7.3 (arm64) from [lidar-mainline](https://github.com/LeagueRaINi/lidar-mainline). You unlock it first, and connect USB wires to pads on its board. Fire OS stays in slot A, because TECHO5 reads its Wi-Fi firmware and speaker tuning from there.

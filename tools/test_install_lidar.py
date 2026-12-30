@@ -663,7 +663,7 @@ class Restore(Base):
         self.echo(mode='off', hands=['kaeru'], writes=[])
         why, said = self.run_tool('--restore', install=False)
         self.assertEqual(why, '')
-        self.assertIn('not been tried', said)
+        self.assertIn('Going back worked on the one Echo', said)
         e = self.echo()
         self.assertEqual((e['writes'], e['boot_a'], e['mode']), ([['kaeru', 'boot_a']], 'stock', 'fireos'))
         self.assertEqual(il.load_state(self.work), {})

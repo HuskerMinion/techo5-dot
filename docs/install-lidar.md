@@ -5,9 +5,9 @@ the temperature sensor and the Zigbee radio. The first Echo Plus and the Echo 2n
 
 This is one of the harder installs. You have to unlock the Echo first, and you connect USB wires to its board.
 
-**It runs on one unit so far.** I did each of these steps on it by hand, from Linux. The installer does the same
-steps, but it has only been run against a simulated Echo. Please open an issue and tell me what worked and what
-didn't.
+**It runs on one unit so far.** The installer has done all of these steps on it, from Linux: back to Fire OS, the
+backup and a new install. Windows and macOS haven't been tried. Please open an issue and tell me what worked and
+what didn't.
 
 **If something goes wrong, this can brick the Echo.** Use one you can live without, and don't pull the power or the
 USB wires while anything is being written.
@@ -112,6 +112,9 @@ When it says it's waiting for the device:
    ring is green. The installer notes which Echo the copy is from, so it can't end up on another one.
 5. When it says so, unplug the power.
 
+Stay close for number 4. The installer waits for half an hour, then it stops. Your copy is still good if that
+happens. Step 4 then asks if the copy is from this Echo. If it is, type `SAME`.
+
 Did you use a short for the unlock? Take it off before you start, with the power and USB unplugged.
 
 The copy is in `lidar-work/backup`. Put a second copy of the whole `lidar-work` folder somewhere safe, and keep it
@@ -140,7 +143,7 @@ It asks what to call the Echo and for your Wi-Fi password. Before it writes, you
 1. When it says to, unplug the power, **hold the Action button** and plug the power back in. Hold it for about
    15 seconds, until the ring is green. The installer writes U-Boot, the program that starts TECHO5.
 2. The Echo restarts and waits for the installer. If the installer says so, unplug the power and plug it back in
-   while you **hold Volume Up**.
+   while you **hold Volume Up** for about 20 seconds. You always need this if TECHO5 was on the Echo before.
 3. It checks Fire OS once more and writes TECHO5. This takes a few minutes, because USB is slow on this Echo.
 4. TECHO5 starts. The installer sets up Wi-Fi over USB and restarts the Echo once.
 
@@ -168,7 +171,7 @@ On the one unit, the wake word, spoken replies, the light ring, the buttons, mus
 sensors and Home Assistant work. Home Assistant also connects to the Zigbee radio, but no Zigbee or Thread device has
 been paired with it yet.
 
-Bluetooth audio and the 3.5 mm jack haven't been tried. The speaker pops once after each restart.
+Bluetooth audio, AirPlay, the 3.5 mm jack and the line in work too.
 
 ## Updates
 
@@ -178,7 +181,7 @@ settings. It asks first, and you have to type `ERASE`.
 
 ## Going back to Fire OS
 
-**Nobody has tried this yet.** It should work, because the install changes nothing else that Fire OS needs.
+This worked on the one unit. Fire OS started and said it was ready to set up.
 
 Connect the USB wires again, with the power unplugged, and run:
 

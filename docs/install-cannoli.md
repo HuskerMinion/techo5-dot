@@ -125,17 +125,27 @@ When it's done, the Dot starts Fire OS as before, but now it's rooted. Check tha
 adb devices
 ```
 
-You should see one line that ends in `device`. The text before it is your Dot's serial. Use it wherever this
-page says `<serial>`.
+You should see one line that ends in `device`. The text before it is your Dot's serial. Store it once in this
+terminal — the rest of this page uses `$DOT_SERIAL`, so after this the commands work as written:
+
+```
+export DOT_SERIAL=$(adb get-serialno)
+echo "$DOT_SERIAL"
+```
+
+The `echo` prints the serial back so you can check it against `adb devices`. Open a new terminal later? Run the
+`export` again there.
 
 Then check which build it's on:
 
 ```
-adb shell getprop ro.build.display.id
+adb shell getprop ro.build.lab126.build
 ```
 
-You want to see **8349** or **8888** in there. If it's 8149, 8338 or 8344, run the unlock command once more.
-Firebreak then offers to put 8349 on it. Say yes, because TECHO5 needs one of those two.
+You want to see **8349** or **8888**. Don't check `ro.build.display.id` for this — it shows only the Fire OS
+name, e.g. `NS6575`, not the build number. `ro.build.lab126.build` holds the number (so does
+`ro.build.version.serial`). If it's 8149, 8338 or 8344, run the unlock command once more. Firebreak then
+offers to put 8349 on it. Say yes, because TECHO5 needs one of those two.
 
 With a clock, firebreak roots the build your Dot already has. If that isn't 8349 or 8888, put stock 8888 on it with
 `firebreak stock`, then unlock it again.
@@ -155,7 +165,7 @@ in this step.
 cd ../techo5-dot
 python3 ../techo5/tools/fetch-inputs.py --device dot --dot . --out inputs
 bash tools/linux/build-wpa-supplicant.sh
-python3 tools/install-cannoli.py --serial <serial> --rootfs ../techo5-cannoli-rootfs-<version>.tar.gz --dry-run
+python3 tools/install-cannoli.py --serial $DOT_SERIAL --rootfs ../techo5-cannoli-rootfs-<version>.tar.gz --dry-run
 ```
 
 If the second command can't download from musl.cc, that site is down. Get the same file from
@@ -173,7 +183,7 @@ The dry run may ask for your Wi-Fi and a name. It'll say `cannoli_hwfixup.ko` is
 ```
 mkdir -p ~/cannoli-kernel-6571/kernel/mediatek
 tar xJf ../techo5-cannoli-bt-modules-source.tar.xz -C ~/cannoli-kernel-6571/kernel/mediatek
-M0=backups/<serial>/m0
+M0=backups/$DOT_SERIAL/m0
 BOOT=$(awk -F'\t' '$2 == "boot_a" {print $1}' $M0/ubi-sha256.txt)
 bash tools/linux/build-cannoli-hwfixup.sh none $M0/$BOOT.bin $M0/modules/*.ko
 ```
@@ -188,13 +198,13 @@ That piece is only for the [rescue system](cannoli-details.md#bluetooth-in-the-r
 Do one more dry run. This time the `hwfixup:` line should show a file:
 
 ```
-python3 tools/install-cannoli.py --serial <serial> --rootfs ../techo5-cannoli-rootfs-<version>.tar.gz --dry-run
+python3 tools/install-cannoli.py --serial $DOT_SERIAL --rootfs ../techo5-cannoli-rootfs-<version>.tar.gz --dry-run
 ```
 
 Then do it for real:
 
 ```
-python3 tools/install-cannoli.py --serial <serial> --rootfs ../techo5-cannoli-rootfs-<version>.tar.gz
+python3 tools/install-cannoli.py --serial $DOT_SERIAL --rootfs ../techo5-cannoli-rootfs-<version>.tar.gz
 ```
 
 It asks for your Wi-Fi and what to call the Dot in Home Assistant. Then it writes TECHO5 and checks what it
@@ -218,7 +228,7 @@ Without a clock, test it first. The test writes nothing. Run it twice, once with
 Up as you plug the power in:
 
 ```
-python3 tools/cannoli-boot-default.py --serial <serial> probe
+python3 tools/cannoli-boot-default.py --serial $DOT_SERIAL probe
 ```
 
 | How you plugged it in | It should say |
@@ -226,11 +236,15 @@ python3 tools/cannoli-boot-default.py --serial <serial> probe
 | No button | `would boot TECHO5` |
 | Holding Volume Up | `would boot Fire OS` |
 
+The probe writes nothing — it only previews the new logic in RAM. Until the `techo5` command below flips it,
+the Dot still boots Fire OS on no button and TECHO5 on Volume Up, which is why the next step plugs in with no
+button to reach Fire OS.
+
 If either one is different, stop here and ask. If both are right, unplug the Dot, plug it back in with no
 button so it starts Fire OS, and run:
 
 ```
-python3 tools/cannoli-boot-default.py --serial <serial> techo5 --reboot
+python3 tools/cannoli-boot-default.py --serial $DOT_SERIAL techo5 --reboot
 ```
 
 This is the same command for both models. It asks you to type `WRITE`. Don't pull the power while it's writing. This changes the part that starts the Dot.
@@ -240,7 +254,7 @@ From now on the Dot starts TECHO5 by itself. Fire OS is still there if you hold 
 ## Step 7: Add it to Home Assistant
 
 In Home Assistant, go to Settings → Devices & services. The Dot should be waiting under Discovered. Click
-Add and paste in the key the installer printed. Missed it? It's in `backups/<serial>/home-assistant.key`.
+Add and paste in the key the installer printed. Missed it? It's in `backups/$DOT_SERIAL/home-assistant.key`.
 
 Last thing: open the Dot's ESPHome entry, click Configure, and turn on **Allow the device to perform Home
 Assistant actions**.

@@ -1,0 +1,9 @@
+id: lidar
+version: 0.0.1
+description: "Amazon Echo Plus 2nd gen (lidar) EFR32MG12 radio"
+label: "lidar EFR32MG12"
+sdk:
+  id: gecko_sdk
+  version: 4.4.3
+component_path:
+  - path: component

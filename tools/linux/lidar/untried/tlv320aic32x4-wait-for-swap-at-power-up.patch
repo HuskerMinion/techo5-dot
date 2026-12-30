@@ -1,0 +1,23 @@
+ASoC: tlv320aic32x4: wait for the coefficient swap at power-up
+
+Not applied by build-lidar.sh. It is here to try on a device if the first sound after a restart still pops once
+the daemon sets the output paths before it plays.
+
+A change of the speaker's filters while the DACs are off is only taken over once they run. The driver looked
+once at power-up and again 20 ms later, and the DACs could come out of mute after the amplifier had. This waits
+up to 12 ms for it, while the amplifier is still muted.
+
+--- a/sound/soc/codecs/tlv320aic32x4.c
++++ b/sound/soc/codecs/tlv320aic32x4.c
+@@ -286,7 +286,10 @@
+ 
+ 	if (event == SND_SOC_DAPM_POST_PMU && aic32x4->dac_swap_pending) {
+ 		aic32x4->dac_swap_tries = 0;
+-		aic32x4_check_swap(component);
++		if (aic32x4_swap_landed(component, true))
++			aic32x4_biquads_done(component);
++		else
++			aic32x4_check_swap(component);
+ 	}
+ 
+ 	return 0;

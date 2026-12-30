@@ -1,0 +1,36 @@
+Bluetooth: btmtksdio: keep the public address across power-ons
+
+btmtksdio sets HCI_QUIRK_NON_PERSISTENT_SETUP, so its setup runs again at every
+power-on and the chip comes back with its own address: a public address set over
+mgmt while hci0 is off (hdev->public_addr) is lost at the next power-on. Seen on
+an Echo Plus 2nd gen: bluetoothd kept the unit's address and hci0 had the chip's,
+so bluetoothd showed a phone none of its audio services, and the phone paired and
+left 4 s later. Program hdev->public_addr at the end of a successful setup; on
+failure log it and keep the chip's own address.
+
+The same change as TECHO5's for the Echo Pop (tools/linux/mt8519/kernel/patches/0026).
+
+SPDX-License-Identifier: GPL-2.0
+
+--- a/drivers/bluetooth/btmtksdio.c
++++ b/drivers/bluetooth/btmtksdio.c
+@@ -1206,6 +1206,19 @@
+ 		return -ENODEV;
+ 	}
+ 
++	/* TECHO5: the setup above runs at every power-on
++	 * (HCI_QUIRK_NON_PERSISTENT_SETUP) and the chip comes back with its own
++	 * address. The core re-applies a public address set over mgmt only for
++	 * drivers that mark their address invalid, which would leave hci0
++	 * unconfigured whenever none is set, or after one failed setup. Re-apply
++	 * it here instead; on failure keep the chip's own and carry on.
++	 */
++	if (bacmp(&hdev->public_addr, BDADDR_ANY)) {
++		err = btmtk_set_bdaddr(hdev, &hdev->public_addr);
++		if (err < 0)
++			bt_dev_err(hdev, "Failed to set the public address (%d)", err);
++	}
++
+ 	rettime = ktime_get();
+ 	delta = ktime_sub(rettime, calltime);
+ 	duration = (unsigned long long)ktime_to_ns(delta) >> 10;

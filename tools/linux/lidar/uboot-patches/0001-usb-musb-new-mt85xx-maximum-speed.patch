@@ -1,0 +1,70 @@
+usb: musb-new: mt85xx: take maximum-speed from the device tree
+
+musb_start() always turns high speed on. Let a glue layer say full speed only,
+and have the MediaTek one read it from the standard maximum-speed property. Set
+it for the Echo Plus 2nd gen, as in its Linux device tree: its USB is only on
+test pads under the base, and over wires held there high speed fails with error
+-71.
+
+A device tree without the property, and every other glue layer, behaves as
+before.
+
+SPDX-License-Identifier: GPL-2.0+
+
+--- a/arch/arm/dts/mt8516-amazon-lidar.dts
++++ b/arch/arm/dts/mt8516-amazon-lidar.dts
+@@ -150,4 +150,6 @@
+ &usb0 {
+ 	status = "okay";
+ 	dr_mode = "peripheral";
++	/* Hand-held wires on the pads: high speed fails there (error -71) */
++	maximum-speed = "full-speed";
+ };
+--- a/drivers/usb/musb-new/mt85xx.c
++++ b/drivers/usb/musb-new/mt85xx.c
+@@ -16,6 +16,7 @@
+ #include <dm/root.h>
+ #include <linux/delay.h>
+ #include <linux/printk.h>
++#include <linux/string.h>
+ #include <linux/usb/musb.h>
+ #include <usb.h>
+ #include "linux-compat.h"
+@@ -318,6 +319,7 @@
+ 	struct musb_host_data *host = &glue->mdata;
+ 	struct musb_hdrc_platform_data pdata;
+ 	void *base = dev_read_addr_ptr(dev);
++	const char *speed = dev_read_string(dev, "maximum-speed");
+ 	int ret;
+ 
+ 	DBG_I("%s():\n", __func__);
+@@ -353,6 +355,7 @@
+ 	pdata.power = (u8)400;
+ 	pdata.platform_ops = &mtk_musb_ops;
+ 	pdata.config = glue->cfg->config;
++	pdata.config->full_speed = speed && !strcmp(speed, "full-speed");
+ 
+ #ifdef CONFIG_USB_MUSB_HOST
+ 	priv->desc_before_addr = true;
+--- a/drivers/usb/musb-new/musb_core.c
++++ b/drivers/usb/musb-new/musb_core.c
+@@ -919,7 +919,8 @@
+ 
+ 	/* put into basic highspeed mode and start session */
+ 	musb_writeb(regs, MUSB_POWER, MUSB_POWER_ISOUPDATE
+-						| MUSB_POWER_HSENAB
++						| (musb->config->full_speed ?
++						   0 : MUSB_POWER_HSENAB)
+ 						/* ENSUSPEND wedges tusb */
+ 						/* | MUSB_POWER_ENSUSPEND */
+ 						);
+--- a/include/linux/usb/musb.h
++++ b/include/linux/usb/musb.h
+@@ -81,6 +81,7 @@
+ 	unsigned	high_iso_rx:1;	/* Rx ep required for HD iso */
+ 	unsigned	dma:1 __deprecated; /* supports DMA */
+ 	unsigned	vendor_req:1 __deprecated; /* vendor registers required */
++	unsigned	full_speed:1;	/* never negotiate high speed */
+ 
+ 	u8		num_eps;	/* number of endpoints _with_ ep0 */
+ 	u8		dma_channels __deprecated; /* number of dma channels */

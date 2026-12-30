@@ -81,11 +81,12 @@ class PackageDirs(unittest.TestCase):
                                                                                 'dbus-1.16.4-r0.apk', 'glib-2.88.4-r0.apk')))
 
     def test_the_lists_in_the_repository(self):
-        # Each list names each package once, and no package is in two lists.
+        # Each list names each package once, and no package is in two lists. The Echo Plus 2nd gen's names the
+        # ext4 tools, which the arm64 images leave out of packages-rootfs.txt (test_the_echo_plus_has_its_own_parts).
         seen = {}
         lists = list(build.PACKAGE_DIRS)
         for ds in build.BOARD_PACKAGE_DIRS.values():
-            lists += [d for d in ds if d not in lists]
+            lists += [d for d in ds if d not in lists and d[0] != 'lidar']
         for lst, _ in lists:
             for f in build.apk_list(os.path.join(HERE, 'linux', 'packages-%s.txt' % lst)):
                 name = mkrootfs.apk_name(f)
@@ -1059,6 +1060,29 @@ class Arm64Extras(unittest.TestCase):
             for path in self.FILES[p]:
                 self.assertRegex(part, r"(^|['/])%s'" % re.escape(path.rsplit('/', 1)[1]), path)
 
+    def test_the_echo_plus_has_its_own_parts(self):
+        import tarfile
+        self.assertEqual(build.ARM64_BOARDS['lidar']['parts'], ('airplay', 'spotify'))
+        # Its settings are on ext4, so e2fsck is in; it has no UBI. The versions are the other Dots'.
+        dirs = dict(build.package_dirs('lidar'))
+        self.assertNotIn('brownie', dirs)
+        here = os.path.join(HERE, 'linux', 'packages-%s.txt')
+        self.assertEqual(set(build.apk_list(here % 'lidar')),
+                         {a for a in build.apk_list(here % 'rootfs') if a.startswith(build.CHURRO_SKIP)})
+        inputs, daemon = arm64_inputs(os.path.join(self.d, 'lidar'), 'lidar')
+        out = self.build('lidar', arm64_extra_files(self.d), daemon, inputs)
+        with tarfile.open(out, 'r:gz') as tf:
+            names = {m.name for m in tf}
+        for f in ('techo5/radio/thread.gbl', 'techo5/security/baseline-lidar.json', 'licenses/linux/GPL-2.0',
+                  'licenses/wireless-regdb/LICENSE', 'licenses/thread-rcp/newlib-COPYING.NEWLIB',
+                  'licenses/thread-rcp/GCC-COPYING.RUNTIME'):
+            self.assertIn('usr/share/' + f, names)
+        extras = arm64_extra_files(self.d)
+        os.remove(extras['lidar-ot-rcp.gbl'])
+        with self.assertRaises(SystemExit) as e:
+            self.build('lidar', extras, daemon, inputs)
+        self.assertIn('Thread firmware', str(e.exception.code))
+
     def test_the_armv7_receivers_in_bin_are_not_taken(self):
         src = open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8').read()
         self.assertIn("a.shairport or j(REPO, 'bin', 'techo5-shairport-sync-arm64')", src)
@@ -1102,7 +1126,7 @@ def arm64_inputs(d, board):
         apkdir = os.path.join(inputs, sub)
         os.makedirs(apkdir, exist_ok=True)
         for apk in build.apk_list(os.path.join(HERE, 'linux', 'packages-%s.txt' % lst)):
-            if apk.startswith(build.CHURRO_SKIP):
+            if lst != 'lidar' and apk.startswith(build.CHURRO_SKIP):
                 continue
             extra = ()
             if apk.startswith('avahi-0.'):
@@ -1126,7 +1150,7 @@ def arm64_extra_files(d):
                           ('pryon_stream', 40), ('vendorwake-exec', 40)):
         out[name] = os.path.join(d, name)
         make_elf(out[name], machine)
-    for name in ('vendorwake.wasm.gz', 'wasm_exec.js'):
+    for name in ('vendorwake.wasm.gz', 'wasm_exec.js', 'lidar-ot-rcp.gbl'):
         out[name] = os.path.join(d, name)
         with open(out[name], 'wb') as f:
             f.write(b'reader')
@@ -1136,7 +1160,7 @@ def arm64_extra_files(d):
 def extra_args(extras):
     return ['--shairport', extras['techo5-shairport-sync'], '--nqptp', extras['techo5-nqptp'],
             '--librespot', extras['techo5-librespot'], '--pryon-stream', extras['pryon_stream'],
-            '--vendorwake-exec', extras['vendorwake-exec']]
+            '--vendorwake-exec', extras['vendorwake-exec'], '--thread-firmware', extras['lidar-ot-rcp.gbl']]
 
 
 def tiny_elf(needed=(), soname=None, interp=None):

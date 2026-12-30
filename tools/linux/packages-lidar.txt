@@ -1,0 +1,7 @@
+# Packages only the Echo Plus 2nd gen's root filesystem carries (--board lidar), in apks-lidar-dot/.
+#
+# e2fsprogs: e2fsck, because its settings are on ext4. The other 64-bit images have no ext4 and leave it out
+# (CHURRO_SKIP). The same versions as packages-rootfs.txt's.
+e2fsprogs-1.47.4-r0.apk
+e2fsprogs-libs-1.47.4-r0.apk
+libcom_err-1.47.4-r0.apk

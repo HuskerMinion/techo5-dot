@@ -31,3 +31,9 @@ jobs:
           python3 tools/test_install_ganache.py
           python3 tools/test_crumpet_image.py
           python3 tools/test_install_crumpet.py
+          python3 tools/test_rootfs.py
+          python3 tools/test_install_lidar.py
+          python3 tools/test_lidar_image.py
+          python3 tools/test_lidar_licenses.py
+          python3 tools/test_slotctl_lidar.py
+          python3 tools/test_lidar_boot.py

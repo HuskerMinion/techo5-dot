@@ -64,7 +64,7 @@ ahead of time. If you want to keep 8888, don't accept.
 
 ## The Dot with a clock
 
-The Echo Dot 5th gen with clock (`cheesecake`, AEOCZ) is the same board with a 5x21 dot display. It runs the same
+The Echo Dot 5th gen with clock (`cheesecake`, C4E8S3; Fire OS calls it AEOCZ) is the same board with a 5x21 dot display. It runs the same
 TECHO5 download, the same root filesystem and the same updates. The installer and `update-boot.py` see which one
 they have, and these parts change:
 

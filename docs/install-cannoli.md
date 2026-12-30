@@ -158,7 +158,17 @@ bash tools/linux/build-wpa-supplicant.sh
 python3 tools/install-cannoli.py --serial <serial> --rootfs ../techo5-cannoli-rootfs-<version>.tar.gz --dry-run
 ```
 
-It may ask for your Wi-Fi and a name. It'll say `cannoli_hwfixup.ko` is missing. That's expected, you're about to build it:
+If the second command can't download from musl.cc, that site is down. Get the same file from
+[this GitHub mirror](https://github.com/musl-cc/musl.cc/releases/tag/v0.0.1), then run the last two commands again:
+
+```
+mkdir -p ~/wpa-build/dl
+curl -fL -o ~/wpa-build/dl/armv7l-linux-musleabihf-cross.tgz https://github.com/musl-cc/musl.cc/releases/download/v0.0.1/armv7l-linux-musleabihf-cross.tgz
+```
+
+The build checks the file before it uses it.
+
+The dry run may ask for your Wi-Fi and a name. It'll say `cannoli_hwfixup.ko` is missing. That's expected, you're about to build it:
 
 ```
 mkdir -p ~/cannoli-kernel-6571/kernel/mediatek

@@ -459,11 +459,14 @@ def run_ok(console, command, wait, what, secrets=(), board=BROWNIE):
     return out
 
 
-def wait_rescue(console, board=BROWNIE):
+def wait_rescue(console, board=BROWNIE, pause=None):
+    """Waits for the rescue on the unit's USB console. pause, where given, waits the seconds between two
+    looks instead of time.sleep, and may raise to end the wait (install-laser.py watches for restarts)."""
+    pause = pause or time.sleep
     note('waiting for the TECHO5 rescue on USB (power-cycle the %s now)' % board.short)
     deadline = time.monotonic() + 240
     while time.monotonic() < deadline and console.run('cat /etc/techo5-release', 10) is None:
-        time.sleep(3)
+        pause(3)
     rel = console.run('cat /etc/techo5-release', 10)
     if not rel or board.release not in rel:
         fail('the %s did not answer on USB (%s)' % (board.short, console.waiting_hint() or 'no answer'))
@@ -480,7 +483,7 @@ def wait_rescue(console, board=BROWNIE):
             rel = console.run('cat /etc/techo5-release', 10)
             if rel and 'rescue' in rel:
                 break
-            time.sleep(3)
+            pause(3)
         if not rel or 'rescue' not in rel:
             fail('the %s did not come back in the rescue' % board.short)
     note('rescue up: ' + rel.strip().splitlines()[-1])
@@ -539,10 +542,12 @@ def wait_healthy(console, board=BROWNIE):
     return False
 
 
-def rescue_setup(a, serial, console, pub, name, board=BROWNIE):
+def rescue_setup(a, serial, console, pub, name, board=BROWNIE, waited=False):
     """Over the rescue's USB console: the Home Assistant key and name, the SSH key, Wi-Fi and SSH. Returns
-    the address, the key and a known_hosts file holding the rescue's host key."""
-    wait_rescue(console, board)
+    the address, the key and a known_hosts file holding the rescue's host key. waited: the caller has
+    already had wait_rescue find the rescue."""
+    if not waited:
+        wait_rescue(console, board)
     keep = a.key_file or os.path.join(a.work, 'techo5-%s-assistant.key' % serial)
     # psk is written with printf %s, so it has no newline at its end: the echo ends the line, or the console's
     # end marker would land on the key's line, the read time out, and a new key be made (dot#153)

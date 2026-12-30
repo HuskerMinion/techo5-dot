@@ -28,8 +28,11 @@ What it does, stopping at the first thing not right:
      system_b, whose wpa_supplicant is --rootfs's; misc's block selecting slot B with its recovery
   3. waits for the preloader window (power the Echo on when asked), uploads the access loader into RAM,
      checks the unit's identity and partition sizes, and writes boot_b, system_b and, last, misc. Slot A,
-     both U-Boots, the LK, the TEE and userdata are never written
-  4. has the Echo power-cycled into the TECHO5 rescue and, over its USB console: Wi-Fi (the passphrase
+     both U-Boots, the LK, the TEE and userdata are never written. It asks first where slot B is the slot
+     in use
+  4. has the Echo power-cycled into the TECHO5 rescue and, over its USB console, compares boot_b and
+     system_b with what was sent, since fastboot reads nothing back. Where they differ, or slot B keeps
+     restarting and the rescue never comes up, it writes them once more. Then: Wi-Fi (the passphrase
      never leaves this computer), the Home Assistant key and name, an SSH key; then pushes the root
      filesystem (--rootfs, build-dot-rootfs.py --board laser's) into the store on userdata and reboots
      into it, waiting for a healthy boot
@@ -48,16 +51,18 @@ import argparse
 import importlib.util
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
-from techo5lib import (CONSOLE_TECHO5, Console, ask_name, check_serial_access,  # noqa: E402
-                       check_ssh_identity, fail, note, repo_root, run_main, step, valid_api_key)
+from techo5lib import (CONSOLE_TECHO5, Console, Fail, ask_name, check_serial_access,  # noqa: E402
+                       check_ssh_identity, fail, interactive, note, repo_root, run_main, step, valid_api_key)
 
 
 def _load(name, path):
@@ -247,6 +252,120 @@ def build(a, work):
     return images
 
 
+def active_slot(loader):
+    """The slot misc selects, 'a' or 'b', as the access loader reports it, or None where it gives no
+    answer or one that is neither."""
+    try:
+        said = loader.var('current-slot')
+    except Fail:
+        return None
+    return {'a': 'a', '_a': 'a', 'b': 'b', '_b': 'b'}.get(said)
+
+
+def check_slot(loader):
+    """Before the first write: says so and asks where slot B, which the install replaces, is the slot in
+    use. The loader can't tell a Fire OS in slot B from a TECHO5 there, so a reinstall is asked too. With
+    nobody at the terminal it says it and goes on, so a reinstall from a script still works."""
+    slot = active_slot(loader)
+    if slot == 'a':
+        note('slot A is in use; slot B gets TECHO5')
+        return
+    if slot is None:
+        note('the loader did not say which slot is in use; going on. The install replaces slot B and leaves slot A alone')
+        return
+    note('slot B is the one in use on this Echo, and the install replaces what is in it.')
+    note('If TECHO5 is already on it, that is expected. If not, the Fire OS it runs now is replaced and is not')
+    note('saved. Slot A keeps the other Fire OS, which may be an older version. That is the one you can go back to.')
+    if interactive() and input('   Go on? [y/N]: ').strip().lower() not in ('y', 'yes'):
+        fail('stopped; nothing was written. Power-cycle the Echo and it starts as before')
+
+
+def write_slot_b(loader, images):
+    """misc last: until it selects slot B, a first install that stops leaves Fire OS starting."""
+    loader.flash('boot_b', images['boot_b'])
+    loader.flash('system_b', images['payload'])
+    loader.flash('misc', images['misc_b'])
+
+
+class Restarting(Exception):
+    """Slot B restarts over and over, and the rescue does not come up."""
+
+
+class RestartWatch:
+    """Counts the Echo's starts while the rescue is waited for: its preloader opens the USB download window
+    for about a second at each one. A good start opens it once. A slot B that U-Boot won't start restarts
+    every 6.5 to 7 s (#188, #245), so LOOP starts within WITHIN seconds are a loop: more than somebody
+    power-cycling it by hand, or an installed slot restarting into the rescue, comes to."""
+    LOOP, WITHIN = 5, 45
+
+    def __init__(self, preloader):
+        self.preloader, self.starts = preloader, []
+        self.there = bool(preloader())
+
+    def pause(self, seconds):
+        """Waits, in place of time.sleep, looking for the window all the while."""
+        end = time.monotonic() + seconds
+        while True:
+            there = bool(self.preloader())
+            now = time.monotonic()
+            if there and not self.there:
+                self.starts = [t for t in self.starts if now - t < self.WITHIN] + [now]
+            self.there = there
+            if len(self.starts) >= self.LOOP:
+                raise Restarting
+            if now >= end:
+                return
+            time.sleep(0.1)
+
+
+def on_unit_sha(console, part, size):
+    """The sha256 of the first size bytes of the partition with that GPT name, read in the rescue with the
+    ramdisk's own busybox (the rest of the rescue's tools come from system_b, which is being checked)."""
+    bb = '/bin/busybox.static'
+    command = ('for u in /sys/class/block/*/uevent; do %s grep -qx PARTNAME=%s $u || continue; d=${u%%/uevent}; '
+               '%s head -c %d /dev/${d##*/} | %s sha256sum; done' % (bb, part, bb, size, bb))
+    for _ in range(2):
+        found = re.findall(r'^([0-9a-f]{64})  -\s*$', console.run(command, 90) or '', re.M)
+        if len(found) == 1:
+            return found[0]
+    fail('the rescue is up, but %s could not be read back to check it; run the installer again' % part)
+
+
+def bad_writes(console, images):
+    """The partitions that do not hold what was sent. misc is not read: the rescue starts only where misc
+    selects slot B and asks for its recovery, which is all it is written for, and U-Boot may write to it."""
+    bad = []
+    for part, image in (('boot_b', images['boot_b']), ('system_b', images['payload'])):
+        if on_unit_sha(console, part, os.path.getsize(image)) != ib.sha_file(image):
+            bad.append(part)
+    return bad
+
+
+def checked_rescue(loader, images, console):
+    """Waits for the rescue and checks what was written. A bad write, whether it shows as a wrong hash or as
+    a slot B that keeps restarting, is written again once; a second one stops the install."""
+    from firebreak import laser
+    for again in (False, True):
+        try:
+            ib.wait_rescue(console, LASER, pause=RestartWatch(laser.preloader).pause)
+            bad = bad_writes(console, images)
+            if not bad:
+                note('boot_b and system_b read back as written')
+                return
+            why = '%s did not read back as written' % ' and '.join(bad)
+        except Restarting:
+            why = 'slot B keeps restarting and the rescue does not come up, which a bad write can cause'
+        if again:
+            fail('%s, also after writing it again. Make the USB wires shorter (under a foot, 30 cm), check the\n'
+                 '   connections and run the installer again. --select-a goes back to the Fire OS in slot A' % why)
+        note(why + '; writing slot B once more')
+        serial = loader.serial
+        loader.load(images['access'])
+        if loader.serial != serial:
+            fail('this is another Echo (%s, not %s); nothing was written to it' % (loader.serial, serial))
+        write_slot_b(loader, images)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--firebreak', required=True, help="a firebreak checkout (Gamer92000's, with the laser route), uv synced")
@@ -325,12 +444,12 @@ def main():
         loader.flash('misc', images['misc_a'])
         step('slot A selected: power-cycle the Echo and it boots Fire OS')
         return
-    loader.flash('boot_b', images['boot_b'])
-    loader.flash('system_b', images['payload'])
-    loader.flash('misc', images['misc_b'])
+    check_slot(loader)
+    write_slot_b(loader, images)
     step('4. the rescue, the root filesystem, Home Assistant')
     console = Console(loader.serial, CONSOLE_TECHO5)
-    ip, key, known = ib.rescue_setup(a, loader.serial, console, pub, name, LASER)
+    checked_rescue(loader, images, console)
+    ip, key, known = ib.rescue_setup(a, loader.serial, console, pub, name, LASER, waited=True)
     # --only, as on the Dot 4: from the rescue, the store's slots emptied and this one put in, so a
     # reinstall replaces what was there.
     push = [sys.executable, os.path.join(HERE, 'linux', 'push-brownie-rootfs.py'), '--board', 'laser', '--only',

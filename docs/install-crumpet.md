@@ -1,7 +1,7 @@
 # Putting TECHO5 on an Echo Dot 3rd gen (2019)
 
 This page is for the 2019 Echo Dot 3rd gen without a clock: model **C78MP8**, also called `crumpet`. The 2018 Dot,
-D9N29T, has [its own guide](install-donut.md). The model with a clock
+D9N29T, has [its own guide](install-donut.md). The model with a clock **36EBT3**
 (`doebrite`) is a different board, and the installer stops if it finds one.
 
 **The installer has been run on seven Dots**, from Ubuntu, macOS and Windows. Most went straight from Fire OS to

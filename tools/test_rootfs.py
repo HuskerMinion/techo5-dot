@@ -640,6 +640,13 @@ class Image(unittest.TestCase):
                 self.assertEqual(boot.count(bpf), 1)
         self.assertGreaterEqual(seen, 7)
 
+    def test_the_dot_3_starts_bluetoothd_for_connections(self):
+        """The Dot 3rd gen's boot.sh gives bluetoothd -E, for the proxy's connections (techo5#1119)."""
+        with open(os.path.join(HERE, 'linux', 'rootfs-donut', 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+            boot = f.read()
+        self.assertRegex(boot, r'(?m)^\t+TECHO5_BT_CONNECT=1 /usr/local/sbin/techo5-bt ')
+        self.assertNotRegex(boot, r'(?m)^\t+/usr/local/sbin/techo5-bt ')
+
     def test_the_dot_2_and_the_echo_2_start_bluetoothd_for_connections(self):
         """The Dot 2nd gen and the Echo 2nd gen share a boot.sh, and bluetoothd gets -E on both."""
         with open(os.path.join(HERE, 'linux', 'rootfs', 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:

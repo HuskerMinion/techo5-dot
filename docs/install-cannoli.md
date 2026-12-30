@@ -136,6 +136,9 @@ echo "$DOT_SERIAL"
 The `echo` prints the serial back so you can check it against `adb devices`. Open a new terminal later? Run the
 `export` again there.
 
+Two devices in the list? Then `adb get-serialno` stops with an error. Type the serial in yourself:
+`export DOT_SERIAL=<serial>`.
+
 Then check which build it's on:
 
 ```

@@ -738,6 +738,17 @@ class Stops(Bench):
                               "'6f7225e-20230407_002912'")
         self.stops(d, 'is made for another version of its bootloader')
 
+    def test_the_way_to_the_right_rescue_image(self):
+        d = self.dot()
+        d.fault('check-says', "Unexpected LK build: connected 'OKAYdf24712-20210312_072713' does not match bundle LK "
+                              "'6f7225e-20230407_002912'")
+        self.stops(d, 'pick 2 (Bootchain)')
+
+    def test_a_bootloader_the_unlock_tool_does_not_know(self):
+        d = self.dot()
+        d.fault('check-says', "Unexpected LK build: 'OKAY1234567-20200101_000000' (supported: 6f7225e-20230407_002912)")
+        self.stops(d, "doesn't know the version of its bootloader")
+
     def test_what_the_check_says_is_shown(self):
         self.dot().fault('check-says', 'Access denied (insufficient "permissions")')
         out, stopped = self.run_installer('--force')

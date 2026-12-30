@@ -319,9 +319,15 @@ def enter_rescue(a, u, image, enter, python):
             if re.search(r'LK build.*does not match', said):
                 # Waiting does not change this one: the rescue image is made for one version of the bootloader (LK).
                 fail("the Dot is in fastboot, but the rescue image in %s is made for another version of its bootloader "
-                     "(%s). Nothing was written. Run echo-mt8167-installer from that folder again with the Dot in "
-                     "fastboot: it makes the rescue image for the version it finds. Then run this again"
-                     % (os.path.dirname(image), said))
+                     "(%s). Nothing was written. To make the right one, with the Dot still in fastboot:\n"
+                     "   1. Start echo-mt8167-installer from that folder and pick 2 (Bootchain). Don't pick 0 or 1.\n"
+                     "   2. Let it start the rescue on the Dot. Answer N when it offers a backup.\n"
+                     "   3. When it says 'Type YES to install', type no. It says it was canceled, and nothing is written.\n"
+                     "   4. Leave the Dot plugged in and run this again" % (os.path.dirname(image), said))
+            if re.search(r'Unexpected LK build', said):
+                fail("the Dot is in fastboot, but the echo-mt8167-installer in %s doesn't know the version of its "
+                     "bootloader (%s). Nothing was written. Get that project's newest release, unpack it into a new "
+                     "folder and give that one with --mt8167" % (os.path.dirname(image), said))
             if said and said not in told:
                 told.add(said)
                 note('the check for the Dot in fastboot says: %s' % said)

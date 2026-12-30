@@ -242,6 +242,7 @@ The installer stops when something isn't right.
 | This Dot starts Fire OS from slot B | Run it with `--select a`, see that Fire OS starts from slot A, off the network, and then install. |
 | `misc` doesn't say which slot starts | The same: `--select a` first. |
 | The rescue does not start on this Dot, perhaps with `Handoff failed during download` or `Short exploit_transfer_1` | Nothing was written. Unplug the Dot, plug it in again and run it again. If the unlock tool says one of those two, start the Dot in fastboot again before you go on. |
+| The rescue image is made for another version of its bootloader | Nothing was written. With the Dot still in fastboot, run option **2** of echo-mt8167-installer from the same folder. Answer **N** to the backup and type `no` at `Type YES to install`. Leave the Dot plugged in and run our installer again. |
 | It couldn't see how the first start went | That alone isn't a failure. Look for the Dot in Home Assistant in a few minutes. |
 
 ### A bad block in boot_b

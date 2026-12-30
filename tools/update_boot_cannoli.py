@@ -18,6 +18,7 @@ import time  # noqa: F401 (shared stdlib module, patched by tests)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import cannoli_module  # noqa: E402
 import techo5lib  # noqa: E402
 from techo5lib import fail, hash_file, note, rootfs_wpa_supplicant, step  # noqa: E402
 import update_boot_ubi as ubi  # noqa: E402
@@ -63,6 +64,17 @@ def current_hwfixup(tool, fit):
     files = cpio_files(rd, ('lib/modules/techo5/cannoli_hwfixup.ko', 'lib/modules/techo5/cannoli_hwfixup.args'))
     args = files.get('lib/modules/techo5/cannoli_hwfixup.args', b'').decode('utf-8', 'replace').strip()
     return 'lib/modules/techo5/cannoli_hwfixup.ko' in files, args
+
+
+def check_hwfixup(path, boot_a, m0):
+    """Stops unless the module loads on the unit's own kernel (cannoli_module.py): boot_a is the copy just
+    compared with the unit's, and m0/modules its own drivers."""
+    try:
+        n = cannoli_module.check(path, boot_a, cannoli_module.stock_modules(os.path.join(m0, 'modules')), 'cannoli_hwfixup')
+    except cannoli_module.Mismatch as e:
+        fail("cannoli_hwfixup.ko does not fit this Dot's kernel, so slot B would have no sound and no LED ring: %s; "
+             'nothing was written' % e)
+    note("cannoli_hwfixup.ko: all %d of its symbol checks match this Dot's kernel" % n)
 
 
 def find_wpa_supplicant(a, old_rd, stage_path, out_dir, repo_root, board='cannoli'):
@@ -246,7 +258,18 @@ def update(a, ssh, remote, repo_root):
              'it out; nothing was written')
     built = [p for p in (os.path.join(repo_root, 'build', 'cannoli-hwfixup', 'cannoli_hwfixup.ko'),
                          os.path.join(unit, 'builds', 'cannoli_hwfixup.ko')) if os.path.exists(p)]
-    if not hwfixup and has_hw and built:
+    kept = cpio_files(old_rd, HWFIXUP_FILES[:1]).get(HWFIXUP_FILES[0]) if has_hw else None
+    if hwfixup:
+        with open(hwfixup, 'rb') as f:
+            if f.read() != kept:  # the unit's own module already runs there
+                check_hwfixup(hwfixup, boot_a, m0)
+    elif kept:
+        # The module the unit runs today, byte for byte: check_ramdisk_diff() refuses any other in its place.
+        hwfixup = os.path.join(out_dir, 'cannoli_hwfixup.from-boot_b.ko')
+        with open(hwfixup, 'wb') as f:
+            f.write(kept)
+        note('cannoli_hwfixup.ko: the one in the image the unit boots now (%s)' % hashlib.sha256(kept).hexdigest()[:12])
+    elif has_hw and built:
         # Only when the unit's image has the module is one picked up from build/; one is added to an image
         # without it only by --hwfixup, a ramdisk change a --dry-run lists to accept.
         hwfixup = built[0]
@@ -258,7 +281,8 @@ def update(a, ssh, remote, repo_root):
             # #132: an image built without the module has no sound card and no ring. Rebuilding it the same
             # way would keep that without a word, so the choice is asked for.
             fail('the image on the unit has no cannoli_hwfixup.ko, so slot B runs with no speaker, microphones, wake '
-                 'word or LED ring. Build it (tools/linux/build-cannoli-hwfixup.sh, docs/building.md) and pass '
+                 'word or LED ring. Take it from the release (docs/cannoli-details.md, "No sound, wake word or light '
+                 'ring") or build it (tools/linux/build-cannoli-hwfixup.sh, docs/building.md), and pass '
                  '--hwfixup %s (a --dry-run lists the ramdisk change to accept with --accept-ramdisk-changes), or '
                  'pass --no-hwfixup to keep the image without it; nothing was written'
                  % (built[0] if built else 'build/cannoli-hwfixup/cannoli_hwfixup.ko'))

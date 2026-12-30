@@ -21,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import techo5lib  # noqa: E402
 import update_boot_cannoli as ubc  # noqa: E402
+from test_cannoli_module import CRCS, make_fit, make_kernel, make_ko, stock_ko  # noqa: E402
 
 sha = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
 FIT = b'\xd0\x0d\xfe\xed'
@@ -347,7 +348,11 @@ class Update(unittest.TestCase):
         return SimpleNamespace(returncode=0 if self.new is not None else 1, stdout=b'boom', stderr=b'')
 
     def go(self):
+        real = subprocess.run
+
         def run(argv, **kw):
+            if argv[1].endswith('kcrc.py'):  # cannoli_module.py's, on this computer
+                return real(argv, **kw)
             return self.fake_build(argv, **kw) if argv[1].endswith('build-cannoli-image.py') else self.unit.run(argv, **kw)
         with mock.patch.object(ubc, 'load_image_tool', lambda: FakeTool), \
                 mock.patch.object(ubc, 'is_techo5_fit', lambda tool, fit: b'techo5-cannoli' in fit), \
@@ -572,6 +577,57 @@ class Update(unittest.TestCase):
         cmd = self.built[0]
         self.assertEqual(cmd[cmd.index('--hwfixup') + 1], self.built_hwfixup)
 
+    def module(self, name, data):
+        path = os.path.join(self.d, name)
+        with open(path, 'wb') as f:
+            f.write(data)
+        return path
+
+    def real_kernel(self):
+        """The unit's boot_a, and its backup, with a kernel a module can be checked against."""
+        self.unit.boot_a = make_fit(make_kernel())
+        row = next(i for i, r in enumerate(self.rows) if r.split('\t')[1] == 'boot_a')
+        key = self.rows[row].split('\t')[0]
+        self.rows[row] = '%s\tboot_a\t%d\t%s' % (key, len(self.unit.boot_a), sha(self.unit.boot_a))
+        self.manifest()
+        self.module(os.path.join(self.m0, key + '.bin'), self.unit.boot_a)
+        os.makedirs(os.path.join(self.m0, 'modules'), exist_ok=True)
+        self.module(os.path.join(self.m0, 'modules', 'mac80211.ko'), stock_ko())
+
+    def test_the_units_own_module_is_kept_over_a_build(self):
+        # Any other in its place is a changed driver, which check_ramdisk_diff refuses; and it is not checked
+        # again, since it runs there (the made-up boot_a here has no kernel to check it with).
+        rd = newc({'sbin/wpa_supplicant': b'WPA', ubc.HWFIXUP_FILES[0]: b'ON-UNIT'})
+        for built in (True, False):
+            if not built:
+                os.remove(self.built_hwfixup)
+                self.unit = FakeUnit()
+            self.built.clear()
+            with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: rd):
+                self.go()
+            cmd = self.built[0]
+            with open(cmd[cmd.index('--hwfixup') + 1], 'rb') as f:
+                self.assertEqual(f.read(), b'ON-UNIT')
+            self.assertEqual(cmd[cmd.index('--hwfixup-args') + 1], 'ring=/x')
+
+    def test_the_units_own_module_given_again_is_taken(self):
+        rd = newc({'sbin/wpa_supplicant': b'WPA', ubc.HWFIXUP_FILES[0]: b'ON-UNIT'})
+        self.args.hwfixup = self.module('h.ko', b'ON-UNIT')
+        with mock.patch.object(ubc, 'ramdisk_of', lambda tool, fit: rd):
+            self.go()
+        self.assertEqual(self.built[0][self.built[0].index('--hwfixup') + 1], self.args.hwfixup)
+
+    def test_a_given_module_that_does_not_fit_is_refused(self):
+        self.real_kernel()
+        good = make_ko()
+        for has in (True, False):
+            self.hwfixup = has
+            for data, text in ((make_ko(crcs=dict(CRCS, module_layout=1)), 'module_layout'), (good[:-20], 'cut short'),
+                               (b'text', 'not a kernel module')):
+                self.args.hwfixup = self.module('h.ko', data)
+                self.refused(text)
+                self.assertEqual(self.built, [])
+
     def test_no_hwfixup_cannot_take_the_module_out(self):
         self.args.no_hwfixup = True
         self.refused('--no-hwfixup would take it out')
@@ -587,8 +643,8 @@ class Update(unittest.TestCase):
 
     def test_hwfixup_args_are_taken_from_the_old_image(self):
         self.hwfixup = True
-        self.args.hwfixup = os.path.join(self.d, 'h.ko')
-        open(self.args.hwfixup, 'wb').close()
+        self.real_kernel()
+        self.args.hwfixup = self.module('h.ko', make_ko())
         self.go()
         cmd = self.built[0]
         self.assertEqual(cmd[cmd.index('--hwfixup-args') + 1], 'ring=/x')
@@ -1046,7 +1102,8 @@ class Update(unittest.TestCase):
 
     def test_hwfixup_is_added_to_an_image_without_one_when_given(self):
         self.hwfixup = False
-        self.args.hwfixup = self.built_hwfixup
+        self.real_kernel()
+        self.args.hwfixup = self.module(self.built_hwfixup, make_ko())
         seen = []
         real = ubc.ubi.check_ramdisk_diff
 

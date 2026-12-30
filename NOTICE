@@ -210,8 +210,10 @@ cannoli_hwfixup, tools/linux/cannoli-hwfixup/cannoli_hwfixup.c (GPL-2.0)
   microphone converter's devices from their device tree nodes on a slot-B boot. GPL-2.0, as its SPDX
   line and MODULE_LICENSE say, since it is built against and loaded into the Linux kernel. It is built
   with tools/linux/build-cannoli-hwfixup.sh against the same tree and configuration as the Bluetooth
-  modules above, and goes only into the slot-B image each owner builds for their own unit; this
-  repository is its source.
+  modules above. The Echo Dot 5th gen's root filesystem carries it beside them (cannoli_hwfixup.ko,
+  under /usr/lib/techo5/modules), and the installer puts it into the slot-B image it builds on the
+  owner's computer. Its complete source is in the same archive as theirs,
+  techo5-cannoli-bt-modules-source.tar.xz (techo5-cannoli-hwfixup/), and in this repository.
 
 Echo Pop 1st gen (churro): kernel and boot images (GPL-2.0 and others)
   Releases from dot-v1.0.110 ship two U-Boot boot images for the Echo Pop, boot-churro-techo5.fit

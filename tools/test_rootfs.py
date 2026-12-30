@@ -532,6 +532,26 @@ class Image(unittest.TestCase):
         self.assertIn('bluetooth\\nhci_vhci\\nrfcomm\\n', build)
         self.assertIn('for img in "$BOOTIMG" "$CLOCKIMG" "$LASERIMG"; do', build)
 
+    def test_release_ships_the_dot_5s_hwfixup_with_its_source(self):
+        # GPL-2.0, and the installer takes it out of the root filesystem: the pinned file, its source beside it.
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        self.assertIn('--bt-modules $CannoliBtModules --hwfixup $CannoliHwfixup --librespot', rsrc)
+        self.assertLess(rsrc.index('if ($hwfixupGot -ne $hwfixupWant) { throw'), rsrc.index('--board cannoli --daemon'))
+        self.assertLess(rsrc.index('if ($shipped -cne $here) { throw "$CannoliBtModulesSource'), rsrc.index('--board cannoli --daemon'))
+        with open(os.path.join(HERE, 'install-cannoli.py'), encoding='utf-8') as f:
+            self.assertIn("ROOTFS_HWFIXUP = 'usr/lib/techo5/modules/' + HWFIXUP", f.read())
+        self.assertIn("if ($inCannoli -notcontains 'usr/lib/techo5/modules/cannoli_hwfixup.ko') { throw", rsrc)
+        with open(os.path.join(HERE, 'linux', 'build-dot-rootfs.py'), encoding='utf-8') as f:
+            self.assertIn("hwfixup + '=/usr/lib/techo5/modules/cannoli_hwfixup.ko'", f.read())
+        with open(os.path.join(HERE, 'linux', 'build-cannoli-bt-modules.sh'), encoding='utf-8') as f:
+            build = f.read()
+        for name in ('cannoli_hwfixup.c', 'ring_id.h', 'Kbuild'):
+            self.assertIn('"$HERE/cannoli-hwfixup/%s"' % name, build)
+        # boot.sh loads the load-order's modules only: the ramdisk has loaded this one before.
+        with open(os.path.join(HERE, 'linux', 'rootfs-cannoli', 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+            self.assertIn('for m in $($BB cat $BTMODS/load-order', f.read())
+
     def test_release_ships_the_2019_dot_3s_bluetooth_with_its_source(self):
         # The 2019 Echo Dot 3rd gen runs the 2018 one's image on a 32-bit kernel, with modules of its own: they go
         # where boot.sh looks for them there, and the release has them only with their complete source.

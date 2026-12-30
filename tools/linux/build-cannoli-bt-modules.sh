@@ -14,7 +14,8 @@
 # The tree, its config, the compiler and the CRC check: cannoli-kernel.sh. Environment as there, and
 # OUTDIR (default build/cannoli-bt-modules). --source-tarball writes the complete corresponding source of
 # the modules for a release (the tree as built, its config, what came from FILL, the GCC 4.9 attribute
-# header, these scripts and the GPL), as build-bt-modules.sh does for the Echo Dot 3rd gen.
+# header, these scripts and the GPL), as build-bt-modules.sh does for the Echo Dot 3rd gen. It is
+# cannoli_hwfixup.ko's too (techo5-cannoli-hwfixup/), which the release carries beside them.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -69,9 +70,14 @@ if [ -n "$SRCTAR" ]; then
 	cp "$GCC4" "$SRC/techo5-gcc49-attributes.h"
 	cp "$0" "$SRC/techo5-build-cannoli-bt-modules.sh"
 	cp "$HERE/cannoli-kernel.sh" "$SRC/techo5-cannoli-kernel.sh"
+	# cannoli_hwfixup.ko's too: it is built against the same tree (build-cannoli-hwfixup.sh).
+	rm -rf "$SRC/techo5-cannoli-hwfixup"; mkdir "$SRC/techo5-cannoli-hwfixup"
+	cp "$HERE/cannoli-hwfixup/cannoli_hwfixup.c" "$HERE/cannoli-hwfixup/ring_id.h" "$HERE/cannoli-hwfixup/Kbuild" \
+		"$HERE/build-cannoli-hwfixup.sh" "$SRC/techo5-cannoli-hwfixup/"
 	tar -C "$(dirname "$SRC")" --exclude=.git --owner=0 --group=0 --numeric-owner -cJf "$SRCTAR" "$(basename "$SRC")"
 	rm "$SRC/techo5-bt-modules.config" "$SRC/techo5-filled-from-6.5.5.5.txt" "$SRC/techo5-gcc49-attributes.h" \
 		"$SRC/techo5-build-cannoli-bt-modules.sh" "$SRC/techo5-cannoli-kernel.sh"
+	rm -r "$SRC/techo5-cannoli-hwfixup"
 	ls -l "$SRCTAR"
 fi
 cat "$OUTDIR/load-order"

@@ -78,8 +78,8 @@ def main():
     ap.add_argument('--inputs', default=default_dir('TECHO5_INPUTS', 'inputs'),
                     help="Echo Dot 4th / 5th gen: the build inputs (docs/building.md)")
     ap.add_argument('--boot', help="Echo Dot 4th gen: Fire OS 8349's stock boot.img (default <backups>/<serial>/ or brownie-work/unit/boot.img)")
-    ap.add_argument('--hwfixup', help='Echo Dot 5th gen: cannoli_hwfixup.ko (default build/cannoli-hwfixup/, else <backups>/<serial>/builds/, '
-                    'when the image on the unit has one; added to an image without one only when given)')
+    ap.add_argument('--hwfixup', help='Echo Dot 5th gen: cannoli_hwfixup.ko (default: the one in the image on the unit; added to an image '
+                    "without one only when given, and only if it fits the unit's kernel)")
     ap.add_argument('--no-hwfixup', action='store_true',
                     help='Echo Dot 5th gen: rebuild an image that has no cannoli_hwfixup.ko without one (no speaker, '
                          'microphones, wake word or LED ring); without this or --hwfixup such an image is refused')

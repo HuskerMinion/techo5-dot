@@ -1,11 +1,10 @@
 # Building TECHO5 Dot yourself
 
 Most installs don't need any of this: `tools/install-dot.py` and Home Assistant's update card use the
-signed releases. **The Echo Dot 5th gen is the exception.** `tools/install-cannoli.py` builds the unit's
-slot-B image on your computer, and that takes the inputs of [step 2](#2-fetch-the-inputs), the patched
-`wpa_supplicant` and `cannoli_hwfixup.ko`, none of which the release carries: see
-[The Echo Dot 5th gen's slot-B image](#the-echo-dot-5th-gens-slot-b-image) for what to build and in which
-order. Otherwise this page is for changing the daemon, the kernel or the root filesystem.
+signed releases. **The Echo Dot 5th gen needs one step of it.** `tools/install-cannoli.py` builds the unit's
+slot-B image on your computer, and that takes the inputs of [step 2](#2-fetch-the-inputs). The patched
+`wpa_supplicant` and `cannoli_hwfixup.ko` come from the release's root filesystem. To build those yourself, see
+[The Echo Dot 5th gen's slot-B image](#the-echo-dot-5th-gens-slot-b-image). Otherwise this page is for changing the daemon, the kernel or the root filesystem.
 
 ## 1. Set up your computer
 
@@ -322,12 +321,13 @@ the checks; the real run roots it with firebreak, then takes the backup. Nothing
 `../cannoli-<serial>` folder: the installer (`--unit`) only reads it, for a firebreak `bundle/`, an unpacked
 8349 OTA in `stock-8349-parts/` (only for an older unit's BL2) or a `builds/cannoli_hwfixup.ko` put there.
 
-What it needs built first, besides the inputs of step 2 (it stops without `inputs/busybox.static`), in this
-order:
+It needs the inputs of step 2 (it stops without `inputs/busybox.static`) and a root filesystem. A release's
+carries `wpa_supplicant` and `cannoli_hwfixup.ko` too, so with `--rootfs` there is nothing to build. To build
+it all yourself, go in this order:
 
 1. **The patched `wpa_supplicant`**, in Linux or WSL: `tools/linux/build-wpa-supplicant.sh`, to
-   `build/wpa_supplicant/wpa_supplicant`. Without it the image carries Alpine's, which does not join on
-   this unit's Wi-Fi driver, so the rescue environment has no Wi-Fi. It also sets up the cross compiler
+   `build/wpa_supplicant/wpa_supplicant`. With `--rescue-only` and without it the image carries Alpine's, which
+   does not join on this unit's Wi-Fi driver, so the rescue environment has no Wi-Fi. It also sets up the cross compiler
    (`~/wpa-build/toolchain`) that the module scripts below use unless `CROSS_COMPILE` is set.
 2. **The unit's backup**: `python3 tools/install-cannoli.py --serial <serial> --dry-run` on a rooted unit
    (or the first real run on a stock one, which stops for step 3 once the backup is taken).
@@ -353,8 +353,10 @@ order:
      kept beside the first copy, with a date in its name.
    - `modules/*.ko`: the unit's stock modules, which the CRC reader is checked against.
 
-   The module goes to `build/cannoli-hwfixup/cannoli_hwfixup.ko`, where the installer looks first
-   (then `<unit>/builds/`, or `--hwfixup <file>`). A real run without it stops once the backup is taken,
+   The module goes to `build/cannoli-hwfixup/cannoli_hwfixup.ko`. The installer uses `--hwfixup <file>` first,
+   then the one in the root filesystem, then this one, then `<unit>/builds/`. So give your own with `--hwfixup`
+   when the root filesystem has one. Whichever it is, `tools/cannoli_module.py` checks its vermagic and every
+   imported CRC against the unit's own kernel, and a run stops if they differ. A real run without a module stops once the backup is taken,
    before slot B is built: the image would boot with no speaker, microphones, wake word or LED ring
    ([#132](https://github.com/HuskerMinion/techo5-dot/issues/132)). `--no-hwfixup` installs without it
    anyway.
@@ -420,7 +422,7 @@ the shipped kernel, and the build stops.
 Use Amazon's 6.5.7.1 drop (`Echo_Dot_5th_Gen_src-6.5.7.1-20251027`). Amazon's source page may list it
 only in English: in another language the Dot 5's list can stop at 6.5.6.4, so add `&language=en_US` to
 the page's address if it isn't there. With it every CRC matches
-(Bluetooth's 265, the hwfixup's 16), while the 6.5.5.5 tree differs in half of them. The 6.5.7.1 drop is
+(Bluetooth's 265, the hwfixup's 47), while the 6.5.5.5 tree differs in half of them. The 6.5.7.1 drop is
 trimmed to what Amazon compiled and has no Bluetooth sources or `scripts/config`, so `FILL` adds the
 files it lacks from the full 6.5.5.5 drop, never replacing one. Plain GCC works: the script hides the
 attributes Amazon's GCC 4.9 didn't have, since genksyms hashes them too.
@@ -444,6 +446,18 @@ On an 8888 unit, with its own `boot_a` and `m0/modules/*.ko`, the hwfixup printe
 ([#135](https://github.com/HuskerMinion/techo5-dot/issues/135)). A tree already in `WORK` from the drops is
 used as it is; unpack into another `WORK` to keep both.
 
+**The release's `cannoli_hwfixup.ko`** is one checked file. `tools/linux/cannoli-hwfixup/SHA256SUMS` names it and
+the source it was built from, and `release-dot.ps1` takes no other. A rebuild from the same source can differ in
+its build ID, which depends on the folder it was built in. After a source change, build it again and check it
+against each stock kernel, 8349's and 8888's of both models:
+
+```
+python3 tools/cannoli_module.py build/cannoli-hwfixup/cannoli_hwfixup.ko <boot.img> <stock modules>/*.ko
+```
+
+When all four say it fits, put the new sums in `SHA256SUMS` and write the source tarball again with
+`build-cannoli-bt-modules.sh --source-tarball`. The module's source goes in it too.
+
 Copy the payload over SSH from slot-B Linux and start it (or reboot into slot B):
 
 ```
@@ -461,7 +475,8 @@ The root filesystem is the Echo Dot 3rd gen's layout: a store on userdata,
 (`tools/linux/rootfs/usr/local/sbin/slotctl`). The slot-B ramdisk (`tools/linux/init-cannoli`) picks
 the slot and `switch_root`s into it. Its `boot.sh` (`tools/linux/rootfs-cannoli`) brings up USB, Wi-Fi,
 Bluetooth and the network, then echod starts. With `build/echod-cannoli` built in TECHO5
-(`-tags dot,cannoli`, see TECHO5's building.md), and the Bluetooth modules and btbridge from above:
+(`-tags dot,cannoli`, see TECHO5's building.md), and the Bluetooth modules, `cannoli_hwfixup.ko` and btbridge
+from above:
 
 ```
 python3 tools/linux/build-dot-rootfs.py --board cannoli --daemon build/echod-cannoli --release v0.0.0-cannoli --out build/techo5-cannoli-rootfs.tar.gz

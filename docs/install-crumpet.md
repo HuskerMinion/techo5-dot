@@ -68,6 +68,8 @@ repository, run `git pull` in it first. Older copies stop with "files on the Dot
   $env:Path = "$env:APPDATA\Python\Python312\site-packages\libusb_package;" + $env:Path
   ```
 
+- Still waiting for fastboot? Leave the installer running and open Zadig. Choose **Options → List All Devices**,
+  pick **Android**, choose **libusbK** and click **Replace Driver**. One person got seven Dots past it this way.
 - The installer may not see the first start. On that Dot it didn't, and the Dot showed up in Home Assistant after
   a couple of minutes. Ctrl-C stops only the watching, and the installer then shows the Home Assistant key.
 

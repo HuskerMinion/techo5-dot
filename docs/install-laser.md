@@ -175,6 +175,10 @@ Wake word direction doesn't work yet.
 The [light sensor](laser-details.md#light-sensor) doesn't work on the two units checked, so they have no `Lux`
 reading.
 
+Since dot-v1.0.120 the board's temperature is a sensor, off by default. It reads warmer than the room. To get a
+rough room temperature, [measure the offset and set it in Home
+Assistant](https://github.com/HuskerMinion/techo5/blob/main/docs/ha-dashboard.md#estimate-the-rooms-temperature).
+
 ## Line in
 
 You can play another device through the Echo with an AUX cable. The jack can't tell a cable from headphones, so

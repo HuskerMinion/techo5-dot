@@ -160,7 +160,7 @@ Install: [docs/install-donut.md](docs/install-donut.md). Board: [docs/hardware-d
 
 <img src="images/crumpet.png" alt="CRUMPET" width="90" align="right">
 
-The 2019 refresh of the Echo Dot 3rd gen is model C78MP8 (`crumpet`). It runs on ten units. `tools/install-crumpet.py` installs it in one run, and has been used on seven of them. The others were installed by hand.
+The 2019 refresh of the Echo Dot 3rd gen is model C78MP8 (`crumpet`). It runs on ten units. `tools/install-crumpet.py` installs it in one run, and has been used on seven of them. The others were installed by hand. If this is your first time, `tools/setup-crumpet.py` goes [step by step](docs/setup-crumpet.md) from a Dot as Amazon sold it, unlock included.
 
 What works:
 
@@ -402,7 +402,7 @@ About the same, not faster. By Linux's own clock, the Dot is on Wi-Fi at 21 s an
 - [docs/hardware-cannoli.md](docs/hardware-cannoli.md): Echo Dot 5th gen board.
 - [docs/microphones.md](docs/microphones.md): array measurements, echo cancellation and the LED whine that turned out to be Fire OS's.
 - [docs/building.md](docs/building.md): building the kernel, modules, `wpa_supplicant`, `bluez-alsa`, the daemon and the root filesystems yourself.
-- `tools/`: the device installers (`install-dot.py`, `install-crumpet.py`, `install-cannoli.py`, `install-brownie.py`, `install-ganache.py`, `install-laser.py`, `install-churro.py`), plus `cannoli-boot-default.py`, `set-wifi.py`, `update-boot.py` and `backup-dot.py`.
+- `tools/`: the device installers (`install-dot.py`, `install-crumpet.py`, `setup-crumpet.py`, `install-cannoli.py`, `install-brownie.py`, `install-ganache.py`, `install-laser.py`, `install-churro.py`), plus `cannoli-boot-default.py`, `set-wifi.py`, `update-boot.py` and `backup-dot.py`.
 - `tools/linux/`: initramfs, root filesystem overlays, slot tool, firewall, kernel, and build scripts and patches for `cannoli_hwfixup`, `wpa_supplicant` and `bluez-alsa`.
 - `hardware/laser/`: two printable plugs for the Echo 4th gen's USB pads, for pogo pins or jumper wires.
 - `cmd/wmtup`: Wi-Fi chip bring-up without Android, for the Dot 2 and Echo 2.

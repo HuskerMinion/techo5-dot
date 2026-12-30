@@ -31,3 +31,4 @@ jobs:
           python3 tools/test_install_ganache.py
           python3 tools/test_crumpet_image.py
           python3 tools/test_install_crumpet.py
+          python3 tools/test_setup_crumpet.py

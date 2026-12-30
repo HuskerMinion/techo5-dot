@@ -4,6 +4,8 @@ This page is for the 2019 Echo Dot 3rd gen without a clock: model **C78MP8**, al
 D9N29T, has [its own guide](install-donut.md). The model with a clock
 (`doebrite`) is a different board, and the installer stops if it finds one.
 
+**First time?** [setup-crumpet.md](setup-crumpet.md) goes step by step from a Dot as Amazon sold it, unlock included.
+
 **The installer has been run on seven Dots**, from Ubuntu, macOS and Windows. Most went straight from Fire OS to
 TECHO5. Four Dots were first installed [by hand](#installing-by-hand), with the same steps.
 

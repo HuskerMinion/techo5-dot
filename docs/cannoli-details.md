@@ -82,7 +82,8 @@ reads which ones your Dot has from Fire OS and names them to `cannoli_hwfixup.ko
 light ring and display: lp5036@31, aw21036@34, aw21036@35, aw21036@37
 ```
 
-If it can't tell, it stops with nothing written. Open an issue with the message. That mix is the only one I've run.
+If it can't tell, it stops with nothing written. Open an issue with the message. That's the mix on my Dot. Another
+owner has the same one, and their install of dot-v1.0.120 worked: clock, ring, sound, microphones and Bluetooth.
 The others come from what owners reported in
 [#1053](https://github.com/HuskerMinion/techo5/issues/1053), and the names are checked only in tests.
 
@@ -90,7 +91,7 @@ The others come from what owners reported in
 
 **`cannoli_hwfixup.ko`** in the release is the same file for both models. All 47 of its symbol checks pass on this
 model's own 8349 and 8888 kernels. The one on my Dot is an earlier build, from Amazon's own source for the clock
-model (6.5.7.1).
+model (6.5.7.1). The release's own file came up fine on that other owner's Dot, which was on 8888.
 
 DieSchatten added this model to the installer
 ([#125](https://github.com/HuskerMinion/techo5-dot/pull/125)). graetzu worked out the display and the change that

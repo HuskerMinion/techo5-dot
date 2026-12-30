@@ -5,7 +5,7 @@ This page is for both Echo Dot 5th gen models:
 | Your Dot | Model | Also called |
 | --- | --- | --- |
 | Without a clock | C2N6L4 | `cannoli` |
-| With a clock on the front | AEOCZ | `cheesecake` |
+| With a clock on the front | AEOCZ or C4E8S3 | `cheesecake` |
 
 They run the same TECHO5 and install the same way. A few commands differ for the one with a clock, and each step
 says so. **Use the right ones.** The clock model has its own bootloader. It has been installed on far fewer Dots

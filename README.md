@@ -54,7 +54,7 @@ I plan to support it for a long time. Keep your backups.
 | [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on several units | [install-ganache.md](docs/install-ganache.md) |
 | [Echo 4th gen](#echo-4th-gen) (2020) | L4S3RE | `laser` | Working on three units | [install-laser.md](docs/install-laser.md) |
 | [Echo Dot 5th gen](#echo-dot-5th-gen) (2022) | C2N6L4 | `cannoli` | In daily use on several units across board revisions | [install-cannoli.md](docs/install-cannoli.md) |
-| [Echo Dot 5th gen with clock](#echo-dot-5th-gen) (2022) | AEOCZ | `cheesecake` | New, run on very few units | [install-cannoli.md](docs/install-cannoli.md) |
+| [Echo Dot 5th gen with clock](#echo-dot-5th-gen) (2022) | AEOCZ, C4E8S3 | `cheesecake` | New, run on very few units | [install-cannoli.md](docs/install-cannoli.md) |
 | [Echo Pop](#echo-pop) (2023) | C2H4R9 | `churro` | Working on a few units; one that Fire OS has updated needs `--flash-boot` | [install-churro.md](docs/install-churro.md) |
 
 The Echo Dot 3rd gen with clock is a different board and isn't supported.

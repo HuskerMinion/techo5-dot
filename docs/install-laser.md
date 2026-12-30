@@ -39,6 +39,8 @@ says, under "Connect USB". On the first unit the wires went here:
 | TM2 | D− |
 | TM6 | GND |
 
+**Want pictures?** [USB wiring, step by step](laser-usb-step-by-step.md) shows the cable, both plugs and how they go in.
+
 You can solder the wires, or print a plug and skip the soldering. There are two plugs, so pick the one that suits
 the parts you have. Both print cap down, without supports.
 

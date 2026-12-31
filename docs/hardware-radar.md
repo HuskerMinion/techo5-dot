@@ -154,9 +154,10 @@ device tree.
   `omni_radar`), which swaps `lk`, `tee` and `preloader` for decoys while it runs.
 - Volume-Up at power-on boots TWRP (until TECHO5 is installed; then it boots TECHO5, which sits in
   `recovery`).
-- USB is only on the internal pads, so every adb, fastboot and USB-console step means opening the
-  case. A three-pin pogo dock dropped out under TWRP (port resets, descriptor failures); wires soldered
-  to the pads were steady.
+- USB is on the internal pads, and on contacts under the base's outer cover. Wires soldered to the pads were
+  steady. A three-pin pogo dock dropped out under TWRP for us (port resets, descriptor failures).
+  [apnar's printed dock](https://www.printables.com/model/1990774), which uses the contacts under the base,
+  has carried a full install, TWRP included. LibreEcho reports 15 V on one of the other contacts there.
 
 ## Sources
 

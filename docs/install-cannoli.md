@@ -45,6 +45,8 @@ You can solder the wires, or 3D print an adapter that holds spring pins on the p
   on MakerWorld. We've used it on our own Dots.
 - [BuroShi's adapter](https://www.printables.com/model/1964766) on Printables. BuroShi has done full
   installs with it.
+- [apnar's dock](https://www.printables.com/model/1990766) on Printables. Peel off the rubber foot and set the Dot
+  on it. Its three P100-B1 pins sit in a keyed, labeled carrier. apnar has done a full install with it.
 
 Three things that save a lot of trouble:
 

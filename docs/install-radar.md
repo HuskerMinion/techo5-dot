@@ -3,8 +3,8 @@
 This page is for the 2017 Echo: model **XC56PY**, also called `radar`. It isn't an Echo Dot. It takes the
 Dot's release and installer.
 
-This one is harder than the Dot. The USB connection is inside the case, so you open it and solder three
-wires. It has been tested on one unit so far.
+This one is harder than the Dot. It has no USB socket, so you open the case and solder three
+wires, or print a dock (step 1). It has been tested on one unit so far.
 
 One warning first. Unlocking uses a bootloader exploit, and it can brick the Echo. Opening it and soldering
 can damage it too. Use one you can live without, and don't pull the power or the USB cable while anything is
@@ -14,6 +14,7 @@ being written.
 
 - The Echo and its own power adapter. The Echo runs from it the whole time.
 - A USB cable you can cut up, that carries data. A soldering iron.
+- For the dock, a 3D printer and three P100-B1 pogo pins as well.
 - A Windows, Linux or Mac computer with Python 3, git and `adb`.
   [Getting started](https://github.com/HuskerMinion/techo5/blob/main/docs/getting-started.md#set-up-your-computer-once)
   shows how to set it up. On Linux, run `sudo usermod -aG dialout $USER`, log in again, and stop
@@ -25,14 +26,32 @@ On Windows, type `python` wherever this page says `python3`.
 
 ## Step 1: Wire up USB
 
+You can solder three wires inside the case, or print a dock and leave the case closed.
+
+### Solder the wires
+
 1. Unplug the Echo, then open the case. [LibreEcho](https://github.com/aslater3/LibreEcho)'s disassembly guide shows how.
 2. Find the USB pads on the amplifier board: **TP15** is D+, **TP14** is D− and **TP13** is GND.
 3. Solder a short wire from your USB cable to each of the three.
 
 **Leave the cable's red 5 V wire off.** The Echo is powered by its own supply.
 
-Solder the wires. A pogo-pin dock dropped out once TWRP started. Soldered wires were steady, and they can
-come off afterwards.
+Soldered wires are steady, and they can come off afterwards. A three-pin pogo dock we tried dropped out once TWRP
+started.
+
+### Or print a dock
+
+[apnar's dock](https://www.printables.com/model/1990774) holds three P100-B1 pogo pins on the USB contacts
+under the Echo. You only take off the base's outer cover, as
+[LibreEcho's guide](https://github.com/aslater3/LibreEcho#install) describes, and stand the Echo in it. apnar has done a
+full install with it, TWRP included.
+
+- The pins sit in a keyed carrier that goes in one way, with holes only for the three contacts you need. **Don't add
+  pins for the others.** LibreEcho reports 15 V on one of them.
+- Leave the red 5 V wire off here too.
+- **Before you connect a computer**, check with a meter that the dock's ground pin reaches the outside of the Echo's
+  power jack, and that no pin reaches the jack's center.
+- Don't move the Echo while anything is being written.
 
 ## Step 2: Unlock it
 

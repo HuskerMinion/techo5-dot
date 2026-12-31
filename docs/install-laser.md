@@ -41,8 +41,8 @@ says, under "Connect USB". On the first unit the wires went here:
 
 **Want pictures?** [USB wiring, step by step](laser-usb-step-by-step.md) shows the cable, our plug and wfa001's, and how they go in.
 
-You can solder the wires, or print a plug and skip the soldering. There are three plugs, so pick the one that suits
-the parts you have. Our own and wfa001's print cap down, without supports.
+You can solder the wires, or print a plug and skip the soldering. There are three plugs and a dock, so pick the one
+that suits the parts you have. Our own and wfa001's print cap down, without supports.
 
 Our own plug takes pogo pins:
 
@@ -64,6 +64,10 @@ It takes three single connectors. Push them in from the cap side until they stop
 [SergeyAP's plug](https://makerworld.com/en/models/3986347-echo-4th-gen-usb-plug-3-paperclips-no-soldering)
 takes three paperclips of 0.8 mm wire and two zip ties. The print file and the steps are on MakerWorld. SergeyAP did
 a full install with it.
+
+[apnar's dock](https://www.printables.com/model/1990771) takes three P100-B1 pogo pins. The Echo stands on it, so
+there's nothing to tape down. A peg in the tripod thread lines it up, and the pins sit in a keyed carrier with labels.
+The print files and the steps are on Printables. apnar has done eight full installs with it.
 
 With our plug or wfa001's, push it into the hole in the cover, with the notch in its cap on the same side as the notch
 beside the hole, and tape it down. The cap is marked D+, D- and G.

@@ -49,6 +49,10 @@ Dot's cover off, the Dot's own screws hold it. With the cover on, an M2x16 screw
 From the pin nearest the screw: black (ground) on TM3, white (D−) on TM4, green (D+) on TM5.
 The red wire stays off here too. Keep the pins still while anything is being written.
 
+[apnar's dock](https://www.printables.com/model/1990779) is another way, for the 2018 Dot 3. Peel off the rubber
+foot, leave the cover on and set the Dot on it. It takes three P100-B1 pins in a keyed, labeled carrier, and lines up
+with the Dot's screw holes. apnar has done a full install with it.
+
 ## Step 2: Unlock it
 
 The unlock isn't my work. It's R0rt1z2's kamakiri-donut kit, v1.0.0. Get it from

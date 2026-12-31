@@ -43,8 +43,8 @@ started.
 
 [apnar's dock](https://www.printables.com/model/1990774) holds three P100-B1 pogo pins on the USB contacts
 under the Echo. You only take off the base's outer cover, as
-[LibreEcho's guide](https://github.com/aslater3/LibreEcho#install) describes, and stand the Echo in it. apnar has done a
-full install with it, TWRP included.
+[LibreEcho's guide](https://github.com/aslater3/LibreEcho#install) describes, and stand the Echo in it. apnar has
+unlocked about nine Echos with it and flashed them through TWRP, one of them with a full TECHO5 install.
 
 - The pins sit in a keyed carrier that goes in one way, with holes only for the three contacts you need. **Don't add
   pins for the others.** LibreEcho reports 15 V on one of them.

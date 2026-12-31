@@ -157,7 +157,7 @@ device tree.
 - USB is on the internal pads, and on contacts under the base's outer cover. Wires soldered to the pads were
   steady. A three-pin pogo dock dropped out under TWRP for us (port resets, descriptor failures).
   [apnar's printed dock](https://www.printables.com/model/1990774), which uses the contacts under the base,
-  has carried a full install, TWRP included. LibreEcho reports 15 V on one of the other contacts there.
+  has carried the unlock and TWRP on about nine units, and a full TECHO5 install on one. LibreEcho reports 15 V on one of the other contacts there.
 
 ## Sources
 

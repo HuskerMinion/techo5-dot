@@ -272,7 +272,7 @@ After a stopped run, you can run the installer again. It reaches the Dot through
 | What you see | What to do |
 | --- | --- |
 | `another fastboot device is attached` | Unplug other devices in fastboot. It can also be this Dot after a stopped run: pull its power and run again. |
-| `the access loader was not taken` or `no fastboot came up` | Check the wires and ground, then power-cycle and run again. In a virtual machine, USB can be too slow. Use the computer itself, or a container with direct USB access. |
+| `the access loader was not taken` or `no fastboot came up` | Check the wires and ground, then power-cycle and run again. In a virtual machine, USB can be too slow. Use the computer itself, or a container with direct USB access. On a Mac, try without a USB hub, or from a Linux computer ([#252](https://github.com/HuskerMinion/techo5-dot/issues/252)). |
 | `BL2 response mismatch (expected 00 00, got ff f3)` at every power cycle | A Dot that has never been updated may do this. Set it up once in the Alexa app, say "Alexa, check for software updates", let it finish and run the installer again. |
 | `Permission denied` on the console, or `the Dot did not answer on USB` | Check `72-techo5.rules` from step 2. Stop ModemManager with `sudo systemctl stop ModemManager`, or add yourself to `dialout` and log in again. Run it again. |
 | `the Dot did not get an address on Wi-Fi` | Check the network name and password, and run it again with `--wifi`. More in [If the rescue doesn't join Wi-Fi](dot4-details.md#if-the-rescue-doesnt-join-wi-fi). |

@@ -236,7 +236,8 @@ Add and paste in the key the installer printed. Missed it? It's in `backups/$DOT
 Last thing: open the Dot's ESPHome entry, click Configure, and turn on **Allow the device to perform Home
 Assistant actions**.
 
-Now say "Okay Nabu" and ask it something. Music, wake words and the rest are in
+Now say "Alexa" and ask it something. The ring stays dark until it hears you, so a dark Dot is normal. Want
+another wake word, like "Okay Nabu"? Pick it on the Dot's page in Home Assistant. Music and the rest are in
 [Setting it up](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md).
 
 Once it all works, you can disconnect the USB wires. If you soldered them, I'd leave them on for a while.

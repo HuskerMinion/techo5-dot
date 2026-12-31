@@ -208,7 +208,8 @@ From now on the Dot starts TECHO5 by itself. Fire OS is still there if you hold 
    `C:\echo\techo5-dot\backups\<serial>\home-assistant.key`.
 3. Open the Dot's ESPHome entry, click **Configure**, and turn on **Allow the device to perform Home Assistant actions**.
 
-Now say "Okay Nabu" and ask it something. Music, wake words and the rest are in
+Now say "Alexa" and ask it something. The ring stays dark until it hears you, so a dark Dot is normal. Want
+another wake word, like "Okay Nabu"? Pick it on the Dot's page in Home Assistant. Music and the rest are in
 [Setting it up](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md).
 
 If you soldered the wires, I'd leave them on for a while. They're the way back in if the Dot ever won't start.

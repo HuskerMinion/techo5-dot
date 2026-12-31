@@ -456,6 +456,112 @@ class WindowsConsoles(unittest.TestCase):
         self.assertEqual(found, [('COM25', 'G0000TEST0000001'), ('COM27', ''), ('COM28', '')])
 
 
+class MacosConsoles(unittest.TestCase):
+    def _run_with_ioreg(self, stdout, returncode=0, exc=None, glob_paths=()):
+        import glob
+        was_win, was_mac = techo5lib.IS_WINDOWS, techo5lib.IS_MACOS
+        was_run, was_glob = techo5lib.subprocess.run, glob.glob
+
+        def fake_run(cmd, **kw):
+            if exc is not None:
+                raise exc
+            return SimpleNamespace(returncode=returncode, stdout=stdout)
+
+        techo5lib.IS_WINDOWS, techo5lib.IS_MACOS = False, True
+        techo5lib.subprocess.run = fake_run
+        glob.glob = lambda pat: list(glob_paths)
+        try:
+            return techo5lib.list_consoles(techo5lib.CONSOLE_TECHO5)
+        finally:
+            techo5lib.IS_WINDOWS, techo5lib.IS_MACOS = was_win, was_mac
+            techo5lib.subprocess.run = was_run
+            glob.glob = was_glob
+
+    def test_reads_real_serial_and_filters_vid_pid(self):
+        import plistlib
+        tree = [
+            {
+                'IOObjectClass': 'IOUSBHostDevice',
+                'idVendor': 0x1d6b,
+                'idProduct': 0x0104,
+                'USB Serial Number': 'G0000TEST0000001',
+                'IORegistryEntryChildren': [{
+                    'IOObjectClass': 'IOUSBHostInterface',
+                    'idVendor': 0x1d6b,
+                    'idProduct': 0x0104,
+                    'IORegistryEntryChildren': [{
+                        'IOObjectClass': 'AppleUSBACMData',
+                        'idVendor': 0x1d6b,
+                        'idProduct': 0x0104,
+                        'IORegistryEntryChildren': [{
+                            'IOObjectClass': 'IOSerialBSDClient',
+                            'IOCalloutDevice': '/dev/cu.usbmodem2101',
+                        }],
+                    }],
+                }],
+            },
+            {
+                'IOObjectClass': 'IOUSBHostDevice',
+                'idVendor': 0x05ac,
+                'idProduct': 0x800b,
+                'USB Serial Number': 'HUB999',
+                'IORegistryEntryChildren': [
+                    {
+                        'IOObjectClass': 'IOUSBHostDevice',
+                        'idVendor': 0x1d6b,
+                        'idProduct': 0x0104,
+                        'kUSBSerialNumberString': 'G0000TEST0000002',
+                        'IORegistryEntryChildren': [{
+                            'IOObjectClass': 'IOSerialBSDClient',
+                            'IOCalloutDevice': '/dev/cu.usbmodem2201',
+                        }],
+                    },
+                    {
+                        'IOObjectClass': 'IOUSBHostDevice',
+                        'idVendor': 0x1d6b,
+                        'idProduct': 0x0104,
+                        'IORegistryEntryChildren': [{
+                            'IOObjectClass': 'IOSerialBSDClient',
+                            'IOCalloutDevice': '/dev/cu.usbmodem2301',
+                        }],
+                    },
+                    {
+                        'IOObjectClass': 'IOUSBHostDevice',
+                        'idVendor': 0x10c4,
+                        'idProduct': 0xea60,
+                        'USB Serial Number': 'OTHER',
+                        'IORegistryEntryChildren': [{
+                            'IOObjectClass': 'IOSerialBSDClient',
+                            'IOCalloutDevice': '/dev/cu.usbmodem9999',
+                        }],
+                    },
+                ],
+            },
+        ]
+        found = self._run_with_ioreg(plistlib.dumps(tree), glob_paths=['/dev/cu.usbmodem9999'])
+        self.assertEqual(found, [
+            ('/dev/cu.usbmodem2101', 'G0000TEST0000001'),
+            ('/dev/cu.usbmodem2201', 'G0000TEST0000002'),
+            ('/dev/cu.usbmodem2301', ''),
+        ])
+        self.assertTrue(techo5lib.is_serial(found[0][1], 'G0000TEST0000001'))
+        self.assertTrue(techo5lib.is_serial(found[1][1], 'G0000TEST0000002'))
+
+    def test_empty_ioreg_output_returns_empty_without_glob_fallback(self):
+        found = self._run_with_ioreg(b'', returncode=0, glob_paths=['/dev/cu.usbmodem2101'])
+        self.assertEqual(found, [])
+
+    def test_ioreg_error_falls_back_to_glob(self):
+        self.assertEqual(
+            self._run_with_ioreg(b'', exc=FileNotFoundError('ioreg'), glob_paths=['/dev/cu.usbmodem2101']),
+            [('/dev/cu.usbmodem2101', '2101')],
+        )
+        self.assertEqual(
+            self._run_with_ioreg(b'', returncode=1, glob_paths=['/dev/cu.usbmodem2101']),
+            [('/dev/cu.usbmodem2101', '2101')],
+        )
+
+
 class FindRootA(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()

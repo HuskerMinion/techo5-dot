@@ -90,6 +90,9 @@ git clone https://github.com/HuskerMinion/techo5-dot
 (cd firebreak && uv sync)
 ```
 
+**On Arch Linux,** change `dialout` to `uucp` in two of the lines below before you run them: the `echo` line and
+the last line. Arch has no `dialout` group.
+
 Install firebreak's udev rule, `firebreak/contrib/73-laser.rules`, as its guide says. Then add a rule for
 TECHO5's own USB console. The file name has to sort before `73-seat-late.rules`:
 
@@ -100,7 +103,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo usermod -aG plugdev,dialout "$USER"
 ```
 
-Log out and back in. On Arch there's no `dialout` group, so use `uucp` in both places.
+Log out and back in.
 
 Download `techo5-laser-rootfs-<version>.tar.gz` from the
 [latest release](https://github.com/HuskerMinion/techo5-dot/releases/latest) into the folder that holds the

@@ -80,6 +80,9 @@ git clone https://github.com/HuskerMinion/techo5-dot
 (cd firebreak && uv sync)
 ```
 
+**On Arch Linux,** change `dialout` to `uucp` in two of the lines below before you run them: the `echo` line and
+the last line. Arch has no `dialout` group.
+
 Let your user talk to the Dot over USB:
 
 ```
@@ -94,7 +97,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo usermod -aG plugdev,dialout "$USER"
 ```
 
-Now log out and back in. On Arch, there's no `dialout` group, so use `uucp` in both places.
+Now log out and back in.
 
 The last rule is for TECHO5's own USB console. Its file name has to sort before `73-seat-late.rules`.
 

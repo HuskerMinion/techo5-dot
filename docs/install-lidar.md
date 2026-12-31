@@ -70,6 +70,9 @@ If not, follow
 [the unlock's Zadig steps](https://github.com/davidwatters/echo-plus-2-unlock/blob/main/docs/ONE_SESSION_BOOTCHAIN_INSTALL.md#windows-zadig-only-if-fastboot-isnt-detected).
 Use Command Prompt or PowerShell, not Git Bash. Where this page says `python3`, type `python`.
 
+**On Arch Linux,** change `dialout` to `uucp` in two of the lines below before you run them: the rule that says
+`GROUP="dialout"`, and the last line. Arch has no `dialout` group.
+
 **On Linux,** let your user talk to the Echo over USB:
 
 ```
@@ -83,7 +86,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo usermod -aG plugdev,dialout "$USER"
 ```
 
-Log out and back in. On Arch there's no `dialout` group, so use `uucp` in both places.
+Log out and back in.
 
 Is it really unlocked? With the wires on, hold the Action button while you plug the power in, until the ring is
 green. Then run `fastboot getvar unlock_status`. Only `unlock_status: true` counts.

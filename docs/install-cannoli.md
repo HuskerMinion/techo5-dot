@@ -77,6 +77,9 @@ git clone https://github.com/HuskerMinion/techo5
 git clone https://github.com/HuskerMinion/techo5-dot
 ```
 
+**On Arch Linux,** change `dialout` to `uucp` in two of the lines below before you run them: the `echo` line and
+the last line. Arch has no `dialout` group.
+
 Let your user talk to the Dot over USB. The first rule is for the unlock, and the second is for TECHO5's
 own console:
 
@@ -88,7 +91,10 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo usermod -aG plugdev,dialout "$USER"
 ```
 
-Now log out and back in. On Arch, there's no `dialout` group, so use `uucp` in both places.
+Now log out and back in.
+
+Don't worry if `lsusb` doesn't show the Dot. It's only on USB for less than a second when it gets power. To check
+your wiring, run `sudo dmesg -W` and plug the Dot's power in. A USB device should show up for a moment.
 
 Last, download `techo5-cannoli-rootfs-<version>.tar.gz` from the
 [latest release](https://github.com/HuskerMinion/techo5-dot/releases/latest) into the folder that holds the

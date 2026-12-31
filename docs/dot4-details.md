@@ -74,8 +74,8 @@ Follow [install-brownie.md](install-brownie.md) with the macOS changes below.
 
 v9zsp8xwtj-rgb installed a Dot without clock from an Apple Silicon Mac
 ([#106](https://github.com/HuskerMinion/techo5-dot/issues/106)). getOffIt also verified the full installation
-from an Intel iMac on macOS 15.7.7. The installer for the model with clock shares that code, but I have no
-report of it on a Mac.
+from an Intel iMac on macOS 15.7.7. Sams337 installed a Dot with clock from an Apple Silicon Mac on macOS 27.2.1
+([#253](https://github.com/HuskerMinion/techo5-dot/issues/253)).
 
 - **Step 2, the tools.** Use Homebrew instead of `apt`: `brew install --cask android-platform-tools` and
   `brew install libusb squashfs cpio`. Skip the Linux USB permissions block (the udev rules and group
@@ -93,7 +93,22 @@ report of it on a Mac.
   ```
 
   If `/Volumes/techo5-tmp` is missing, for example after a restart, run the `hdiutil attach` line again. The two
-  `export` lines last until the Terminal window is closed.
+  `export` lines last until the Terminal window is closed. On macOS 27, `hdiutil` prints a deprecation notice that
+  points to `diskutil image`. The commands above still work.
+- **Before step 5, on a Mac laptop with Apple silicon**, let the Dot connect without a prompt. Go to **System
+  Settings → Privacy & Security**, set **Allow accessories to connect** to **Automatically when unlocked**, and
+  keep the Mac unlocked. Set it back after the install.
+
+  If the Mac asks first, the Dot is gone again before you can click Allow: it's on USB for less than a second at
+  power-on. Until it's allowed, the installer doesn't see it at all, which looks just like a bad solder joint. To
+  tell the two apart, power-cycle the Dot and run this:
+
+  ```
+  /usr/bin/log show --last 10m --style compact --predicate 'process == "kernel" AND (eventMessage CONTAINS "0x0e8d" OR eventMessage CONTAINS "transport restrictions")'
+  ```
+
+  `enumerated 0x0e8d/2000` means the USB wires are fine. `device functionality blocked by transport restrictions`
+  right after it means macOS blocked the Dot.
 - **Step 5, `--wifi`.** Give the network's name as the Wi-Fi menu shows it. On macOS 15, `ipconfig getsummary`
   prints `<redacted>` as the name.
 

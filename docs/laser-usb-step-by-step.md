@@ -14,10 +14,14 @@ Nothing gets soldered to the Echo.
 | --- | --- | --- |
 | **Dupont plug** by [wfa001](https://github.com/wfa001) | Three jumper wires with single male Dupont ends | None at the plug |
 | **Pogo plug**, ours | Three P100-J pogo pins | A wire on each pin |
+| **[Paperclip plug](https://makerworld.com/en/models/3986347-echo-4th-gen-usb-plug-3-paperclips-no-soldering)** by [SergeyAP](https://github.com/SergeyAP) | Three paperclips of 0.8 mm wire and two zip ties | None |
 
 New to this? Take the Dupont plug. The pogo pins are springy, so they press on the pads by themselves.
 
-For both you also need a USB-A cable that carries data, a multimeter, and tape. A charge-only cable has no data
+For the paperclip plug, print it and put it together with the steps on MakerWorld. Then come back for
+[the multimeter check](#5-check-it-with-the-multimeter).
+
+For all of them you also need a USB-A cable that carries data, a multimeter, and tape. A charge-only cable has no data
 wires in it.
 
 ## 1. Print the plug

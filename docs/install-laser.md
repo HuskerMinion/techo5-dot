@@ -39,10 +39,10 @@ says, under "Connect USB". On the first unit the wires went here:
 | TM2 | D− |
 | TM6 | GND |
 
-**Want pictures?** [USB wiring, step by step](laser-usb-step-by-step.md) shows the cable, both plugs and how they go in.
+**Want pictures?** [USB wiring, step by step](laser-usb-step-by-step.md) shows the cable, our plug and wfa001's, and how they go in.
 
-You can solder the wires, or print a plug and skip the soldering. There are two plugs, so pick the one that suits
-the parts you have. Both print cap down, without supports.
+You can solder the wires, or print a plug and skip the soldering. There are three plugs, so pick the one that suits
+the parts you have. Our own and wfa001's print cap down, without supports.
 
 Our own plug takes pogo pins:
 
@@ -61,7 +61,11 @@ A plug by [wfa001](https://github.com/wfa001) takes ordinary jumper wires with m
 
 It takes three single connectors. Push them in from the cap side until they stop. The pins then stick out 4 mm.
 
-With either plug, push it into the hole in the cover, with the notch in its cap on the same side as the notch
+[SergeyAP's plug](https://makerworld.com/en/models/3986347-echo-4th-gen-usb-plug-3-paperclips-no-soldering)
+takes three paperclips of 0.8 mm wire and two zip ties. The print file and the steps are on MakerWorld. SergeyAP did
+a full install with it.
+
+With our plug or wfa001's, push it into the hole in the cover, with the notch in its cap on the same side as the notch
 beside the hole, and tape it down. The cap is marked D+, D- and G.
 
 Keep the wires short, under a foot (30 cm). With about 6 feet of loose wire, one Echo's slot B kept

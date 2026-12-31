@@ -2,7 +2,7 @@
 # techo5-vendor-wake-adopt [--locales en-US,en-GB] [--words COMPUTER,ECHO]: adopt Amazon's Pryon wake-word
 # engine and Alexa models from Fire OS's active A/B system partition on the Echo Dot
 # 3rd gen (donut) and Echo Input (cupcake) into /store/techo5/vendor-wake, on demand. The Echo Dot 3rd
-# gen of 2019 (crumpet) has it in a UBI volume instead, system_a (SquashFS through ubiblock).
+# gen of 2019 (crumpet, or doebrite with a clock) has it in a UBI volume instead, system_a (SquashFS through ubiblock).
 #
 # Run as root by echod when the owner picks Amazon's wake word engine, so adoption
 # happens immediately without waiting for a reboot. Also touches vendor-wake.on so
@@ -187,7 +187,9 @@ done
 
 UBI_VOL=
 MADE_BLK=
-if [ "$(bb tr -d '\000 ' < /proc/idme/device_type_id 2>/dev/null)" = A1RABVCI4QCIKC ]; then
+NAND=
+case "$(bb tr -d '\000 ' < /proc/idme/device_type_id 2>/dev/null)" in A1RABVCI4QCIKC | A30YDR2MK8HMRV) NAND=1 ;; esac
+if [ -n "$NAND" ]; then
 	# The 2019 Dot 3: Fire OS stays in slot A, and TECHO5's own files are where slot B's system was.
 	UBI_VOL=$(ubivol system_a) || { echo "no Fire OS system on this unit" >&2; exit 5; }
 	[ -e "/dev/$UBI_VOL" ] || bb mdev -s

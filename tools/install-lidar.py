@@ -387,6 +387,11 @@ def gpt_partitions(entries):
 def brom_backup(dev, kit, work):
     """Reads misc and boot_a from an Echo in BROM mode whose reader is loaded, and keeps them as the backup.
     dev and kit are the unlock kit's. Nothing is written to the Echo: its write is taken away first."""
+    import usb.core
+    import load_payload
+    from device import Device
+    usb_error = usb.core.USBError
+    FASTBOOT = getattr(globals().get('a'), 'fastboot', 'fastboot')
     def refuse(*_):
         raise RuntimeError('this step only reads')
     dev.emmc_write = refuse
@@ -410,14 +415,68 @@ def brom_backup(dev, kit, work):
     else:
         write_private(mark, table + '\n')
 
+    def reattach():
+        """The reader session can stop answering in the middle of a read: the Echo reboots itself and comes back,
+        for a few seconds only, as a BROM device. Catch that window and load the reader again.
+
+        Without this the run dies at whatever sector it had reached and needs a power cycle by hand.
+        """
+        import usb.core
+        for attempt in range(1, 5):
+            deadline = time.time() + 60
+            while time.time() < deadline:
+                found = usb.core.find(idVendor=0x0e8d, idProduct=0x0003)
+                if found is not None:
+                    fresh = Device().find()
+                    load_payload.load_payload(fresh)
+                    fresh.timeout = 5
+                    fresh.emmc_write = refuse
+                    fresh.emmc_switch(0)
+                    note('the Echo stopped answering; caught it back in BROM mode and went on')
+                    return fresh
+                time.sleep(0.2)
+            # Nothing in BROM: it has gone on to boot its own way. Ask it to reboot so the next BROM window
+            # comes round, and keep waiting. (This needs no power cycle and touches no button.)
+            subprocess.run([FASTBOOT, 'reboot'], capture_output=True, timeout=30)
+            note('the Echo had booted past BROM mode; asked it to reboot and waiting for it')
+        fail('the Echo stopped answering and did not come back as a BROM device. Unplug its power, hold the Action '
+             'button, plug the power in, and run this again: it goes on from what it has')
+
     def read(name, first, count):
+        """Read `count` sectors with the DA's multi-block command (0x1004).
+
+        The single-sector 0x1000 path stops answering after a few hundred consecutive reads on this DA, and the
+        session itself is dropped by the Echo after a while either way, so every 64 sectors go in one command and
+        a dropped session is picked up again instead of ending the run.
+        """
+        nonlocal dev
         out = bytearray()
-        for i in range(first, first + count):
-            if (i - first) % 16 == 0:
-                dev.kick_watchdog()
-            block = bytes(dev.emmc_read(parts[name][0] + i))
-            if len(block) != SECTOR:
-                raise RuntimeError('short read')
+        base = parts[name][0]
+        for n0 in range(0, count, 64):
+            n = min(64, count - n0)
+            for tries in range(4):
+                try:
+                    dev.kick_watchdog()
+                    dev.write(0xf00dd00d, 4)
+                    dev.write(0x1004, 4)
+                    dev.write(base + first + n0, 4)
+                    dev.write(n, 4)
+                    status = bytes(dev.read(4))
+                    if status != b'\xd0\xd0\xd0\xd0':
+                        raise RuntimeError('status %s' % status.hex())
+                    block = bytes(dev.read(n * SECTOR))
+                    if len(block) != n * SECTOR:
+                        raise RuntimeError('short %d of %d bytes' % (len(block), n * SECTOR))
+                    break
+                except (RuntimeError, usb_error) as exc:
+                    if tries == 3:
+                        raise
+                    note('%s: the read stopped at sector %d of %d (%s)' % (name, first + n0, count, exc))
+                    try:
+                        dev.close()
+                    except Exception:
+                        pass
+                    dev = reattach()
             out += block
         return bytes(out)
 

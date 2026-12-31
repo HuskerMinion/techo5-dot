@@ -103,7 +103,7 @@ The unlock and install run on Windows and a Raspberry Pi too. There's nothing to
 Wi-Fi program and the driver that the guide used to have you build.
 
 **Windows:** run firebreak and the installer with Windows' own Python, not in WSL. The Dot shows up on USB
-for less than a second, and WSL is too slow to catch it. Also:
+for less than a second, and WSL is too slow to catch it. The Dot without a clock has [its own Windows page](install-cannoli-windows.md). Also:
 
 - Device Manager may show the Dot with error Code 28. Give it Google's "Android ADB Interface" driver by
   hand. You may have to do that again for TWRP, which shows up as a new device.

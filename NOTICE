@@ -85,7 +85,9 @@ echo-dot-assist, https://github.com/Gamer92000/echo-dot-assist
   microphones, LED, buttons, mute latch, line out and Wi-Fi driver, cited in docs/hardware-donut.md
   and docs/hardware-cupcake.md, and on the Echo Dot 5th gen (cannoli), cited in
   docs/hardware-cannoli.md. tools/linux/kcrc.py is its tools/kcrc.py (commit ae3a42d), unchanged
-  below a header naming where it comes from. echo-dot-assist's license applies to that file:
+  below a header naming where it comes from. docs/images/cannoli-usb/pads-light.svg and pads-dark.svg are
+  its docs/img/cannoli-pads-light.svg and cannoli-pads-dark.svg (commit f2e096b), unchanged.
+  echo-dot-assist's license applies to those files:
 
   MIT License
 

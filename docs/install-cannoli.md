@@ -24,7 +24,8 @@ don't pull the power or the USB cable while anything is being written.
 - The Dot and its own power adapter. The adapter powers it the whole time.
 - A USB cable that carries data, and a way to connect it to the board (step 1).
 - A PC running Linux, such as Ubuntu. An Ubuntu live USB works too, but keep your folders on a real drive,
-  because a live USB forgets everything when it restarts. Using Windows, a Mac or a Raspberry Pi?
+  because a live USB forgets everything when it restarts. On Windows, use
+  [the Windows page](install-cannoli-windows.md) if yours has no clock. Using a Mac or a Raspberry Pi?
   [Read this first](cannoli-details.md#windows-mac-and-raspberry-pi).
 - Home Assistant with the ESPHome integration. It's built in.
 

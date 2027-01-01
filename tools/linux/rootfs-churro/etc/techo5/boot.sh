@@ -2,11 +2,12 @@
 # Bring the Echo Pop (churro) up, once, from a rootfs slot. Run by busybox init as its sysinit.
 # Brownie's boot.sh (the Echo Dot 4th gen, UBI NAND) for the Pop on TECHO5's own Linux 6.18 kernel: every
 # driver is in the kernel (Wi-Fi mt76 on wlan0, Bluetooth btmtksdio on hci0, the sound card, LEDs, buttons),
-# with the MT7663 firmware in this slot's /lib/firmware, so nothing is adopted from Fire OS or loaded here.
+# with the MT7663 firmware in this slot's /lib/firmware, so no driver is adopted from Fire OS or loaded here.
 # The ramdisk (init-churro) attached UBI, mounted ubi0:userdata on /data with the store bound at /store and,
-# for slot b, ubi0:system_b, then switched here. No misc writes, no Fire OS adoption, no vendor wake engine:
-# the kernel lets Linux write only userdata, system_b and boot_b. The USB console is the kernel's built-in
-# serial gadget (ttyGS0); the UART is a getty of its own (etc/inittab).
+# for slot b, ubi0:system_b, then switched here. One thing is adopted from Fire OS's system_a, read-only:
+# Amazon's wake engine, where its owner chose it (techo5-vendor-wake-adopt). No misc writes: the kernel lets
+# Linux write only userdata, system_b and boot_b. The USB console is the kernel's built-in serial gadget
+# (ttyGS0); the UART is a getty of its own (etc/inittab).
 BB=/bin/busybox.static
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
@@ -199,6 +200,26 @@ if [ -d /usr/share/techo5/models ] && [ -d /data/misc/echolocal ]; then
 	done
 	[ $n -gt 0 ] && say "wake word models: $n files added from the image"
 fi
+
+# --- Amazon's wake engine, kept current with this unit's Fire OS: only where its owner once chose it
+# (vendor-wake.on). The copy itself, and every rule about system_a, are techo5-vendor-wake-adopt's, which
+# echod runs too when the word is first chosen. A failure leaves the copy there is.
+adopt_vendor_wake() {
+	local loc= out= rc=0
+	[ -e $S/vendor-wake.on ] || return 0
+	if [ -r $S/vendor-wake/want ] && [ ! -L $S/vendor-wake/want ]; then
+		loc=$($BB sed 's/[[:space:]]//g; /^$/d' $S/vendor-wake/want 2>/dev/null | $BB tr '\n' ',' | $BB sed 's/,$//')
+	fi
+	out=$(/usr/local/sbin/techo5-vendor-wake-adopt ${loc:+--locales "$loc"} 2>&1) || rc=$?
+	out=$(printf '%s' "$out" | $BB tr '\n' ' ')
+	if [ $rc -eq 0 ]; then
+		say "vendor-wake: ${out:-ok}"
+	else
+		say "vendor-wake: adopt failed (rc=$rc): $out"
+	fi
+}
+adopt_vendor_wake
+lock_store
 
 # --- The loopback (AirPlay 2's receiver and nqptp talk over it), then inbound closed except what the
 # Dot serves, before any network exists.

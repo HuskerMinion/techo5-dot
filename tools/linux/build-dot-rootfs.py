@@ -27,12 +27,12 @@ into the store at boot (init-cannoli). bluez-alsa is build-bluealsa.sh's.
 --board churro builds the Echo Pop's (MT8519, arm64) for TECHO5's own Linux 6.18 kernel: an aarch64 Alpine
 base and packages (fetch-churro-inputs.py, in inputs-churro/), echod built for arm64 with -tags
 dot,cannoli,churro, its boot scripts (rootfs-churro, over the Dot 2's) and the MT7663 Wi-Fi/Bluetooth firmware
-in /lib/firmware. Every driver is in the kernel, so no modules, no btbridge (hci0 is native), no wmtup, no
-ubiblock and no vendor wake helpers; wpa_supplicant and bluez-alsa are Alpine's. It takes AirPlay 2 (arm64
-programs) and Spotify Connect (the 32-bit librespot) as --board brownie618 does (below). No ext4 tools (UBIFS
-only).
+in /lib/firmware. Every driver is in the kernel, so no modules, no btbridge (hci0 is native) and no wmtup;
+wpa_supplicant and bluez-alsa are Alpine's. It takes AirPlay 2 (arm64 programs), Spotify Connect (the 32-bit
+librespot) and Amazon's wake engine helpers with their adopt script as --board brownie618 does (below). No ext4
+tools (UBIFS only).
 
-btbridge, on every board but the Echo Pop, and ubiblock, on the Echo Dot 5th gen and the Dot 4 on 6.18, are echod itself:
+btbridge, on every board but the Echo Pop, and ubiblock, on the Echo Dot 5th gen, the Dot 4 on 6.18 and the Echo Pop, are echod itself:
 /usr/local/bin/btbridge and /usr/local/bin/ubiblock are hard links to /usr/local/bin/echod, which runs
 as the program it is named for (TECHO5's echod/cmd/internal/multicall), so the image carries one Go
 runtime rather than three (#1073, techo5-dot#113). The daemon must be one that carries them (MULTICALL).
@@ -48,7 +48,7 @@ programs for its Zigbee and Thread radio, compiled here from tools/linux/rcp wit
 same aarch64 inputs (inputs-churro/), with echod built for arm64 (-tags dot,cannoli,brownie) and its own
 overlay (rootfs-brownie618, which adopts speaker tuning read-only from system_a via mtd-utils-ubi's ubiblock).
 It also carries what the 4.9 Dot 4 does, and the build stops when any of it is missing (ARM64_BOARDS 'parts';
---board churro takes AirPlay 2 and librespot the same way):
+--board churro takes all of it the same way):
 AirPlay 2 as arm64 programs (techo5's build-shairport-sync.sh -a arm64: bin/techo5-shairport-sync-arm64 and
 bin/techo5-nqptp-arm64), and, as 32-bit programs that run under the 6.18 kernel's CONFIG_COMPAT, librespot
 (bin/techo5-librespot) and Amazon's wake engine helpers (pryon_stream, vendorwake-exec and the setup page's
@@ -659,7 +659,7 @@ def main(argv=None):
 # board's own Fire OS, rootfs-618ubi).
 ARM64_BOARDS = {
     'churro': {
-        'parts': ('airplay', 'spotify'),
+        'parts': ('airplay', 'spotify', 'wake', 'adopt'),
         'overlay': 'rootfs-churro',
         'release': 'techo5-churro',
         'default_out': 'churro-rootfs.tar.gz',
@@ -814,7 +814,7 @@ def main_churro(a, argv=None):
             shutil.copytree(j(HERE, 'rootfs-618ubi'), overlay, symlinks=True, dirs_exist_ok=True)
         shutil.copytree(j(HERE, cfg['overlay']), overlay, symlinks=True, dirs_exist_ok=True)
         if 'adopt' not in cfg['parts']:
-            # The Dot 2's adopt script reads its eMMC, and the Pop's Fire OS has no wake word models to copy.
+            # The Dot 2's adopt script reads its eMMC.
             os.remove(j(overlay, 'usr', 'local', 'sbin', 'techo5-vendor-wake-adopt'))
         # The Dot 2's way back is TWRP; on 6.18 UBI boards it is the kernel's rescue (boot_b's t5-flash).
         os.remove(j(overlay, 'usr', 'local', 'sbin', 'to-twrp'))

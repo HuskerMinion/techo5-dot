@@ -606,6 +606,16 @@ class Image(unittest.TestCase):
         self.assertIn('KEPT=/data/techo5-linux/wlan-mac', src)
         self.assertIn("a=02$($BB od -An -N5 -tx1 /dev/urandom | $BB tr -d ' \\n')", src)
 
+    def test_churro_boot_keeps_amazons_engine_current_as_the_dot_4_does(self):
+        boots = []
+        for board in ('rootfs-brownie618', 'rootfs-churro'):
+            with open(os.path.join(HERE, 'linux', board, 'etc', 'techo5', 'boot.sh'), encoding='utf-8') as f:
+                boot = f.read()
+            at = boot.index('\nadopt_vendor_wake() {\n')
+            boots.append(boot[at:boot.index('\nadopt_vendor_wake\nlock_store\n', at)])
+            self.assertLess(at, boot.index('/run/techo5/ready\n'), board)
+        self.assertEqual(boots[0], boots[1])
+
     def test_churro_boot_panics_on_oops(self):
         import subprocess
         path = os.path.join(HERE, 'linux', 'rootfs-churro', 'etc', 'techo5', 'boot.sh')
@@ -987,8 +997,7 @@ class Arm64Extras(unittest.TestCase):
     def test_the_image_carries_them(self):
         import tarfile
         self.assertEqual(build.ARM64_BOARDS['brownie618']['parts'], ('airplay', 'spotify', 'wake', 'adopt'))
-        self.assertIn('airplay', build.ARM64_BOARDS['churro']['parts'])
-        self.assertIn('spotify', build.ARM64_BOARDS['churro']['parts'])
+        self.assertEqual(build.ARM64_BOARDS['churro']['parts'], ('airplay', 'spotify', 'wake', 'adopt'))
         for board in self.BOARDS:
             parts = build.ARM64_BOARDS[board]['parts']
             inputs, daemon = arm64_inputs(os.path.join(self.d, board), board)
@@ -1064,7 +1073,7 @@ class Arm64Extras(unittest.TestCase):
         churro = rsrc[rsrc.index('--board churro --daemon'):rsrc.index('== delta packs')]
         for part in build.ARM64_BOARDS['churro']['parts']:
             for path in self.FILES[part]:
-                self.assertIn("'%s'" % path.rsplit('/', 1)[1], churro, path)
+                self.assertRegex(churro, r"(^|['/])%s'" % re.escape(path.rsplit('/', 1)[1]), path)
 
     def test_the_release_checks_the_echo_dot_4_on_618_for_them(self):
         with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:

@@ -64,7 +64,7 @@ Make a folder called `C:\dot2`. Save all of these into it. You also need a micro
 6. Give the Fire OS file a short name, then check the download:
 
    ```
-   ren update-kindle-biscuit*.bin fireos.bin
+   Get-Item update-kindle-biscuit*.bin | Rename-Item -NewName fireos.bin
    Get-FileHash -Algorithm MD5 fireos.bin
    ```
 
@@ -144,6 +144,8 @@ TECHO5 borrows its Wi-Fi firmware from Fire OS. The Dot has two copies of its sy
    adb shell twrp install /sdcard/update.zip
    ```
 
+   Wait for the green ring again. Stop if it's red.
+
 Stay in TWRP. Don't restart into Fire OS, and don't set the Dot up in the Alexa app. The XDA thread goes on to root Fire OS with `boot-root.zip`. You can skip that, because TECHO5 installs straight from TWRP.
 
 ## Step 5: Install TECHO5
@@ -155,7 +157,7 @@ Stay in TWRP. Don't restart into Fire OS, and don't set the Dot up in the Alexa 
    python tools/install-dot.py --dry-run
    ```
 
-   It should name `biscuit` and Fire OS 6574.1. It asks for your Wi-Fi name and password. The password stays hidden while you type.
+   It should name `biscuit` and Fire OS 6574.1. 6575.1 is fine too. It asks for your Wi-Fi name and password. The password stays hidden while you type.
 
 2. If the dry run finished without an error, install it:
 
@@ -181,7 +183,7 @@ Windows doesn't always see the Dot's first start. If the installer says it never
 
 3. Open the Dot's ESPHome entry, click **Configure**, and turn on **Allow the device to perform Home Assistant actions**.
 
-4. Pick a wake word on the Dot's Assist satellite, then say it and ask something.
+4. Pick a wake word. It's under **Settings > Devices & services > ESPHome**, on the Dot's own page. Then say it and ask something.
 
 ## If something goes wrong
 

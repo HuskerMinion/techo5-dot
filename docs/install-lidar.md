@@ -183,6 +183,9 @@ been paired with it yet.
 
 Bluetooth audio, AirPlay, the 3.5 mm jack and the line in work too.
 
+Amazon's own wake word engine works on a second unit: choose **Alexa (Amazon's engine)** as the wake word. TECHO5
+copies it from the Fire OS on your Echo, so it needs Fire OS left in slot A.
+
 ## Updates
 
 Updates come through Home Assistant. Slot B has room for two copies of TECHO5, so a new version goes beside the old

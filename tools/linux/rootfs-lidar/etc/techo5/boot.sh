@@ -3,7 +3,7 @@
 # The Pop's boot.sh (churro) for the mainline kernel of github.com/LeagueRaINi/lidar-mainline: U-Boot starts
 # this system from system_b as an initramfs, so the root filesystem is in RAM and /data is a folder on that
 # partition. Fire OS stays in system_a, which is only ever mounted read-only, for the unit's own Wi-Fi
-# firmware and speaker tuning. TECHO5's own two slots are folders on system_b (/bootpart/boot/slots, see
+# firmware and speaker tuning, and Amazon's wake engine where its owner chose it. TECHO5's own two slots are folders on system_b (/bootpart/boot/slots, see
 # usr/local/sbin/slotctl): U-Boot starts one, counts the starts of a new one, and goes back by itself.
 BB=/bin/busybox.static
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -293,8 +293,32 @@ if [ -d /config/usb_gadget ] && [ -n "$($BB ls /sys/class/udc 2>/dev/null)" ]; t
 fi
 say "usb console $([ -e /dev/ttyGS0 ] && echo up || echo missing)"
 
+# Amazon's wake engine in the store, kept current with this unit's Fire OS: only where its owner once chose it
+# (vendor-wake.on, from techo5-vendor-wake-adopt). Nothing is written when it is current, and a failure leaves
+# the copy there is.
+adopt_vendor_wake() {
+	local sys=$1 loc= out= rc=0
+	[ -e $S/vendor-wake.on ] || return 0
+	if [ ! -s "$sys/lib/libpryon.so" ]; then
+		say "vendor-wake: no lib/libpryon.so in Fire OS"
+		return 0
+	fi
+	if [ -r $S/vendor-wake/want ] && [ ! -L $S/vendor-wake/want ]; then
+		loc=$($BB sed 's/[[:space:]]//g; /^$/d' $S/vendor-wake/want 2>/dev/null | $BB tr '\n' ',' | $BB sed 's/,$//')
+	fi
+	out=$($BB timeout -s KILL 120 /usr/local/bin/echod tools vendor-wake-adopt --system "$sys" --store "$S" ${loc:+--locales "$loc"} 2>&1) || rc=$?
+	out=$(printf '%s' "$out" | $BB tr '\n' ' ')
+	if [ $rc -eq 0 ]; then
+		$BB sync
+		say "vendor-wake: ${out:-ok}"
+	else
+		say "vendor-wake: adopt failed (rc=$rc): $out"
+	fi
+	lock_store
+}
+
 # --- From Fire OS on system_a, read-only, at every start: the Wi-Fi firmware of this unit and Amazon's
-# speaker tuning. Both stay in RAM.
+# speaker tuning. Both stay in RAM. And the wake engine, above.
 $BB mkdir -p /run/fireos /vendor/etc/audio-algorithms
 a=
 i=0
@@ -310,6 +334,7 @@ if [ -n "$a" ] && $BB mount -t ext4 -o ro,noload "$a" /run/fireos; then
 	# Amazon's Zigbee firmware for the radio, to load it back after Thread (echod's feature/zigbee).
 	p=/run/fireos/system/vendor/firmware/silabs/xncp-fw.gbl
 	[ -f "$p" ] && [ ! -L "$p" ] && $BB mkdir -p /run/techo5/radio && $BB cp "$p" /run/techo5/radio/zigbee.gbl
+	adopt_vendor_wake /run/fireos/system
 	$BB umount /run/fireos
 else
 	say "Fire OS's system partition would not mount: no Wi-Fi"

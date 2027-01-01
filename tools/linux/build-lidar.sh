@@ -10,7 +10,8 @@
 #
 # DIR is what fetch-churro-inputs.py fetches (default inputs-churro). `system` also takes from bin/ the radio's
 # Thread firmware, lidar-ot-rcp.gbl (lidar-rcp/build.sh), and TECHO5's techo5-librespot,
-# techo5-shairport-sync-arm64 and techo5-nqptp-arm64.
+# techo5-shairport-sync-arm64, techo5-nqptp-arm64 and wake engine helpers (pryon_stream, vendorwake-exec,
+# vendorwake.wasm.gz and wasm_exec.js, from its tools/vendorwake/build.sh).
 #
 # The sources are lidar-mainline (github.com/LeagueRaINi/lidar-mainline: the Echo Plus's files for Linux and
 # U-Boot, and its Wi-Fi driver), Linux and U-Boot, each checked against the commit below. On top of them go
@@ -293,6 +294,10 @@ system)
 	thread=$REPO/bin/lidar-ot-rcp.gbl
 	[ -f "$thread" ] || die "no $thread: the radio's Thread firmware (tools/linux/lidar-rcp)"
 	echo "$THREAD_SHA256  $thread" | sha256sum -c --quiet - || die "$thread is not the release's Thread firmware"
+	# From bin/ only: check-image.py holds the image to these files.
+	for f in pryon_stream vendorwake-exec vendorwake.wasm.gz wasm_exec.js; do
+		[ -f "$REPO/bin/$f" ] || die "no $f in bin/: TECHO5's tools/vendorwake/build.sh makes it"
+	done
 	container
 	(cd "$OUT" && sha256sum -c --quiet SHA256SUMS) || die "$OUT is not one whole build: run build-lidar.sh boot again"
 	rm -rf -- "${OUT:?}/release"

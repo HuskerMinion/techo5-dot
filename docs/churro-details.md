@@ -300,6 +300,28 @@ python3 tools/install-churro.py --firebreak ../firebreak --laser-os-builder ../l
     --ssh-key ~/.ssh/id_ed25519.pub --backup-only
 ```
 
+## Amazon's wake word engine
+
+Want "Alexa" heard the way a stock Echo hears it? Pick **Alexa (Amazon's engine)** as the wake word. The Pop
+copies the engine from its own Fire OS, which stays in `system_a`. No restart needed.
+
+That works when the Pop's Fire OS has the "Alexa" files in it. Build 8349 (NS6575) does. Build 4661 (NS6559)
+doesn't: it downloaded them, and the install clears that space. Then the Pop listens for no wake word until you
+pick another, and the log says `no ALEXA model directory found in any language`.
+
+If that happens, give the Pop Amazon's update file instead:
+
+1. Find `update-kindle-churro-NS6575_user_8349_0013323246980.bin`. If the installer needed it, it's in `churro-work/`.
+2. Open the Pop's setup page and find **Amazon's engine and wake words, read on this computer**.
+3. Choose the file, click **Read the file on this computer**, then **Copy Amazon's engine and the ticked words**.
+4. Pick **Alexa (Amazon's engine)** again.
+
+[TECHO5's setup guide](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#alexa-with-amazons-own-engine)
+has more on this.
+
+Tried on one Pop with the 8349 update file: it heard "Alexa" 12 times out of 12. The engine used about 7% of the
+processor and 30 MB of storage.
+
 ## When a run stops early
 
 If `misc` has changed since your first backup, for example because Fire OS wrote to it, the installer builds

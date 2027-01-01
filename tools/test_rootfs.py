@@ -1085,7 +1085,7 @@ class Arm64Extras(unittest.TestCase):
 
     def test_the_echo_plus_has_its_own_parts(self):
         import tarfile
-        self.assertEqual(build.ARM64_BOARDS['lidar']['parts'], ('airplay', 'spotify'))
+        self.assertEqual(build.ARM64_BOARDS['lidar']['parts'], ('airplay', 'spotify', 'wake'))
         # Its settings are on ext4, so e2fsck is in; it has no UBI. The versions are the other Dots'.
         dirs = dict(build.package_dirs('lidar'))
         self.assertNotIn('brownie', dirs)
@@ -1096,6 +1096,13 @@ class Arm64Extras(unittest.TestCase):
         out = self.build('lidar', arm64_extra_files(self.d), daemon, inputs)
         with tarfile.open(out, 'r:gz') as tf:
             names = {m.name for m in tf}
+            # Its own adopt script, which reads system_a only: system_b is TECHO5's.
+            adopt = tf.extractfile('usr/local/sbin/techo5-vendor-wake-adopt').read().decode()
+            self.assertEqual(tf.getmember('usr/local/sbin/techo5-vendor-wake-adopt').mode & 0o777, 0o755)
+        self.assertIn('\nSYSTEMS="13" ', adopt)
+        self.assertNotIn('usr/local/bin/ubiblock', names)
+        for f in ('pryon_stream', 'vendorwake-exec', 'vendorwake.wasm.gz', 'wasm_exec.js'):
+            self.assertIn('usr/local/lib/techo5/' + f, names)
         for f in ('techo5/radio/thread.gbl', 'techo5/security/baseline-lidar.json', 'licenses/linux/GPL-2.0',
                   'licenses/wireless-regdb/LICENSE', 'licenses/thread-rcp/newlib-COPYING.NEWLIB',
                   'licenses/thread-rcp/GCC-COPYING.RUNTIME'):

@@ -52,6 +52,9 @@ steps:
 3. Cover TM91 (top left). A drop of nail polish works.
 4. Solder black to TM92 (top right), white to TM49 (middle right) and green to TM48 (bottom right).
 
+Go easy around the pads. There are tiny parts close by, and knocking one off next to the speaker chip leaves the
+Dot with no sound ([#254](https://github.com/HuskerMinion/techo5-dot/issues/254)).
+
 [Here's their photo](https://github.com/user-attachments/assets/42183f12-cee0-4b51-b292-89a27f09810d).
 
 Or skip the soldering with our 3D-printable

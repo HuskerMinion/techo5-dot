@@ -7,8 +7,8 @@ it comes from a source the build names, so nothing of Amazon's can be in it. Sto
 
 Runs in the build container (build-lidar.sh): /out and /build are the build's, /repo this repository, /inputs the
 inputs folder. A file in the root filesystem has to be, byte for byte, one from an Alpine package or the Alpine
-base in /inputs (pinned by inputs.sha256), one in this repository, the daemon, the Thread firmware
-(its hash is in build-lidar.sh), or one from the kernel build. The names of Fire OS's own files are refused as well.
+base in /inputs (pinned by inputs.sha256), one in this repository, the daemon, one of TECHO5's own programs in
+bin/, the Thread firmware (its hash is in build-lidar.sh), or one from the kernel build. The names of Fire OS's own files are refused as well.
 """
 import fnmatch
 import gzip
@@ -163,6 +163,8 @@ def known_files():
     known[digest(read(REPO + "/bin/lidar-ot-rcp.gbl"))] = "Thread firmware"
     for name in ("techo5-librespot", "techo5-shairport-sync-arm64", "techo5-nqptp-arm64"):
         known[digest(read(REPO + "/bin/" + name))] = "TECHO5's music programs"
+    for name in ("pryon_stream", "vendorwake-exec", "vendorwake.wasm.gz", "wasm_exec.js"):
+        known[digest(read(REPO + "/bin/" + name))] = "TECHO5's wake engine helpers"
     for mode, body in cpio(gzip.decompress(read(OUT + "/lidar-modules.cpio.gz"))).values():
         if mode & 0o170000 == 0o100000:
             known[digest(body)] = "kernel build"
@@ -189,7 +191,9 @@ def check_initramfs(data, where, known, script):
         if src is None:
             problem("%s: %s comes from none of the build's sources" % (where, name))
         count[src] = count.get(src, 0) + 1
-    for must in ("usr/local/bin/echod", "usr/share/techo5/radio/thread.gbl", "usr/share/licenses/techo5/NOTICE",
+    for must in ("usr/local/bin/echod", "usr/local/sbin/techo5-vendor-wake-adopt", "usr/local/lib/techo5/vendorwake-exec",
+                 "usr/local/lib/techo5/pryon_stream",
+                 "usr/share/techo5/radio/thread.gbl", "usr/share/licenses/techo5/NOTICE",
                  "usr/share/licenses/linux-firmware/LICENCE.mediatek", "usr/share/licenses/wireless-regdb/LICENSE",
                  "usr/share/licenses/linux/GPL-2.0", "sbin/e2fsck",
                  "usr/share/licenses/thread-rcp/newlib-COPYING.NEWLIB", "lib/modules/%s/extra/wlan_mt76x8_sdio.ko" % KREL):

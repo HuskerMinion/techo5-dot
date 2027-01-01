@@ -53,7 +53,9 @@ class CheckImage(unittest.TestCase):
         firmware = {f: f.encode() for f in chk.FIRMWARE}
         kernel = dict(firmware, **{WLAN: b'wlan', lic + 'linux-firmware/LICENCE.mediatek': b'mediatek'})
         repo = {'NOTICE': b'notice', 'bin/lidar-ot-rcp.gbl': b'thread', 'bin/techo5-librespot': b'l',
-                'bin/techo5-shairport-sync-arm64': b's', 'bin/techo5-nqptp-arm64': b'n',
+                'bin/techo5-shairport-sync-arm64': b's', 'bin/techo5-nqptp-arm64': b'n', 'bin/pryon_stream': b'p',
+                'bin/vendorwake-exec': b'v', 'bin/vendorwake.wasm.gz': b'w', 'bin/wasm_exec.js': b'j',
+                'tools/linux/rootfs-lidar/usr/local/sbin/techo5-vendor-wake-adopt': b'adopt',
                 'tools/linux/lidar/hardening-baseline.json': b'{}', 'tools/linux/build-lidar-image.sh': b'cat\n' + INIT,
                 'tools/linux/rootfs/etc/profile': b'profile', 'tools/linux/licenses/linux/GPL-2.0': b'gpl',
                 'tools/linux/licenses/wireless-regdb/LICENSE': b'isc',
@@ -68,6 +70,9 @@ class CheckImage(unittest.TestCase):
         self.root = dict(kernel, **{
             'init': INIT, 'bin/busybox.static': b'busybox', 'sbin/e2fsck': b'e2fsck', 'etc/profile': b'profile',
             'etc/techo5-release': b'techo5-lidar v1.0.0 (abc1234)\n', 'usr/local/bin/echod': b'echod',
+            'usr/local/sbin/techo5-vendor-wake-adopt': b'adopt', 'usr/local/lib/techo5/pryon_stream': b'p',
+            'usr/local/lib/techo5/vendorwake-exec': b'v', 'usr/local/lib/techo5/vendorwake.wasm.gz': b'w',
+            'usr/local/lib/techo5/wasm_exec.js': b'j',
             'usr/share/techo5/radio/thread.gbl': b'thread', lic + 'techo5/NOTICE': b'notice', lic + 'linux/GPL-2.0': b'gpl',
             lic + 'wireless-regdb/LICENSE': b'isc', lic + 'thread-rcp/newlib-COPYING.NEWLIB': b'newlib',
             'lib/firmware/mt7668_patch_e2_hdr.bin': 'mediatek/mt7668pr2h.bin'})
@@ -102,6 +107,10 @@ class CheckImage(unittest.TestCase):
         # Even one whose content is known: an empty file, or one named like Amazon's.
         for name in ('lib/firmware/EEPROM_MT7668.bin', 'usr/lib/libasp.so', 'usr/share/techo5/radio/ncp-uart-sw.gbl'):
             self.assertIn('has the name of a Fire OS file', self.check({name: b''}), name)
+
+    def test_another_wake_engine_helper_stops_it(self):
+        self.assertIn('vendorwake-exec comes from none', self.check({'usr/local/lib/techo5/vendorwake-exec': b'other'}))
+        self.assertIn('has the name of a Fire OS file', self.check({'usr/local/lib/techo5/libpryon.so': b'v'}))
 
     def test_a_missing_license_stops_it(self):
         del self.root['usr/share/licenses/linux-firmware/LICENCE.mediatek']

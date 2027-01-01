@@ -15,11 +15,14 @@ Nothing gets soldered to the Echo.
 | **Dupont plug** by [wfa001](https://github.com/wfa001) | Three jumper wires with single male Dupont ends | None at the plug |
 | **Pogo plug**, ours | Three P100-J pogo pins | A wire on each pin |
 | **[Paperclip plug](https://makerworld.com/en/models/3986347-echo-4th-gen-usb-plug-3-paperclips-no-soldering)** by [SergeyAP](https://github.com/SergeyAP) | Three paperclips of 0.8 mm wire and two zip ties | None |
+| **[Dock](https://www.printables.com/model/1990771)** by [apnar](https://github.com/apnar), the Echo stands on it | Three P100-B1 pogo pins | A wire on each pin |
 
 New to this? Take the Dupont plug. The pogo pins are springy, so they press on the pads by themselves.
 
-For the paperclip plug, print it and put it together with the steps on MakerWorld. Then come back for
-[the multimeter check](#5-check-it-with-the-multimeter).
+For the paperclip plug or the dock, print it and put it together with the steps on its page. Then come back for
+[the multimeter check](#5-check-it-with-the-multimeter). With the dock, skip step 6 after that: it has no cap to push
+in or tape. Seat the Echo as the dock's page says, then go on with
+[step 2 of the install guide](install-laser.md#step-2-set-up-your-computer).
 
 For all of them you also need a USB-A cable that carries data, a multimeter, and tape. A charge-only cable has no data
 wires in it.
@@ -133,6 +136,8 @@ Do this before the plug goes anywhere near the Echo.
 Wiggle the wires while you check. If the beep cuts out, fix that joint now.
 
 ## 6. Put it in the Echo
+
+This is for the plugs. The dock has [its own steps](https://www.printables.com/model/1990771).
 
 ![The plug above the hole in the cover, with the notch in its cap on the same side as the notch beside the hole](images/laser-usb/09-line-up.png)
 

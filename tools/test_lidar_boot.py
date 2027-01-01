@@ -109,6 +109,43 @@ class Boot(unittest.TestCase):
             self.start('dmesg-ramoops-0')
         self.assertEqual(self.kept(), ['%d-dmesg-ramoops-0' % n for n in range(19700106, 19700114)])
 
+    # --- Amazon's wake engine, from Fire OS
+
+    WAKE = part('adopt_vendor_wake() {', '# --- From Fire OS on system_a')
+
+    def wake(self, *files):
+        self.put('calls')
+        self.stub('timeout', 'shift 3; exec "$@"')
+        for f in files:
+            self.put(f, 'en-US\n\nen-GB\n')
+        # run_part puts the folder in front of every /lib/; this one is inside Fire OS.
+        wake = self.WAKE.replace('$sys/lib/', '$sys/$LIB/')
+        out = self.run_part(wake + 'adopt_vendor_wake /run/fireos/system',
+                            'LIB=lib\nS="$D/store"\nlock_store() { echo locked; }')
+        return out, self.get('calls')
+
+    def test_the_wake_engine_is_kept_current_only_where_it_was_chosen(self):
+        self.assertEqual(self.wake('run/fireos/system/lib/libpryon.so'), ('', ''))
+        out, calls = self.wake('store/vendor-wake.on', 'store/vendor-wake/want')
+        self.assertIn('echod tools vendor-wake-adopt --system %s/run/fireos/system --store %s/store --locales en-US,en-GB'
+                      % (self.d, self.d), calls)
+        self.assertIn('locked', out)
+
+    def test_a_fire_os_without_the_engine_leaves_the_copy(self):
+        out, calls = self.wake('store/vendor-wake.on')
+        self.assertIn('no lib/libpryon.so', out)
+        self.assertEqual(calls, '')
+
+    def test_a_failed_copy_is_said(self):
+        self.stub('echod', 'echo no room; exit 3')
+        out, _ = self.wake('store/vendor-wake.on', 'run/fireos/system/lib/libpryon.so')
+        self.assertIn('adopt failed (rc=3): no room', out)
+
+    def test_the_wake_engine_is_taken_while_fire_os_is_mounted(self):
+        mount = BOOT.index('"$a" /run/fireos; then')
+        self.assertLess(mount, BOOT.index('adopt_vendor_wake /run/fireos/system'))
+        self.assertLess(BOOT.index('adopt_vendor_wake /run/fireos/system'), BOOT.index('umount /run/fireos\n'))
+
     # --- the firewall, and the slot on trial
 
     def test_a_failed_firewall_is_noted(self):

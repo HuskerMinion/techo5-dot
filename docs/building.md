@@ -218,7 +218,8 @@ tools/linux/build-lidar.sh system --daemon bin/echod-arm64-lidar --release v0.0.
 ```
 
 Build the daemon with `GOARCH=arm64` and `-tags dot,lidar`. `system` also needs
-Spotify Connect and AirPlay 2 in `bin/`, as for the Echo Pop above, and the radio's Thread firmware as
+Spotify Connect and AirPlay 2 in `bin/`, as for the Echo Pop above, the vendor-wake helpers there too
+(`pryon_stream`, `vendorwake-exec`, `vendorwake.wasm.gz` and `wasm_exec.js`), and the radio's Thread firmware as
 `bin/lidar-ot-rcp.gbl` ([tools/linux/lidar-rcp](../tools/linux/lidar-rcp) builds it).
 
 The files are in `build/lidar`. The ones a release publishes are in `build/lidar/release`.

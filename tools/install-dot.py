@@ -52,7 +52,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import wifi_conf as techo5_wifi_conf  # noqa: E402
 from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_DOT, CONSOLE_TECHO5, Adb, Console, ask, ask_name, ask_wifi, check_gift, check_serial_access,  # noqa: E402
-                       console_hint, default_dir, download_checked, fail, head_is_android, interactive, md5,
+                       console_hint, default_dir, download_checked, fail, folder_name, head_is_android, interactive, md5,
                        need, new_api_key, note, pick_unit, repo_root, run_main, step, valid_api_key,
                        write_private)
 from dotimage import (BOARD_NAMES, BOARD_TYPE_IDS, KERNEL_61_VERSIONS, PARTS, PARTS_DONUT, DotRelease,  # noqa: E402
@@ -512,7 +512,7 @@ def main():
             note('address in Fire OS: %s' % ip)
 
     # ---------------------------------------------------------------------------------------- 2
-    unit = os.path.join(a.backups, a.serial)
+    unit = os.path.join(a.backups, folder_name(a.serial))
     os.makedirs(unit, exist_ok=True)
     step('backups to %s' % unit)
     for p in PARTS_DONUT if donut else PARTS:
@@ -721,7 +721,7 @@ def main():
     note('TWRP copy kept on the unit (to-twrp puts it back; %s/back-to-linux.sh returns)' % store)
 
     # SSH keys and Wi-Fi go to userdata, where they outlast slots and updates.
-    tmp = os.path.join(a.work, 'provision-' + a.serial)
+    tmp = os.path.join(a.work, 'provision-' + folder_name(a.serial))
     os.makedirs(tmp, exist_ok=True)
 
     def push_text(text, remote, mode='600'):

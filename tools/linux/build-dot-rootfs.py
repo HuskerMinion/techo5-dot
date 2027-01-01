@@ -656,7 +656,7 @@ def main(argv=None):
 # The arm64 boards on TECHO5's Linux 6.18. 'parts': what the image carries besides Alpine, the daemon and the
 # models, and the build stops when one of them is missing (arm64_extras): 'airplay' (AirPlay 2), 'spotify'
 # (librespot), 'wake' (Amazon's wake engine helpers), 'adopt' (the script that copies Amazon's engine from a UBI
-# board's own Fire OS, rootfs-618ubi).
+# board's own Fire OS, rootfs-618ubi; a board without UBI has it in its overlay).
 ARM64_BOARDS = {
     'churro': {
         'parts': ('airplay', 'spotify', 'wake', 'adopt'),
@@ -668,8 +668,9 @@ ARM64_BOARDS = {
     },
     # The Echo Plus 2nd gen on the mainline kernel of github.com/LeagueRaINi/lidar-mainline: its modules and
     # firmware are added by build-lidar-image.sh, not here.
+    # Its adopt script is its own (rootfs-lidar): Fire OS is on the eMMC's system_a, with no UBI to read.
     'lidar': {
-        'parts': ('airplay', 'spotify'),
+        'parts': ('airplay', 'spotify', 'wake'),
         'overlay': 'rootfs-lidar',
         'release': 'techo5-lidar',
         'default_out': 'lidar-rootfs.tar.gz',
@@ -812,10 +813,10 @@ def main_churro(a, argv=None):
         if 'adopt' in cfg['parts']:
             # Over the Dot 2's adopt script, which reads its eMMC.
             shutil.copytree(j(HERE, 'rootfs-618ubi'), overlay, symlinks=True, dirs_exist_ok=True)
-        shutil.copytree(j(HERE, cfg['overlay']), overlay, symlinks=True, dirs_exist_ok=True)
-        if 'adopt' not in cfg['parts']:
-            # The Dot 2's adopt script reads its eMMC.
+        else:
+            # The Dot 2's reads its own eMMC. Before the board's overlay, which may have one of its own.
             os.remove(j(overlay, 'usr', 'local', 'sbin', 'techo5-vendor-wake-adopt'))
+        shutil.copytree(j(HERE, cfg['overlay']), overlay, symlinks=True, dirs_exist_ok=True)
         # The Dot 2's way back is TWRP; on 6.18 UBI boards it is the kernel's rescue (boot_b's t5-flash).
         os.remove(j(overlay, 'usr', 'local', 'sbin', 'to-twrp'))
         cmd = [sys.executable, j(HERE, 'mkrootfs.py'), '--rootfs', alpine[0]]

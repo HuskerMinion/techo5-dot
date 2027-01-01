@@ -20,7 +20,7 @@ import time  # noqa: F401 (shared stdlib module, patched by tests)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from techo5lib import fail, hash_file, note, step  # noqa: E402
+from techo5lib import fail, folder_name, hash_file, note, step  # noqa: E402
 import update_boot_ubi as ubi  # noqa: E402
 from update_boot_ubi import (  # noqa: E402, F401
     BINARIES, CRITICAL, INCOMING_DIR, INCOMING_TAR, INPLACE_MARK, INPLACE_TAR,
@@ -255,7 +255,7 @@ def stage_only(a, ssh, remote, repo_root):
     tar_info = ubi.inspect_rootfs_tarball(stage_path, 'techo5-brownie', 'Echo Dot 4th gen (brownie)')
     slotctl_bytes = ubi.load_stage_slotctl()
     tool = load_image_tool()
-    unit = os.path.join(a.backups, a.serial)
+    unit = os.path.join(a.backups, folder_name(a.serial))
 
     step('the unit')
     ubi.check_unit_serial(a, remote, unit)
@@ -298,7 +298,7 @@ def update(a, ssh, remote, repo_root):
         slotctl_bytes = ubi.load_stage_slotctl()
 
     tool = load_image_tool()
-    unit = os.path.join(a.backups, a.serial)
+    unit = os.path.join(a.backups, folder_name(a.serial))
     m0 = os.path.join(unit, 'm0')
 
     step('the unit')

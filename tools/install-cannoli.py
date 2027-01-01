@@ -59,7 +59,7 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, Adb, Console, Fail, Fastboot, adb_devices, ask, ask_name, ask_wifi, check_gift, confirm,  # noqa: E402
-                       default_dir, download_checked, fail, hash_file, interactive, need, new_api_key, note,
+                       default_dir, download_checked, fail, folder_name, hash_file, interactive, need, new_api_key, note,
                        repo_root, rootfs_wpa_supplicant, run_main, step, valid_api_key, write_private)
 from techo5lib import wifi_conf as techo5_wifi_conf  # noqa: E402
 import cannoli_module  # noqa: E402
@@ -1119,7 +1119,7 @@ def main():
                                         'checkout first (it needs no adb), or pass --serial <serial>. Nothing was written.'
                                         if not units else 'several are: ' + ', '.join(u[0] for u in units)))
         a.serial = units[0][0]
-    a.unit = os.path.abspath(a.unit or os.path.join(os.path.dirname(repo_root()), 'cannoli-' + a.serial))
+    a.unit = os.path.abspath(a.unit or os.path.join(os.path.dirname(repo_root()), 'cannoli-' + folder_name(a.serial)))
     # Said before anything touches the unit: without the module slot B comes up with no sound card and no ring.
     rootfs = None if a.rescue_only else os.path.abspath(a.rootfs or os.path.join(a.work, 'techo5-cannoli-rootfs.tar.gz'))
     hwfixup = find_hwfixup(a, repo_root(), rootfs)
@@ -1278,7 +1278,7 @@ def main():
     flash_brhgptlk_needed = None
 
     # ---------------------------------------------------------------------------------------- 4
-    root = os.path.join(a.backups, a.serial)
+    root = os.path.join(a.backups, folder_name(a.serial))
     m0 = os.path.join(root, 'm0')
     step('backups to %s' % m0)
     read_boot_default(unit)
@@ -1443,7 +1443,7 @@ def main():
         if unit.sha256(LINUX_DIR + '/bt.tar.gz') != hash_file(bt):
             fail('the Bluetooth payload on the unit differs from %s' % bt)
         note('Bluetooth payload on userdata')
-    tmp = os.path.join(a.work, 'provision-' + a.serial)
+    tmp = os.path.join(a.work, 'provision-' + folder_name(a.serial))
     os.makedirs(tmp, mode=0o700, exist_ok=True)
     # makedirs leaves a folder already there as it was, and the umask can loosen a new one.
     os.chmod(tmp, 0o700)

@@ -23,7 +23,7 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from techo5lib import fail, hash_file, note, step  # noqa: E402
+from techo5lib import fail, folder_name, hash_file, note, step  # noqa: E402
 
 STORE = '/store/techo5'
 STAGE = '/run/techo5'
@@ -1376,7 +1376,7 @@ def forget_previous(a, remote, check_boot_slot=None):
     boot_b still reads back as what was written, the unit has rebooted since (its boot time is after the
     write, by its own clock), the slot it booted is good (committed after 90 s up) and any board-specific
     boot-slot check passes. Nothing else is removed."""
-    rec = os.path.join(a.backups, a.serial, 'boot_b-written.json')
+    rec = os.path.join(a.backups, folder_name(a.serial), 'boot_b-written.json')
     if not os.path.exists(rec):
         fail('no record of a boot_b write for %s at %s; nothing was removed' % (a.serial, rec))
     with open(rec) as f:

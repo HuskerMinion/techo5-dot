@@ -151,12 +151,13 @@ class FakeUnit:
     """adb on a rooted slot-A Fire OS whose uboot_a is ubi0_0, or with techo5=True TECHO5 over SSH.
     bad_writes makes that many writes land corrupted; away makes that many answers after the write
     starts come back empty, as from a USB cable or Wi-Fi that dropped. ubiblock_update=False is a TECHO5
-    whose ubiblock predates update."""
+    whose ubiblock predates update, on_path=True one whose SSH session finds it by its name alone."""
 
-    def __init__(self, volume, bad_writes=0, away=0, techo5=False, ubiblock_update=True):
+    def __init__(self, volume, bad_writes=0, away=0, techo5=False, ubiblock_update=True, on_path=False):
         self.volume, self.staged, self.bad_writes, self.writes = volume, None, bad_writes, 0
         self.away, self.techo5, self.ubiblock_update = away, techo5, ubiblock_update
         self.stage = cbd.TECHO5_STAGE if techo5 else cbd.STAGE
+        self.ubiblock = 'ubiblock' if on_path else '/usr/local/bin/ubiblock'
         self.files, self.during = {}, []
         self.stdin, self.spawn = None, {}
 
@@ -195,7 +196,7 @@ class FakeUnit:
         if command.startswith('rm -f %s.rc ' % self.stage):
             # The detached write: what it sees of this side is recorded, then it runs on the unit.
             self.during.append((signal.getsignal(signal.SIGINT), self.stdin))
-            writer = 'ubiblock update' if self.techo5 else 'ubiupdatevol'
+            writer = self.ubiblock + ' update' if self.techo5 else 'ubiupdatevol'
             assert ("sh -c '(%s /dev/ubi0_0 %s)" % (writer, self.stage)) in command \
                 or ("sh -c '(%s update /dev/ubi0_0 %s)" % (cbd.TECHO5_WRITER, self.stage)) in command, command
             assert "(trap '' HUP INT TERM PIPE; S=$(command -v setsid); $S sh -c" in command, command
@@ -223,8 +224,10 @@ class FakeUnit:
         if command.startswith('command -v ubiupdatevol'):
             assert not self.techo5
             return '/vendor/bin/ubiupdatevol\n' + end
-        if command.startswith('ubiblock 2>&1'):
-            return ('1' if self.ubiblock_update else '0') + '\n' + end
+        if command.startswith(('ubiblock 2>&1', '/usr/local/bin/ubiblock 2>&1')):
+            # By its name alone it is "not found" in an SSH session, whose PATH has no /usr/local/bin (#246).
+            found = command.split()[0] == self.ubiblock
+            return ('1' if self.ubiblock_update and found else '0') + '\n' + end
         if command.startswith(cbd.TECHO5_WRITER + ' 2>&1'):
             return ('1' if cbd.TECHO5_WRITER in self.files else '0') + '\n' + end
         if command.startswith('dd if=/dev/ubi0_0'):
@@ -363,6 +366,13 @@ class Write(unittest.TestCase):
         self.run_write(unit, imgs, 'fireos', ssh='root@192.0.2.1')
         self.assertEqual(unit.volume, imgs['fireos'])
         self.assertEqual(unit.files, {})
+
+    def test_techo5s_own_ubiblock_is_found_on_or_off_the_path(self):
+        imgs = made()
+        for on_path in (False, True):
+            unit = FakeUnit(imgs['techo5'], techo5=True, on_path=on_path)
+            self.run_write(unit, imgs, 'fireos', ssh='root@192.0.2.1', ubiblock='/nonexistent/ubiblock')
+            self.assertEqual(unit.volume, imgs['fireos'])
 
     def test_an_older_techo5_gets_the_ubiblock_built_here(self):
         imgs = made()

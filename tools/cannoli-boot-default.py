@@ -523,8 +523,10 @@ def techo5_writer(a, unit):
     built here (--ubiblock), copied into memory for this run."""
     def has_update(exe):
         return checked(unit, '%s 2>&1 | grep -c "ubiblock update"' % exe, 'ubiblock') not in ('', '0')
-    if has_update('ubiblock'):
-        return 'ubiblock update'
+    # By its full path first: an SSH session's PATH leaves /usr/local/bin out (#246).
+    for exe in ('/usr/local/bin/ubiblock', 'ubiblock'):
+        if has_update(exe):
+            return exe + ' update'
     if not a.ubiblock or not os.path.exists(a.ubiblock):
         fail("this TECHO5's ubiblock has no `update` yet, and there is no %s to copy over: build it (GOOS=linux "
              'GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o bin/ubiblock ./cmd/ubiblock) or pass --ubiblock'

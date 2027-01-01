@@ -49,7 +49,7 @@ I plan to support it for a long time. Keep your backups.
 | [Echo Dot 3rd gen, 2018](#echo-dot-3rd-gen) | D9N29T | `donut` | Working on several units | [install-donut.md](docs/install-donut.md) |
 | [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on ten units; Bluetooth audio since dot-v1.0.114 | [install-crumpet.md](docs/install-crumpet.md) |
 | [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on several units | [install-cupcake.md](docs/install-cupcake.md) |
-| [Echo Plus 2nd gen](#echo-plus-2nd-gen) (2018) | L9D29R | `lidar` | New, run on one unit | [install-lidar.md](docs/install-lidar.md) |
+| [Echo Plus 2nd gen](#echo-plus-2nd-gen) (2018) | L9D29R | `lidar` | New, run on two units | [install-lidar.md](docs/install-lidar.md) |
 | [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on several units | [install-brownie.md](docs/install-brownie.md) |
 | [Echo Dot 4th gen with clock](#echo-dot-4th-gen-with-clock) (2020) | B7W644 | `ganache` | Working on several units | [install-ganache.md](docs/install-ganache.md) |
 | [Echo 4th gen](#echo-4th-gen) (2020) | L4S3RE | `laser` | Working on three units | [install-laser.md](docs/install-laser.md) |
@@ -349,6 +349,7 @@ What works:
 
 - Our own Linux 6.18 (arm64) kernel from flash, with every driver included and nothing adopted from Fire OS: Wi-Fi, Bluetooth, microphones, speaker amplifier, LED bar and buttons
 - A/B root filesystem slots that roll back on their own
+- Amazon's own wake word engine, since dot-v1.0.122. [How to turn it on](docs/churro-details.md#amazons-wake-word-engine)
 - Music over AirPlay, since dot-v1.0.114 (tried on one unit)
 - Units updated by Fire OS (6562 through 8888), with the installer's `--flash-boot` ([techo5-dot#143](https://github.com/HuskerMinion/techo5-dot/pull/143), tried on three units)
 

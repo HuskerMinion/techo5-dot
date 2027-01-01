@@ -5,9 +5,9 @@ the temperature sensor and the Zigbee radio. The first Echo Plus and the Echo 2n
 
 This is one of the harder installs. You have to unlock the Echo first, and you connect USB wires to its board.
 
-**It runs on one unit so far.** The installer has done all of these steps on it, from Linux: back to Fire OS, the
-backup and a new install. Windows and macOS haven't been tried. Please open an issue and tell me what worked and
-what didn't.
+**It runs on two units so far.** On mine, the installer has done all of these steps from Linux: back to Fire OS, the
+backup and a new install. The second one was installed from Windows 11. macOS hasn't been tried. Please open an
+issue and tell me what worked and what didn't.
 
 **If something goes wrong, this can brick the Echo.** Use one you can live without, and don't pull the power or the
 USB wires while anything is being written.
@@ -177,7 +177,7 @@ Music, wake words and the rest are in [Setting it up](https://github.com/HuskerM
 
 ## What works
 
-On the one unit, the wake word, spoken replies, the light ring, the buttons, music, Wi-Fi, the light and temperature
+On my unit, the wake word, spoken replies, the light ring, the buttons, music, Wi-Fi, the light and temperature
 sensors and Home Assistant work. Home Assistant also connects to the Zigbee radio, but no Zigbee or Thread device has
 been paired with it yet.
 
@@ -194,7 +194,7 @@ settings. It asks first, and you have to type `ERASE`.
 
 ## Going back to Fire OS
 
-This worked on the one unit. Fire OS started and said it was ready to set up.
+This worked on my unit. Fire OS started and said it was ready to set up.
 
 Connect the USB wires again, with the power unplugged, and run:
 

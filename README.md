@@ -211,11 +211,12 @@ Install: [docs/install-cupcake.md](docs/install-cupcake.md). It needs Fire OS 6.
 
 <img src="images/lidar.png" alt="LIDAR" width="90" align="right">
 
-The 2018 model L9D29R (`lidar`): the fabric one with a temperature sensor and a Zigbee radio. It's new, and it runs on one unit so far.
+The 2018 model L9D29R (`lidar`): the fabric one with a temperature sensor and a Zigbee radio. It's new, and it runs on two units so far.
 
-What works on that unit:
+What works:
 
-- The wake word, spoken replies and all seven microphones
+- The wake word, spoken replies and all seven microphones. Amazon's own wake word engine works too, from the unit's Fire OS
+- Fire OS's own speaker tuning, with Speaker EQ, Clearer speech, Bass and Treble
 - Music, Bluetooth audio, AirPlay, the 3.5 mm jack and the line in
 - The light ring and the buttons
 - Wi-Fi, and the light and temperature sensors
@@ -224,7 +225,7 @@ What works on that unit:
 
 What doesn't yet:
 
-- There's no Speaker EQ, Clearer speech, Bass or Treble, no wake word direction, and no room brightness in lux.
+- There's no wake word direction and no room brightness in lux.
 
 What's different: it runs Linux 7.3 (arm64) from [lidar-mainline](https://github.com/LeagueRaINi/lidar-mainline). You unlock it first, and connect USB wires to pads on its board. Fire OS stays in slot A, because TECHO5 reads its Wi-Fi firmware and speaker tuning from there.
 

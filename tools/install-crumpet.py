@@ -66,7 +66,7 @@ from techo5lib import wifi_conf as techo5_wifi_conf  # noqa: E402
 from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, IS_MACOS, LET_ADD_HELP, LET_ADD_MARKER, Console, adb_devices, ask,  # noqa: E402
                        ask_name, ask_wifi, check_let_add, check_serial_access, confirm, default_dir,
-                       fail, hash_file, interactive, let_add_done, list_consoles, need, new_api_key, note,
+                       fail, hash_file, interactive, is_serial, let_add_done, list_consoles, need, new_api_key, note,
                        repo_root, run_main, step, tar_read, tool, valid_api_key, wait_for, write_private)
 from dotimage import DotRelease  # noqa: E402
 
@@ -918,7 +918,13 @@ def console_port(serial):
     """The Dot's own serial port. macOS lists every USB serial device there is and says nothing of whose it is,
     so there the system is asked for the one with TECHO5's USB ids: nothing is ever typed into another."""
     if not IS_MACOS:
-        return next((p for p, s in list_consoles(CONSOLE_TECHO5) if s.upper().startswith(serial.upper())), None)
+        ports = list_consoles(CONSOLE_TECHO5)
+        for port, usb_serial in ports:
+            if is_serial(usb_serial, serial):
+                return port
+        # Windows can list the port with no serial number (techo5-dot#259). When it is the only console there is,
+        # it is watched: what Console.run types does nothing on a unit with another serial number.
+        return ports[0][0] if len(ports) == 1 and not ports[0][1] else None
     import plistlib
     r = subprocess.run(['ioreg', '-a', '-r', '-c', 'IOUSBHostDevice', '-l'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     ids = tuple(int(x, 16) for x in CONSOLE_TECHO5)
@@ -943,6 +949,19 @@ def console_port(serial):
     return None
 
 
+def console_hint(port):
+    """What was seen of the console while it does not answer, for somebody watching the wait."""
+    if port:
+        return 'there is one on %s, and it has not answered as this Dot' % port
+    if IS_MACOS:
+        return ''
+    ports = list_consoles(CONSOLE_TECHO5)
+    if not ports:
+        return 'none is on USB yet'
+    return 'on USB now, and not known to be this Dot: %s. Leave only this Dot plugged in' % ', '.join(
+        '%s (%s)' % (p, 'another serial number' if s else 'no serial number') for p, s in ports)
+
+
 def wait_healthy(serial, minutes=12, patience=30):
     """Watches the first start on the USB console. True: healthy; False: it is in rescue; None: cannot tell.
     The minutes count from its first answer: until then it waits, up to patience minutes, for somebody to plug it in."""
@@ -953,7 +972,7 @@ def wait_healthy(serial, minutes=12, patience=30):
     start = ticked = time.time()
     said, begun = '', None
     while time.time() < (start + patience * 60 if begun is None else begun + minutes * 60):
-        console.port = console_port(serial)
+        console.port = port = console_port(serial)
         out = console.run(query, 8) if console.port else None
         if out:
             begun = begun or time.time()
@@ -968,7 +987,8 @@ def wait_healthy(serial, minutes=12, patience=30):
             if not kv.get('slot') and 'rescue' in kv.get('release', ''):
                 return False
         elif time.time() - ticked >= 60:
-            note('still waiting for the console (%d s)%s' % (time.time() - start, ': ' + console.blocked if console.blocked else ''))
+            hint = console.blocked or console_hint(port)
+            note('still waiting for the console (%d s)%s' % (time.time() - start, ': ' + hint if hint else ''))
             ticked = time.time()
         time.sleep(5)
     return None

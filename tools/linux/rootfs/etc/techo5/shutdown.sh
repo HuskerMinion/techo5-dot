@@ -10,6 +10,11 @@ pid=$($BB pidof echod)
 if [ -n "$pid" ]; then
 	$BB kill -TERM $pid
 	n=0; while [ $n -lt 10 ] && $BB pidof echod >/dev/null; do $BB sleep 1; n=$((n+1)); done
+	# An update of a 2019 Dot 3 can hold Amazon's wake files in memory, mounted over their folder (#189): the
+	# daemon writes them back before it ends, which takes longer. Killed before that, they would be lost.
+	while [ $n -lt 150 ] && $BB grep -q '/vendor-wake tmpfs ' /proc/mounts && $BB pidof echod >/dev/null; do
+		$BB sleep 1; n=$((n+1))
+	done
 fi
 $BB killall dropbear ntpd udhcpc wpa_supplicant 2>/dev/null
 $BB sync

@@ -25,6 +25,7 @@ Fire OS you need the computer and the wires again.
 - A USB cable that carries data, and a way to connect it to the board (step 1).
 - A computer running Linux, on the same network the Echo will join. It needs enough memory to read a
   1000 MiB system image in one go.
+  It has also been installed from an Orange Pi 3 running Armbian.
 - An SSH key. If you have none, `ssh-keygen -t ed25519` makes one.
 - Home Assistant with the ESPHome integration. It's built in.
 

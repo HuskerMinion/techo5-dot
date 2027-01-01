@@ -48,9 +48,16 @@ power in.
 **Leave the cable's red 5 V wire disconnected and insulated.** Wire colors aren't always right, so check with a
 meter.
 
-You can solder the wires, or print
-[LeagueRaINi's pogo-pin jig](https://github.com/LeagueRaINi/lidar-mainline/tree/main/pogo-jig). I haven't tried the
-jig. Keep the wires short, and plug the cable straight into the computer.
+You can solder the wires, or print something that holds spring pins on the pads. I haven't tried either of these:
+
+- [LeagueRaINi's pogo-pin jig](https://github.com/LeagueRaINi/lidar-mainline/tree/main/pogo-jig). It's held on with one
+  screw.
+- [apnar's dock](https://www.printables.com/model/1993259). The Echo stands on it, with its case on. It takes three
+  P100-B1 pins in a keyed, labeled carrier, with no hole over TM33. It was made on an Echo 3rd gen, which has the same
+  pads, and hasn't been tried on an Echo Plus yet. Seat the Echo on it before you plug the power in, and lift it off
+  only with the power out.
+
+Keep the wires short, and plug the cable straight into the computer.
 
 Fix the wires so they stay put by themselves. Don't hold them by hand: the power is on for a long time, and you need
 your hands for the buttons.

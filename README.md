@@ -129,7 +129,7 @@ What works:
 - The buttons, light ring and light sensor
 - Optional Linux 6.1 from [LibreEcho](https://github.com/aslater3/LibreEcho-Linux) ([how](docs/dot-details.md#linux-61-on-the-echo-2nd-gen)). Bluetooth works on it with the kernel in releases after dot-v1.0.119. The headphone jack isn't tested there yet.
 
-What's different: USB is only on pads inside the case, so you open it and solder.
+What's different: there's no USB socket. You open the case and solder to pads inside, or print [apnar's dock](https://www.printables.com/model/1990774), which reaches contacts under the base.
 
 Install: [docs/install-radar.md](docs/install-radar.md). Board: [docs/hardware-radar.md](docs/hardware-radar.md).
 

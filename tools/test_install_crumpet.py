@@ -1471,6 +1471,20 @@ class Console(unittest.TestCase):
             self.assertEqual(ic.console_port(SERIAL), '/dev/ttyACM1')
             self.assertIsNone(ic.console_port('G0NOTHERE'))
 
+    def test_a_console_with_no_serial_number(self):
+        # Windows can list the port without one (techo5-dot#259): taken only when it is the one console there is.
+        for ports, want, said in (
+                ([('COM7', '')], 'COM7', 'COM7'),
+                ([('COM7', ''), ('COM8', SERIAL)], 'COM8', 'COM8'),
+                ([('COM7', ''), ('COM8', '')], None, 'COM7 (no serial number), COM8 (no serial number)'),
+                ([('COM7', ''), ('COM8', 'OTHER')], None, 'COM8 (another serial number)'),
+                ([('COM8', 'OTHER')], None, 'COM8 (another serial number)'),
+                ([], None, 'none is on USB')):
+            with self.subTest(ports=ports), mock.patch.object(ic, 'IS_MACOS', False), \
+                    mock.patch.object(ic, 'list_consoles', return_value=ports):
+                self.assertEqual(ic.console_port(SERIAL), want)
+                self.assertIn(said, ic.console_hint(want))
+
     def watch(self, *answers):
         console = mock.Mock(blocked='')
         console.run.side_effect = list(answers)

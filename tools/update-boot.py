@@ -56,7 +56,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HERE = os.path.dirname(os.path.abspath(__file__))
-from techo5lib import default_dir, fail, head_is_android, md5, need, note, run_main, step  # noqa: E402
+from techo5lib import default_dir, fail, folder_name, head_is_android, md5, need, note, run_main, step  # noqa: E402
 from dotimage import (BOARD_NAMES, BROWNIE_TYPE_IDS, CANNOLI_TYPE_ID, CHEESECAKE_TYPE_ID, BOARD_TYPE_IDS, GANACHE_TYPE_IDS, KERNEL_61_VERSIONS,  # noqa: E402
                       DotRelease, build_boot_image,
                       donut_platform, is_techo5_image, kernel_board, kernel_is_61)
@@ -107,7 +107,7 @@ def main():
     a = ap.parse_args()
     need(a.ssh, 'an OpenSSH client (built into Windows 10 and later, Linux and macOS)')
 
-    unit = os.path.join(a.backups, a.serial)
+    unit = os.path.join(a.backups, folder_name(a.serial))
     if not a.dry_run:
         os.makedirs(a.work, exist_ok=True)
     image = os.path.join(unit, 'techo5-dot-linux-next.img')

@@ -136,6 +136,13 @@ def default_dir(env, name):
     return os.path.abspath(os.environ.get(env) or os.path.join(repo_root(), name))
 
 
+def folder_name(serial, windows=None):
+    """A unit's name as a file or folder name. Over Wi-Fi adb names a unit by its address, host:port, and Windows
+    takes no ':' in a name (techo5-dot#262). Elsewhere it stays as it is, so the backups made before are still found."""
+    windows = os.name == 'nt' if windows is None else windows
+    return re.sub(r'[<>:"/\\|?*]', '_', serial) if windows else serial
+
+
 def tool(exe):
     """A command line for a tool: a .py path runs with this Python (used by rehearsals)."""
     if exe.endswith('.py'):

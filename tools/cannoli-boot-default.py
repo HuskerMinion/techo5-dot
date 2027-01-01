@@ -52,7 +52,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from techo5lib import (CONSOLE_TECHO5, Adb, confirm, default_dir, fail, interactive, is_serial, list_consoles,  # noqa: E402
+from techo5lib import (CONSOLE_TECHO5, Adb, confirm, default_dir, fail, folder_name, interactive, is_serial, list_consoles,  # noqa: E402
                        note, run_main, step, tool, wait_for)
 
 
@@ -232,7 +232,7 @@ def find_root_as(a, unit):
     here = [os.path.join(bundle, 'uboot_a.img')]
     here += [os.path.join(firebreak_cache(), b.name + '-made', 'uboot_a.img') for b in BOARDS]
     here = [p for p in here if os.path.exists(p)]
-    m0 = os.path.join(a.backups, a.serial, 'm0')
+    m0 = os.path.join(a.backups, folder_name(a.serial), 'm0')
     saved = []
     if os.path.isdir(m0):
         saved = [os.path.join(m0, n) for n in sorted(os.listdir(m0)) if re.fullmatch(r'u_\d+(-[0-9-]+)?\.bin', n)]
@@ -625,7 +625,7 @@ def main():
     p.add_argument('--out', help='also save the made image here')
     a = p.parse_args()
     unit = a.unit or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '..',
-                                  'cannoli-' + a.serial)
+                                  'cannoli-' + folder_name(a.serial))
     sets = [images_from(path) for path in find_root_as(a, unit)]
     having = [s for s in sets if a.action in s]
     if not having:

@@ -43,8 +43,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from techo5lib import WIFI_FROM_HELP, take_wifi_from  # noqa: E402
 from techo5lib import (CONSOLE_TECHO5, Console, Release, ask, ask_name, ask_wifi, check_serial_access,  # noqa: E402
-                       confirm, console_exchange, ConsoleGone, fail, hash_file, interactive, IS_MACOS, list_consoles,
-                       need, new_api_key, note, repo_root, run_main, serial_access_problems, step,
+                       confirm, console_exchange, ConsoleGone, Fail, fail, hash_file, interactive, IS_MACOS,
+                       list_consoles, need, new_api_key, note, repo_root, run_main, serial_access_problems, step,
                        tool, valid_api_key, wifi_conf, write_private)
 
 
@@ -67,6 +67,8 @@ KIT_VERSION = '0.2.1'
 
 WRITABLE = ('boot_a', 'system_b')
 SECTOR = 512
+CHUNK = 64  # sectors in one of the DA's multi-block reads; more than that stops answering on this DA
+MAX_REATTACH = 6  # times the reader may be loaded again in one run, the loads that fail included
 MTK_HEADER = bytes.fromhex('88168858')  # 512 bytes that MediaTek puts before a kernel or ramdisk
 BOOT_SIZE = 32768 * SECTOR  # boot_a, from the partition table of the unit this was made on
 # Partitions as (first sector, sectors), for telling a lidar from another board: the first two are what the
@@ -384,13 +386,79 @@ def gpt_partitions(entries):
     return parts
 
 
-def brom_backup(dev, kit, work):
-    """Reads misc and boot_a from an Echo in BROM mode whose reader is loaded, and keeps them as the backup.
-    dev and kit are the unlock kit's. Nothing is written to the Echo: its write is taken away first."""
-    def refuse(*_):
-        raise RuntimeError('this step only reads')
-    dev.emmc_write = refuse
+BROM_VENDOR, BROM_PRODUCT = 0x0e8d, 0x0003  # the Echo in BROM mode, while it is there to be caught
+
+
+def refuse_write(*_):
+    raise RuntimeError('this step only reads')
+
+
+def only_reads(dev):
+    """Gives the reader nothing to do but read: its write taken away, the chip selected, and a short timeout so
+    that a link that has gone raises instead of holding the run up."""
+    dev.timeout = 5
+    dev.emmc_write = refuse_write
     dev.emmc_switch(0)
+    return dev
+
+
+def brom_reboot(unit):
+    """Asks the Echo to reboot so that the next BROM window comes round: whether it could.
+
+    Only when it is the only fastboot device on USB and it says it is an Echo Plus 2nd gen. `fastboot reboot` with
+    more than one device plugged in, or with the one there not told apart, reboots whatever is on the other end of
+    the cable. No fastboot program, or one that does not answer, is not a reason to stop the run: it only means
+    there is no way to ask this Echo.
+    """
+    if unit is None:
+        return False
+    try:
+        if unit.count() != 1 or not unit.is_lidar():
+            return False
+        code, _ = unit.call('reboot', timeout=30)
+    except Fail as e:  # it cannot be told apart from another Echo, so it is not asked
+        note('not asking the Echo to reboot: %s' % e)
+        return False
+    except OSError:  # no fastboot program there at all
+        return False
+    return code == 0
+
+
+def brom_reattach(unit=None, seconds=60):
+    """Catches the Echo coming back as a BROM device and loads the reader into it again: the device, or a stop.
+
+    The Echo drops the USB session by itself after 10 to 30 seconds in BROM mode and comes back, for a second or
+    two only, as a fresh BROM device; left alone it goes on to start whatever it has, and a run that waited for it
+    would wait for nothing. Where that window is missed the Echo is asked to reboot, and the next one waited for,
+    so that no power cycle and no button are needed.
+
+    Every way this can go wrong raises, and the caller counts each one as a try: a run that keeps dropping has to
+    end rather than go on for hours.
+    """
+    import usb.core
+    import load_payload
+    from device import Device
+    for window in (0, 1):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if usb.core.find(idVendor=BROM_VENDOR, idProduct=BROM_PRODUCT) is not None:
+                fresh = Device().find()
+                load_payload.load_payload(fresh)
+                return only_reads(fresh)
+            time.sleep(0.2)
+        if window or not brom_reboot(unit):
+            break
+        note('the Echo had booted past BROM mode; asked it to reboot, and waited for it again')
+    raise OSError('the Echo did not come back as a BROM device')
+
+
+def brom_backup(dev, kit, work, unit=None, reattach=None):
+    """Reads misc and boot_a from an Echo in BROM mode whose reader is loaded, and keeps them as the backup.
+    dev and kit are the unlock kit's. Nothing is written to the Echo: its write is taken away first.
+    reattach is how a reader that stopped answering is taken again (a test gives its own); unit is the fastboot
+    that may be asked for a reboot where one has to be."""
+    reattach = reattach or (lambda: brom_reattach(unit))
+    only_reads(dev)
     header, entries = kit.read_gpt(dev)
     parts = gpt_partitions(entries)
     for name, want in LAYOUT.items():
@@ -410,14 +478,66 @@ def brom_backup(dev, kit, work):
     else:
         write_private(mark, table + '\n')
 
+    # A run that keeps dropping has to stop: the tries are one budget for the whole read, not a fresh set for
+    # every chunk, and a reader that will not load again uses one up too.
+    used = 0
+
+    def recover():
+        """Takes the reader again, and carries on only if the Echo that comes back is the one this copy was
+        started on and there is a try left."""
+        nonlocal dev, used
+        try:
+            dev.close()
+        except Exception:  # a link that has already gone has nothing to close
+            pass
+        while True:
+            if used >= MAX_REATTACH:
+                fail('the Echo stopped answering on USB %d times, so this backup cannot be finished: a copy taken '
+                     'through that many drops is not worth trusting. Shorten the USB wires, then run this again: '
+                     'it goes on from what it has. Nothing was written to the Echo' % used)
+            used += 1
+            try:
+                dev = reattach()
+            except (RuntimeError, OSError) as exc:
+                note('the reader did not load into the Echo again (%s)' % exc)
+                continue
+            header, again = kit.read_gpt(dev)
+            with open(mark) as f:
+                if hashlib.sha256(header + again).hexdigest() != f.read().strip():
+                    fail('%s was started on this Echo, and another one answered when the reader was loaded again. '
+                         'Use one --work folder for each Echo' % work)
+            note('the Echo stopped answering; caught it back in BROM mode and went on')
+            return
+
     def read(name, first, count):
+        """Read `count` sectors with the DA's multi-block command (0x1004).
+
+        The single-sector 0x1000 path stops answering after a few hundred consecutive reads on this DA, and the
+        session itself is dropped by the Echo after a while either way, so 64 sectors go in one command and a
+        dropped session is picked up again instead of ending the run.
+        """
+        nonlocal dev
         out = bytearray()
-        for i in range(first, first + count):
-            if (i - first) % 16 == 0:
-                dev.kick_watchdog()
-            block = bytes(dev.emmc_read(parts[name][0] + i))
-            if len(block) != SECTOR:
-                raise RuntimeError('short read')
+        base, whole = parts[name][0], parts[name][1]
+        for n0 in range(0, count, CHUNK):
+            n = min(CHUNK, count - n0)
+            while True:
+                try:
+                    dev.kick_watchdog()
+                    dev.write(0xf00dd00d, 4)
+                    dev.write(0x1004, 4)
+                    dev.write(base + first + n0, 4)
+                    dev.write(n, 4)
+                    status = bytes(dev.read(4))
+                    if status != b'\xd0\xd0\xd0\xd0':
+                        raise RuntimeError('status %s' % status.hex())
+                    block = bytes(dev.read(n * SECTOR))
+                    if len(block) != n * SECTOR:
+                        raise RuntimeError('short %d of %d bytes' % (len(block), n * SECTOR))
+                    break
+                except (RuntimeError, OSError) as exc:  # the DA's own answer, or the USB link going
+                    note('%s: the read stopped at sector %d of %d (%s)' % (name, first + n0, whole, exc))
+                    recover()
             out += block
         return bytes(out)
 
@@ -437,11 +557,11 @@ def brom_backup(dev, kit, work):
         f.truncate(done * SECTOR)
         f.seek(done * SECTOR)
         while done < total:
-            chunk = read('boot_a', done, min(64, total - done))
+            chunk = read('boot_a', done, min(CHUNK, total - done))
             f.write(chunk)
             f.flush()
             done += len(chunk) // SECTOR
-            if done % 3200 < 64:
+            if done % 3200 < CHUNK:
                 note('boot_a: %d%%' % (100 * done // total))
     with open(part, 'rb') as f:
         data = f.read()
@@ -464,8 +584,9 @@ def brom_backup(dev, kit, work):
     os.remove(part)
 
 
-def brom_read(kit_dir, work):
-    """Runs under the unlock kit's Python: loads its reader into the Echo's memory, then brom_backup."""
+def brom_read(kit_dir, work, fastboot='fastboot'):
+    """Runs under the unlock kit's Python: loads its reader into the Echo's memory, then brom_backup.
+    fastboot is the program the Echo may be asked for a reboot with, where the reader has to be loaded again."""
     sys.path[:0] = [os.path.join(kit_dir, 'tools'), os.path.join(kit_dir, 'third_party', 'kamakiri', 'modules')]
     try:
         import install_lidar_bootchain as kit
@@ -484,7 +605,7 @@ def brom_read(kit_dir, work):
         dev = Device().find()
         load_payload.load_payload(dev)
         dev.timeout = 5
-        brom_backup(dev, kit, work)
+        brom_backup(dev, kit, work, unit=Unit(os.path.expanduser(fastboot), work))
     except (RuntimeError, OSError) as e:
         fail('reading over USB stopped (%s). Nothing was written to the Echo. Run this again: it goes on from what '
              'it has' % e)
@@ -505,7 +626,7 @@ def make_backup(a, unit=None):
         note('checking the Echo again' if had else
              'reading boot_a from the Echo. This took about 10 minutes on the unit it was tried on')
         r = subprocess.run([kit_python(a.unlock_kit), os.path.abspath(__file__), '--brom-read', a.unlock_kit,
-                            '--work', a.work])
+                            '--work', a.work, '--fastboot', a.fastboot])
         if r.returncode:
             fail('there is no copy of boot_a, so nothing was written to the Echo')
         path = load_backup(a.work)
@@ -557,6 +678,8 @@ class Unit:
                                stdin=subprocess.DEVNULL, timeout=timeout)
         except subprocess.TimeoutExpired:
             return -1, 'no answer in %d s' % timeout
+        except OSError as e:  # no fastboot program where it was looked for
+            return -1, str(e)
         text = r.stdout.decode('utf-8', 'replace').replace('\r', '')
         if args != ('devices',):
             for s in self.serials:
@@ -1081,7 +1204,7 @@ def main():
     a = ap.parse_args()
     a.work = os.path.abspath(os.path.expanduser(a.work))
     if a.brom_read:
-        return brom_read(a.brom_read, a.work)
+        return brom_read(a.brom_read, a.work, a.fastboot)
     a.fastboot = os.path.expanduser(a.fastboot)
     if a.unlock_kit:
         a.unlock_kit = check_kit(a.unlock_kit)

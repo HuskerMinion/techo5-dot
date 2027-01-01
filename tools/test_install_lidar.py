@@ -700,11 +700,13 @@ class Dumps(Base):
 
 
 class FakeDev:
-    """The unlock kit's reader, on an Echo in BROM mode."""
+    """The unlock kit's reader, on an Echo in BROM mode. A read is the DA's multi-block command: four words out,
+    the status word back, then the block itself."""
 
     def __init__(self, boot_a=STOCK, record=SLOT_A, dies=None, lies=None):
         self.boot_a, self.record, self.dies, self.lies = boot_a, record, dies, lies
         self.reads, self.wrote, self.seen, self.first = 0, [], set(), None
+        self.words, self.asked, self.closed = [], (0, 0), False
 
     def emmc_switch(self, part):
         assert part == 0
@@ -715,22 +717,38 @@ class FakeDev:
     def emmc_write(self, *args):
         self.wrote.append(args)
 
-    def emmc_read(self, n):
-        self.reads += 1
-        if self.dies and self.reads > self.dies:
-            raise RuntimeError('read fail')
+    def close(self):
+        self.closed = True
+
+    def write(self, word, size):
+        assert size == 4
+        self.words.append(word)
+
+    def read(self, size):
+        if size == 4:  # the answer to the four words: whether the DA will do it
+            magic, command, sector, count = self.words
+            self.words = []
+            assert (magic, command) == (0xf00dd00d, 0x1004), (magic, command)
+            self.asked = (sector, count)
+            self.reads += count
+            if self.dies and self.reads > self.dies:
+                raise RuntimeError('read fail')
+            return b'\xd0\xd0\xd0\xd0'
+        self.words = []
+        return b''.join(self.sector(n) for n in range(self.asked[0], self.asked[0] + self.asked[1]))
+
+    def sector(self, n):
         for name, disk in (('boot_a', self.boot_a), ('misc', (bytes(il.SLOT_AT) + self.record).ljust(1024 * 512, b'\0'))):
             first, count = il.LAYOUT[name]
             if first <= n < first + count:
                 at = (n - first) * 512
-                block = disk[at:at + 512]
                 if n in self.seen and n == self.lies:
                     return bytes(512)
                 if n == self.first and n not in self.seen:
                     self.seen.add(n)
                     return bytes(512)
                 self.seen.add(n)
-                return block
+                return disk[at:at + 512]
         raise AssertionError('read outside boot_a and misc: %d' % n)
 
 
@@ -742,10 +760,78 @@ def gpt(parts, guid=b'\1'):
     return types.SimpleNamespace(read_gpt=lambda dev: (guid * 512, entries.ljust(16384, b'\0')))
 
 
+class Reattach(unittest.TestCase):
+    """brom_reattach itself: the USB library, the kit's loader and its device stubbed out."""
+
+    def stub(self, answers):
+        """The three modules brom_reattach imports, and what the code did with them."""
+        made, loaded, asked = [], [], []
+
+        class Device:
+            def __init__(self):
+                self.timeout, self.selected, self.closed = None, [], False
+                made.append(self)
+
+            def find(self):
+                return self
+
+            def emmc_switch(self, part):
+                self.selected.append(part)
+
+            def close(self):
+                self.closed = True
+
+        def find(**kw):
+            asked.append(kw)
+            return answers.pop(0) if answers else None
+
+        usb = types.SimpleNamespace(core=types.SimpleNamespace(find=find))
+        modules = {'usb': usb, 'usb.core': usb.core,
+                   'load_payload': types.SimpleNamespace(load_payload=loaded.append),
+                   'device': types.SimpleNamespace(Device=Device)}
+        return mock.patch.dict(sys.modules, modules), made, loaded, asked
+
+    def test_the_reader_is_taken_again_when_the_echo_comes_back(self):
+        """It watches for the BROM device to come back, loads the reader, and hands back one that only reads."""
+        patched, made, loaded, queries = self.stub([None, None, 'echo'])
+        with patched, mock.patch('time.sleep'):
+            dev = il.brom_reattach()
+        self.assertEqual(queries[0], {'idVendor': 0x0e8d, 'idProduct': 0x0003})
+        self.assertEqual(made, [dev])
+        self.assertEqual(loaded, [dev])
+        self.assertEqual(dev.timeout, 5)
+        self.assertEqual(dev.selected, [0])
+        with self.assertRaisesRegex(RuntimeError, 'only reads'):
+            dev.emmc_write(0, b'x')
+
+    def test_the_reader_gives_up_and_asks_for_one_reboot(self):
+        """A window with no BROM device: one reboot asked for, one more window waited for, then the run stops."""
+        patched, made, loaded, queries = self.stub([])
+        unit = mock.Mock()
+        unit.count.return_value, unit.is_lidar.return_value, unit.call.return_value = 1, True, (0, '')
+        with patched, mock.patch('time.sleep'), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(OSError, 'did not come back'):
+                il.brom_reattach(unit, seconds=0.01)
+        self.assertEqual(made, [])
+        self.assertEqual(unit.call.call_args_list, [mock.call('reboot', timeout=30)])
+        self.assertGreater(len(queries), 0)
+
+    def test_no_unit_means_no_reboot_is_asked_for(self):
+        """Without a fastboot there is nothing to ask, and that is still not a crash: the run stops cleanly."""
+        patched, made, loaded, queries = self.stub([])
+        with patched, mock.patch('time.sleep'), self.assertRaisesRegex(OSError, 'did not come back'):
+            il.brom_reattach(None, seconds=0.01)
+        self.assertEqual(made, [])
+
+
 class Brom(Base):
-    def read(self, dev, table=il.LAYOUT, guid=b'\1'):
+    def read(self, dev, table=il.LAYOUT, guid=b'\1', **given):
         with contextlib.redirect_stdout(io.StringIO()):
-            il.brom_backup(dev, gpt(table, guid), self.work)
+            il.brom_backup(dev, gpt(table, guid), self.work, **given)
+
+    def never(self):
+        """A reader that does not come back."""
+        raise OSError('no BROM device')
 
     def test_reads_and_keeps(self):
         dev = FakeDev()
@@ -766,17 +852,25 @@ class Brom(Base):
         self.assertEqual(dev.wrote, [])
 
     def test_goes_on_after_a_lost_connection(self):
-        with self.assertRaises(RuntimeError):
-            self.read(FakeDev(dies=9000))
-        self.assertIsNone(il.load_backup(self.work))
-        dev = FakeDev()
-        self.read(dev)
-        self.assertLess(dev.reads, 32768 - 6000)
-        self.assertTrue(il.load_backup(self.work))
+        """The reader stops answering: it is loaded again and the copy is finished, in this same run."""
+        again, said = [], io.StringIO()
+
+        def reattach():
+            again.append(1)
+            return FakeDev()
+
+        with contextlib.redirect_stdout(said):
+            il.brom_backup(FakeDev(dies=9000), gpt(il.LAYOUT), self.work, reattach=reattach)
+        self.assertEqual(len(again), 1)
+        self.assertEqual(il.hash_file(il.load_backup(self.work)), hashlib.sha256(STOCK).hexdigest())
+        self.assertIn('went on', said.getvalue())
+        # How far it had come is said against the whole partition, not against the chunk it was reading.
+        self.assertIn('of %d ' % il.LAYOUT['boot_a'][1], said.getvalue())
+        self.assertNotIn(' of 64 ', said.getvalue())
 
     def test_never_completed_from_another_echo(self):
-        with self.assertRaises(RuntimeError):
-            self.read(FakeDev(dies=9000))
+        with self.assertRaises(Fail):
+            self.read(FakeDev(dies=9000), reattach=self.never)
         with self.assertRaisesRegex(Fail, 'another Echo'):
             self.read(FakeDev(), guid=b'\2')
 
@@ -808,8 +902,8 @@ class Brom(Base):
             self.read(FakeDev())
 
     def test_a_copy_given_after_a_read_was_started(self):
-        with self.assertRaises(RuntimeError):
-            self.read(FakeDev(dies=9000))
+        with self.assertRaises(Fail):
+            self.read(FakeDev(dies=9000), reattach=self.never)
         with self.assertRaisesRegex(Fail, 'started over USB'):
             il.import_backup(self.work, self.dump)
 
@@ -821,6 +915,72 @@ class Brom(Base):
     def test_another_board(self):
         with self.assertRaisesRegex(Fail, 'not where'):
             self.read(FakeDev(), table=dict(il.LAYOUT, boot_a=(84993, 32768)))
+
+    def test_a_reader_that_will_not_load_again_uses_a_try(self):
+        """An error while loading the reader again is a try like any other: it cannot start the count over."""
+        tries, said = [], io.StringIO()
+
+        def reattach():
+            tries.append(1)
+            if len(tries) < 3:
+                raise OSError('no BROM device')
+            return FakeDev()
+
+        with contextlib.redirect_stdout(said):
+            il.brom_backup(FakeDev(dies=9000), gpt(il.LAYOUT), self.work, reattach=reattach)
+        self.assertEqual(len(tries), 3)
+        self.assertEqual(said.getvalue().count('did not load into the Echo again'), 2)
+        self.assertEqual(il.hash_file(il.load_backup(self.work)), hashlib.sha256(STOCK).hexdigest())
+
+    def test_a_run_that_keeps_dropping_stops(self):
+        """One budget for the whole read: a run that drops again and again ends instead of going on for hours."""
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            with self.assertRaisesRegex(Fail, 'Nothing was written to the Echo') as stop:
+                il.brom_backup(FakeDev(dies=9000), gpt(il.LAYOUT), self.work, reattach=self.never)
+        self.assertIn('stopped answering on USB %d times' % il.MAX_REATTACH, str(stop.exception))
+        self.assertEqual(said.getvalue().count('did not load into the Echo again'), il.MAX_REATTACH)
+
+    def test_another_echo_cannot_be_read_into_the_same_copy(self):
+        """The partition table is read again after a re-attach: two Echos cannot end up in one copy of boot_a."""
+        tables = [gpt(il.LAYOUT, b'\1'), gpt(il.LAYOUT, b'\2')]
+        kit = types.SimpleNamespace(read_gpt=lambda dev: tables.pop(0).read_gpt(dev))
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(Fail, 'another one answered'):
+                il.brom_backup(FakeDev(dies=9000), kit, self.work, reattach=lambda: FakeDev())
+
+    def test_the_echo_is_only_asked_to_reboot_when_it_is_alone_and_known(self):
+        """`fastboot reboot` goes to whatever is plugged in: only this Echo, on its own, is asked."""
+        class Fake:
+            def __init__(self, devices=1, lidar=True, answers=(0, ''), missing=False, unsure=False):
+                self.devices, self.lidar, self.answers, self.missing = devices, lidar, answers, missing
+                self.unsure, self.sent = unsure, []
+
+            def count(self):
+                if self.unsure:
+                    raise Fail('more than one fastboot device is on USB')
+                return self.devices
+
+            def is_lidar(self):
+                return self.lidar
+
+            def call(self, *args, **kwargs):
+                if self.missing:
+                    raise FileNotFoundError('fastboot')
+                self.sent.append(args)
+                return self.answers
+
+        alone = Fake()
+        self.assertTrue(il.brom_reboot(alone))
+        self.assertEqual(alone.sent, [('reboot',)])
+        for other in (Fake(devices=2), Fake(devices=0), Fake(lidar=False)):
+            self.assertFalse(il.brom_reboot(other))
+            self.assertEqual(other.sent, [])
+        # A fastboot that does not answer, one that is not there, and none at all are no reason to stop the run.
+        self.assertFalse(il.brom_reboot(Fake(answers=(1, 'no answer in 30 s'))))
+        self.assertFalse(il.brom_reboot(Fake(missing=True)))
+        self.assertFalse(il.brom_reboot(Fake(unsure=True)))  # it cannot be told apart, so it is not asked
+        self.assertFalse(il.brom_reboot(None))
 
     def kit(self):
         """The whole way: main, the kit's folder, its modules in a second Python."""

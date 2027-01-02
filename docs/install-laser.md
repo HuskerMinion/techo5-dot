@@ -47,12 +47,12 @@ that suits the parts you have. Our own and wfa001's print cap down, without supp
 
 Our own plug takes pogo pins:
 
-- [echo_4th_gen_plug.stl](../hardware/laser/echo_4th_gen_plug.stl) has the plug and a spacer that sets how far the
-  pins stick out.
+- [echo_4th_gen_plug.stl](../hardware/laser/echo_4th_gen_plug.stl) is the plug.
 - [echo_4th_gen_plug.scad](../hardware/laser/echo_4th_gen_plug.scad) is the OpenSCAD source, if a size needs
   changing.
 
-It takes three P100-J pogo pins. Lay the cap on the spacer and push the pins in until their tips touch the table.
+It takes three P100-J pogo pins. Push them in from the cap side until the tips stick out about 3 mm past the
+end of the plug.
 
 A plug by [wfa001](https://github.com/wfa001) takes ordinary jumper wires with male Dupont ends:
 

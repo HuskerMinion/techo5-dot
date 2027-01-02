@@ -32,7 +32,7 @@ wires in it.
 - Dupont plug: [echo_4th_gen_plug_dupont.stl](../hardware/laser/echo_4th_gen_plug_dupont.stl). It's made for metal
   pins 6.5 mm long, so measure yours first. If they differ, change `pin_len` in the
   [OpenSCAD file](../hardware/laser/echo_4th_gen_plug_dupont.scad).
-- Pogo plug: [echo_4th_gen_plug.stl](../hardware/laser/echo_4th_gen_plug.stl). It has the plug and a spacer.
+- Pogo plug: [echo_4th_gen_plug.stl](../hardware/laser/echo_4th_gen_plug.stl).
 
 Print it cap down, without supports. We printed ours in PETG with 0.2 mm layers. PLA should work
 fine too.
@@ -108,12 +108,16 @@ print.
 
 Keep solder and glue away from the spring tip. It has to move freely.
 
-Now set how far the pins stick out:
+Now set how far the pins stick out. The tips should be about 3 mm past the end of the plug. You can do that by
+eye or with a ruler.
+
+The pictures show a spacer that sets it for you. You don't need it, so it isn't in the print file. If you want one,
+set `part = "spacer"` in the [OpenSCAD file](../hardware/laser/echo_4th_gen_plug.scad).
 
 ![Cutaway of the plug on the spacer: the pins go in from the cap side until their tips touch the table](images/laser-usb/07-spacer-cutaway.png)
 
-1. Put the spacer on a table and lay the plug on it, cap up.
-2. Push each pin in from the cap side until its tip touches the table. D+ gets green, D− gets white, G gets black.
+1. Hold the plug cap up. With a spacer, lay the plug on it on a table.
+2. Push each pin in from the cap side until its tip is about 3 mm out, or touches the table with a spacer. D+ gets green, D− gets white, G gets black.
 3. If a pin slides, put a drop of glue where it enters the cap.
 
 ![The finished pogo plug](images/laser-usb/08-pogo-plug.png)

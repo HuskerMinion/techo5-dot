@@ -22,7 +22,7 @@ in January 2027. [install-pascal.md](install-pascal.md) says what goes where.
 |---|---|
 | SoC | MediaTek MT8516, four cores; the kernel's drivers are `mt8167`'s, its sound card is `mt8516-soc-pascal-card` |
 | Memory | 256 MB (about 232 MB seen by Linux, about 190 MB available with TECHO5 running) |
-| Storage | 512 MB raw NAND with 256 KiB erase blocks, UBI over it |
+| Storage | 512 MB raw SLC NAND (Micron MT29F4G08ABAFAH4) with 256 KiB erase blocks, UBI over it. There's no eMMC |
 | Kernel | Amazon's **4.4.22+, 32-bit**; no Bluetooth stack of its own |
 | Speaker | TI TLV320AIC32x4 codec (I2C `2-0018`) and an amplifier: a woofer and a tweeter, with the crossover in the codec |
 | Microphones | 7, on four TI TLV320AIC3101 converters (I2C `0-0018` to `0-001b`), 16 kHz |

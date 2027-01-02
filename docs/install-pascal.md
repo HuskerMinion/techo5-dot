@@ -299,7 +299,8 @@ This starts Fire OS and keeps TECHO5 in slot B:
 python3 tools/install-pascal.py --mt8167 ~/echo-mt8167-installer --select a
 ```
 
-Use `--select b` to come back to TECHO5. @@SELECT@@
+Use `--select b` to come back to TECHO5. I did both on mine. Fire OS came up
+at its setup prompt, and TECHO5 came back after it with its settings as they were.
 
 This puts slot B back as it was before TECHO5, from the copies in `backups/<serial>/`:
 
@@ -326,6 +327,8 @@ I haven't run `--restore` on a real Echo. It passes its offline tests.
 | It couldn't see how the first start went | That alone isn't a failure. Look for the Echo in Home Assistant in a few minutes. |
 | The ring spins blue and teal when you expected TECHO5 | Fire OS is starting. Unplug the Echo, and run the installer with `--select b`. |
 | No sound from the headphones | Try a plain pair, without a microphone or buttons. |
+| A restart hangs, and the Echo isn't back after two minutes | Unplug it and plug it in again. Mine did this once in 16 restarts, and I don't know why yet. |
+| `the rescue did not start (try 1 of 3)` | Nothing. It tries again by itself. |
 | TECHO5 doesn't start | Hold Action and plug in the power. Fastboot still works, so run the installer again, or go back to Fire OS. |
 
 Stuck on something else? Open an issue and paste what the installer said. Leave out your Wi-Fi password, the key, the

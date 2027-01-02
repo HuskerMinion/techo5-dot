@@ -48,7 +48,7 @@ I plan to support it for a long time. Keep your backups.
 | [Echo 2nd gen](#echo-2nd-gen) (2017) | XC56PY | `radar` | Working on several units | [install-radar.md](docs/install-radar.md) |
 | [Echo Dot 3rd gen, 2018](#echo-dot-3rd-gen) | D9N29T | `donut` | Working on several units | [install-donut.md](docs/install-donut.md) |
 | [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on ten units; Bluetooth audio since dot-v1.0.114 | [install-crumpet.md](docs/install-crumpet.md) |
-| [Echo 3rd gen](#echo-3rd-gen) (2019) | R9P2A5 | `pascal` | New, run on one unit; needs a release newer than dot-v1.0.122 | [install-pascal.md](docs/install-pascal.md) |
+| [Echo 3rd gen](#echo-3rd-gen) (2019) | R9P2A5 | `pascal` | New, run on one unit; needs dot-v1.0.123 or later | [install-pascal.md](docs/install-pascal.md) |
 | [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on several units | [install-cupcake.md](docs/install-cupcake.md) |
 | [Echo Plus 2nd gen](#echo-plus-2nd-gen) (2018) | L9D29R | `lidar` | New, run on two units | [install-lidar.md](docs/install-lidar.md) |
 | [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on several units | [install-brownie.md](docs/install-brownie.md) |
@@ -189,7 +189,7 @@ Details are in [docs/install-crumpet.md](docs/install-crumpet.md) and [docs/hard
 
 <img src="images/pascal.png" alt="PASCAL" width="90" align="right">
 
-The small round tower from 2019, model R9P2A5 (`pascal`). It has the 2019 Dot 3's chip, kernel and storage, with seven microphones and a woofer and tweeter. It runs the Dot 3's root filesystem with its own daemon (`arm-pascal`). New, run on one unit. It needs a release newer than dot-v1.0.122.
+The small round tower from 2019, model R9P2A5 (`pascal`). It has the 2019 Dot 3's chip, kernel and storage, with seven microphones and a woofer and tweeter. It runs the Dot 3's root filesystem with its own daemon (`arm-pascal`). New, run on one unit. It needs dot-v1.0.123 or later.
 
 What works:
 

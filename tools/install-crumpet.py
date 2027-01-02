@@ -76,6 +76,8 @@ BOARD_MARK = 'etc/techo5/boards/' + BOARD
 # The rescue system gives every unit this serial number.
 RESCUE_SERIAL = '0123456789ABCDEF'
 RESCUE_IMAGE = 'crumpet-recovery'
+# Whether the rescue may be the one that mounts nothing. install-pascal.py, which runs this script's code, takes either.
+READONLY_TOO = False
 
 # The flash, as every unit seen has it. A boot slot is used up to BOOT_BYTES whatever size its partition is.
 ERASE, BOOT_BYTES = 262144, 15990784
@@ -127,7 +129,7 @@ def unlock_tools(folder):
              'unlocked with' % (folder, RESCUE_IMAGE))
     with open(about, encoding='utf-8-sig') as f:
         about = json.load(f)
-    if (about.get('board'), bool(about.get('readonly'))) != (BOARD, False) or about.get('persistent_operations'):
+    if about.get('board') != BOARD or about.get('readonly') and not READONLY_TOO or about.get('persistent_operations'):
         fail('%s is not the rescue system for this Dot (%s)' % (image, about.get('variant') or 'it does not say what it is'))
     if about.get('bundle_sha256') != hash_file(image):
         fail('%s is not the file its .json describes' % image)
@@ -358,7 +360,7 @@ def enter_rescue(a, u, image, enter, python):
              % ' '.join(what[:1]))
     if len(what) != 4 or what[3] != '0':
         fail('the rescue system is not one this script knows (%s); nothing was written' % ' '.join(what))
-    if what[2] != '0':
+    if what[2] != '0' and not READONLY_TOO:
         fail('the Dot is in the read-only rescue: unplug it and run this again, so that it starts the other one')
     note('the rescue system is running from the Dot\'s memory; nothing has been written')
 
@@ -1235,7 +1237,7 @@ def main():
 
     boot = 'boot_' + slot
     step("this Dot's boot image")
-    image_file = os.path.join(folder, 'techo5-crumpet-%s.img' % boot)
+    image_file = os.path.join(folder, 'techo5-%s-%s.img' % (BOARD, boot))
     build_boot_image(boot_a, inputs, a.mt8167, version, image_file, a.any_packages)
     if a.dry_run:
         print('\nDry run: checks, copies and boot image done, and nothing written on the Dot. Unplug it and plug it in '

@@ -10,7 +10,8 @@
 # The Echo Dot 3 of 2019 (crumpet) is the same Dot with a 32-bit kernel and raw NAND in place of the eMMC, and
 # boots here too. Its ramdisk (init-crumpet) says which it is and hands /data and /store over mounted: one
 # UBIFS volume of TECHO5's own, Fire OS's system_b. It has no MISC to write to, so the try count is a file
-# in the store, and Fire OS's system is a SquashFS UBI volume.
+# in the store, and Fire OS's system is a SquashFS UBI volume. The Echo 3rd gen (pascal) has that Dot's storage and
+# the same ramdisk, so CRUMPET is set on it too, and PASCAL beside it where its hardware differs.
 BB=/bin/busybox.static
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
@@ -71,7 +72,11 @@ SLOT=$($BB cat /run/techo5/slot 2>/dev/null)
 # /run/techo5/inplace and without it never stages one. Taken out of the slot as they are read: they live on
 # the slot's own disk under the tmpfs, where a later boot by another ramdisk must not find them.
 CRUMPET=
-[ "$($BB cat /run/techo5/board 2>/dev/null)" = crumpet ] && CRUMPET=1
+PASCAL=
+case "$($BB cat /run/techo5/board 2>/dev/null)" in
+	crumpet) CRUMPET=1 ;;
+	pascal) CRUMPET=1; PASCAL=1 ;;
+esac
 INPLACE=$($BB cat /run/techo5/inplace 2>/dev/null)
 $BB rm -f /run/techo5/board /run/techo5/inplace
 # 0755, not the 1777 a tmpfs gets without a mode: root's scripts and the daemon use fixed names in
@@ -114,12 +119,13 @@ $BB mdev -s
 echo 7 4 1 7 > /proc/sys/kernel/printk
 
 say() { echo "techo5-donut boot: $*"; }
-say "slot $($BB cat /run/techo5/slot 2>/dev/null) release $($BB cat /etc/techo5-release 2>/dev/null)${CRUMPET:+ on crumpet}"
+say "slot $($BB cat /run/techo5/slot 2>/dev/null) release $($BB cat /etc/techo5-release 2>/dev/null)$([ -n "$PASCAL" ] && echo " on pascal" || echo "${CRUMPET:+ on crumpet}")"
 
 # The 2019 Dot 3's mute latch reports its state on GPIO 108 (the kernel's gpio-privacy driver). Started from
 # flash, that pin has the chip's pull-up on, which the latch cannot pull down: the button cuts the microphones
 # and lights its own LED, but the kernel, and so the daemon, never hears of it. Off, the pin follows the latch.
-if [ -n "$CRUMPET" ]; then
+# The Echo 3rd gen's latch is on another pin (GPIO 18, active high), so this is not for it.
+if [ -n "$CRUMPET" ] && [ -z "$PASCAL" ]; then
 	PINS=/sys/devices/platform/soc/1000b000.pinctrl/mt_gpio
 	{ echo "pullen 108 0" > $PINS; } 2>/dev/null || say "mute: GPIO 108's pull-up is still on"
 fi
@@ -407,11 +413,16 @@ adopt_vendor_wake() {
 	fi
 }
 AA=$S/audio-algorithms
+# The Echo 3rd gen's woofer and tweeter are split by filters in its codec, which are in Fire OS's mixer_paths.xml.
+# Without them echod keeps the speaker muted (paths_pascal.go).
+MX=$S/mixer_paths.xml
 need_aa=
 need_vw=
+need_mx=
 [ -d $S ] && [ ! -e $AA/AFE.cfg ] && need_aa=1
 [ -d $S ] && [ -e $S/vendor-wake.on ] && need_vw=1
-if [ -n "$need_aa" ] || [ -n "$need_vw" ]; then
+[ -n "$PASCAL" ] && [ -d $S ] && [ ! -s $MX ] && need_mx=1
+if [ -n "$need_aa" ] || [ -n "$need_vw" ] || [ -n "$need_mx" ]; then
 	if [ -n "$need_aa" ]; then
 		$BB rm -rf $AA.new
 		$BB mkdir -p $AA.new
@@ -419,6 +430,16 @@ if [ -n "$need_aa" ] || [ -n "$need_vw" ]; then
 	if mount_system; then
 		[ -n "$need_aa" ] && $BB cp /android/system/vendor/etc/audio-algorithms/* $AA.new/ 2>/dev/null
 		[ -n "$need_vw" ] && adopt_vendor_wake /android/system
+		if [ -n "$need_mx" ]; then
+			if $BB cp /android/system/vendor/etc/mixer_paths.xml $MX.new 2>/dev/null && [ -s $MX.new ]; then
+				$BB mv $MX.new $MX
+				$BB sync
+				say "speaker crossover adopted from $SYSNAME"
+			else
+				$BB rm -f $MX.new
+				say "no speaker crossover on $SYSNAME: the speaker stays muted"
+			fi
+		fi
 		umount_system
 	elif [ -n "$need_vw" ]; then
 		say "vendor-wake: $SYSNAME would not mount"

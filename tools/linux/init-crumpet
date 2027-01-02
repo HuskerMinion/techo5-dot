@@ -1,5 +1,5 @@
 #!/bin/busybox.static sh
-# TECHO5 Echo Dot 3rd gen, 2019 (crumpet) initramfs init: boot a root filesystem slot from the store, or
+# TECHO5 Echo Dot 3rd gen, 2019 (crumpet) and Echo 3rd gen (pascal) initramfs init: boot a root filesystem slot from the store, or
 # stay up as the rescue environment: a root shell over USB, a log in the store's volume, Wi-Fi on the
 # network TECHO5 has saved, and SSH with the keys saved there. Rescue is what it does when there is no
 # store or slot, a slot is broken, five slot boots in a row never became healthy, or `slotctl rescue`
@@ -10,6 +10,10 @@
 # the Android boot image in boot_b, which the loader echo-mt8167-installer puts on the unit boots when
 # misc names slot B. The kernel is the unit's own; a stub in front of it blanks skip_initramfs, root= and
 # dm= on the command line so that this ramdisk runs (build-crumpet-image.py). Fire OS stays in slot A.
+#
+# The Echo 3rd gen (pascal) has the same SoC, kernel source, NAND and partitions, so it starts the same way;
+# its speaker, microphones and ring are the daemon's business. Which of the two this is comes from the factory's
+# product id.
 #
 # The loader reads which slot to boot from misc and never falls back to the other by itself, so a boot
 # that fails here has to end in this rescue environment. Whatever happens, the Action button held at
@@ -46,8 +50,17 @@ exec > /dev/kmsg 2>&1
 $BB mdev -s
 echo 7 4 1 7 > /proc/sys/kernel/printk
 
+BOARD=crumpet
+PRODUCT="Echo Dot 3 2019 Linux"
+case "$($BB tr -d '\000 \n' 2>/dev/null < /proc/idme/device_type_id)" in
+	A3FX4UWTP28V1P) BOARD=pascal ;;
+	# No product id: started from RAM, where the loader adds none. The device tree names the board too.
+	"") $BB grep -q amzn,pascal /proc/device-tree/compatible 2>/dev/null && BOARD=pascal ;;
+esac
+[ $BOARD = pascal ] && PRODUCT="Echo 3 Linux"
+
 LOGDIR=/tmp
-say() { echo "techo5-crumpet: $*"; echo "$($BB cut -d' ' -f1 /proc/uptime) $*" >> $LOGDIR/first-boot.log 2>/dev/null; }
+say() { echo "techo5-$BOARD: $*"; echo "$($BB cut -d' ' -f1 /proc/uptime) $*" >> $LOGDIR/first-boot.log 2>/dev/null; }
 
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
@@ -189,7 +202,7 @@ boot_slot() {
 	echo "$slot" > /newroot/run/techo5/slot
 	# The root filesystem is the Dot 3's (rootfs-donut): this tells its boot.sh that storage is this
 	# unit's, with /data and /store mounted already.
-	echo crumpet > /newroot/run/techo5/board
+	echo $BOARD > /newroot/run/techo5/board
 	# Tells the daemon's updater this ramdisk finishes an in-place update (slotctl inplace-apply, above).
 	echo 1 > /newroot/run/techo5/inplace
 	$BB mount --bind $STOREDIR /newroot/store || { say "bind of the store failed"; $BB umount /newroot; return 1; }
@@ -202,7 +215,7 @@ boot_slot() {
 		$BB grep -q " /$m " /proc/mounts && $BB mount --move /$m /newroot/$m
 	done
 	exec $BB switch_root /newroot /sbin/init
-	echo "techo5-crumpet: switch_root failed" > /newroot/dev/kmsg
+	echo "techo5-$BOARD: switch_root failed" > /newroot/dev/kmsg
 	return 1
 }
 
@@ -232,7 +245,7 @@ usb_console() {
 	echo 1d6b > $g/idVendor 2>/dev/null
 	echo 0104 > $g/idProduct 2>/dev/null
 	echo "TECHO5" > $g/iManufacturer 2>/dev/null
-	echo "Echo Dot 3 2019 Linux" > $g/iProduct 2>/dev/null
+	echo "$PRODUCT" > $g/iProduct 2>/dev/null
 	sn=$($BB tr -d '\000 \n' < /proc/idme/serial 2>/dev/null)
 	[ -n "$sn" ] && echo "$sn" > $g/iSerial 2>/dev/null
 	echo 1 > $g/f_acm/instances 2>/dev/null

@@ -132,7 +132,7 @@ class Scripts(unittest.TestCase):
         self.assertIn('in-place install done', s)
 
     def test_boot_sh_reads_the_ramdisks_flags_before_run_is_hidden(self):
-        self.assertIn('echo crumpet > /newroot/run/techo5/board', self.init)
+        self.assertIn('echo $BOARD > /newroot/run/techo5/board', self.init)
         self.assertIn('echo 1 > /newroot/run/techo5/inplace', self.init)
         s = self.boot_sh
         mount = s.index('mount -t tmpfs -o mode=0755 tmpfs /run')
@@ -140,11 +140,33 @@ class Scripts(unittest.TestCase):
             self.assertLess(s.index(flag), mount, flag)
         self.assertGreater(s.index('> /run/techo5/inplace'), mount)
 
+    @unittest.skipIf(os.name == 'nt', 'needs a POSIX shell')
+    def test_the_echo_3rd_gen_is_told_by_its_product_id(self):
+        part = self.init[self.init.index('BOARD=crumpet'):self.init.index('LOGDIR=/tmp')]
+        read = self.boot_sh[self.boot_sh.index('CRUMPET=\nPASCAL='):self.boot_sh.index('INPLACE=$(')]
+        with tempfile.TemporaryDirectory() as t:
+            for got, tree, board, flags in ((b'A3FX4UWTP28V1P\0', b'', 'pascal', '1 1'),
+                                            (b'A1RABVCI4QCIKC \0', b'', 'crumpet', '1 '),
+                                            (None, b'amzn,pascal-pvt\0amzn,pascal\0', 'pascal', '1 1'),
+                                            (None, b'amzn,crumpet\0', 'crumpet', '1 ')):
+                ident, mark, dt = os.path.join(t, 'id'), os.path.join(t, 'board'), os.path.join(t, 'compatible')
+                with open(dt, 'wb') as f:
+                    f.write(tree)
+                if got is not None:
+                    with open(ident, 'wb') as f:
+                        f.write(got)
+                elif os.path.exists(ident):
+                    os.remove(ident)
+                script = ('BB=\n' + part.replace('/proc/idme/device_type_id', ident).replace('/proc/device-tree/compatible', dt) + 'echo $BOARD > %s\n' % mark
+                          + read.replace('/run/techo5/board', mark) + 'echo "$BOARD|$CRUMPET $PASCAL"\n')
+                r = subprocess.run(['sh', '-c', script], capture_output=True, text=True)
+                self.assertEqual(r.stdout.strip('\n'), '%s|%s' % (board, flags), r.stderr)
+
     def test_the_mute_latch_is_heard(self):
         s = self.boot_sh
         pull = s.index('echo "pullen 108 0"')
-        self.assertLess(s.rindex('if [ -n "$CRUMPET" ]', 0, pull), pull)
-        self.assertNotIn('\nfi\n', s[s.rindex('if [ -n "$CRUMPET" ]', 0, pull):pull])
+        only = s.rindex('if [ -n "$CRUMPET" ] && [ -z "$PASCAL" ]', 0, pull)
+        self.assertNotIn('\nfi\n', s[only:pull])
         self.assertLess(s.index('mount -t sysfs'), pull)
 
     def test_rescue_finds_the_wpa_supplicant_boot_sh_keeps(self):

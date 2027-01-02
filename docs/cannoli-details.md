@@ -123,8 +123,6 @@ from Homebrew. This is what was different:
   `Backup read failed or was truncated` or `ERROR: Cannoli ADB operation failed`). It came right every time: power-cycle
   the Dot, which comes back in the rescue system, run `adb kill-server` and `adb start-server`, then start the unlock
   again. It carries on from where the Dot is.
-- Holding each adb read still for a moment and then letting it go, over and over (`kill -STOP` and `kill -CONT` on the
-  client), let the back-ups read without a stop.
 - If adb shows `unauthorized` some minutes after it showed `device`, run `adb kill-server` and `adb start-server`.
 
 After `cannoli-boot-default.py --reboot`, the script may say it timed out even though the Dot started TECHO5 fine.

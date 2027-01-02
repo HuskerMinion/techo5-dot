@@ -246,5 +246,14 @@ ic.wait_for = lambda what, *args, **kw: _wait_for(words(what), *args, **kw)
 ic.print = lambda *args, **kw: print(*(words(x) for x in args), **kw)
 
 
+def main():
+    try:
+        return ic.main()
+    finally:
+        # The Echo's loader is Amazon's, and only the boot image needs it: no copy stays, however a run ends.
+        if Run.lk and os.path.exists(Run.lk):
+            os.remove(Run.lk)
+
+
 if __name__ == '__main__':
-    run_main(ic.main)
+    run_main(main)

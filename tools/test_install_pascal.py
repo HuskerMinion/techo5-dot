@@ -169,11 +169,11 @@ class Install(unittest.TestCase):
 
     def test_it_speaks_of_an_echo(self):
         self.echo()
-        out, stopped = self.run_installer('--force', name="Mia's Dot")
+        out, stopped = self.run_installer('--force', name='Office Dot')
         self.assertIsNone(stopped, out)
-        self.assertIn("finds 'Mia's Dot'", out)
-        self.assertNotRegex(out.replace("Mia's Dot", ''), r'\bDot')
-        self.assertEqual(read(os.path.join(os.environ['FAKE_DOT'], 'volume_b/misc/echolocal/name')), b"Mia's Dot")
+        self.assertIn("finds 'Office Dot'", out)
+        self.assertNotRegex(out.replace('Office Dot', ''), r'\bDot')
+        self.assertEqual(read(os.path.join(os.environ['FAKE_DOT'], 'volume_b/misc/echolocal/name')), b'Office Dot')
 
     def test_a_dry_run_writes_nothing(self):
         d = self.echo()

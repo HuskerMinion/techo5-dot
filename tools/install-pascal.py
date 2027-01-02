@@ -69,7 +69,7 @@ class Run:
 # ------------------------------------------------------------------------------------------ what it says
 
 WORDS = (('an Echo Dot 3rd gen of 2019 without a clock', 'an Echo 3rd gen'), ('the 2019 refresh', 'the Echo 3rd gen'),
-         ('TECHO5 Dot ', 'TECHO5 '), ('Echo Dot', 'Echo'))
+         ('--board donut', '--board pascal'), ('TECHO5 Dot ', 'TECHO5 '), ('Echo Dot', 'Echo'))
 
 
 def words(text):

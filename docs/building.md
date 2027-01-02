@@ -542,12 +542,12 @@ A PowerShell script for the maintainer's Windows machine. A real release (not `-
 `-ThirdPartySources`, the archive from TECHO5's `tools/linux/third-party-sources.sh`, published as
 `techo5-third-party-sources.tar.gz`. The root filesystem asset is named
 `techo5-dot-rootfs-<version>.tar.gz`. The script builds the daemon from the TECHO5
-checkout, `btbridge`, `wmtup` and both root filesystems (the Dot 2's and the Echo Dot 3rd gen's), and
+checkout, `btbridge`, `wmtup` and the root filesystems (the Echo 3rd gen's among them), and
 publishes the kernels, the rescue packages and the Echo Dot 3rd gen's module source with them. The manifest names all of them, with their sha256 and size, and is signed with
 `TECHO5_SIGN_KEY`: that signature is the installer's only check on what it downloads. `SHA256SUMS` is
 published too, for checking a file by hand; nothing signs it, so no installer reads it.
 
-For the Echo Dot 4th and 5th gen, and for the Echo Dot 3rd gen (its 2019 refresh updates from it), the script also
+For the Echo Dot 4th and 5th gen, the Echo 3rd gen, and the Echo Dot 3rd gen (its 2019 refresh updates from it), the script also
 runs TECHO5's `cmd/mkpack` on their root filesystems and
 publishes `techo5-<board>-files-<version>.pack` and `.idx.gz` beside each tarball: every file compressed
 alone, and the index naming them. A unit with the delta client downloads only the files it does not

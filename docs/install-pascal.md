@@ -38,6 +38,7 @@ You'll watch the ring a lot, so here's what it means.
 | Solid blue that stays | Fastboot, and the Echo is waiting for USB. |
 | Green | Fastboot, and USB is connected. Let go of the Action button. |
 | Spinning blue and teal | Fire OS is starting. |
+| Orange after a reset, or after `--select a` | Fire OS is waiting to be set up. Leave it. |
 | Pulsing orange or yellow | TECHO5 is running and hasn't been set up yet. |
 | Red | The microphones are muted. |
 
@@ -188,6 +189,14 @@ If it says `RAM recovery does not yet support this device/LK build`, stop here. 
 Echo's loader, `6f7225e-20230407_015438`. Mine had it with Fire OS build 8888, the newest at the time. An Echo with an
 older Fire OS has to take Amazon's update first. Then do steps 3 to 5 again.
 
+Before you go on, open `device-report.txt` in the backup folder and find these two lines:
+
+- `lk_a == lk_b:` has to say `True`. If it says `False`, stop here and don't unlock. The Echo has two different loaders,
+  and TECHO5's installer refuses that. An Amazon update changes only one slot, so this can happen after one. I don't
+  have a tested way around it yet.
+- `active_slot:` says which slot Fire OS starts from. If it's `b`, step 7 will stop. See
+  [If something goes wrong](#if-something-goes-wrong).
+
 ## Step 6: Unlock it
 
 **This is the riskiest step.** It changes the Echo's partition table. If the power goes out while it's being written, the
@@ -200,9 +209,10 @@ Echo may never start again.
 1. Start fastboot as in step 4 when it asks, and press Enter.
 2. It offers another backup. You have one, so type `N`.
 3. It says what it will do. Type `YES`.
-4. Wait for `Bootchain patch is installed and verified`. The Echo turns itself off.
+4. Wait for `Bootchain patch is installed and verified`. The Echo turns itself off. The tool says to plug it in again, but
+   go on to step 7 instead.
 
-Leave out `--no-block-ota` and the tool stops, because its update blocker doesn't work on this Echo.
+Keep `--no-block-ota`. Without it the tool offers to block updates, and that blocker doesn't work on this Echo.
 
 **Never flash or erase a boot slot from fastboot after this.** The bigger boot slots lie over other partitions the Echo
 needs.
@@ -287,7 +297,7 @@ Updates come through Home Assistant, and only the files that changed are downloa
 download and about 90 seconds. The version before stays in the other slot, and **Roll back** returns to it.
 
 TECHO5 takes about 49 MB of the 124 MB it has. An update adds 23 to 27 MB, because the two versions share most files.
-If an update is refused for lack of room, do what the [2019 Dot's guide](install-crumpet.md#room-for-updates) says.
+If an update is refused for lack of room, do what the [2019 Dot's guide](install-crumpet.md#if-an-update-is-refused-for-lack-of-room) says.
 
 ## Going back to Fire OS
 
@@ -323,7 +333,14 @@ I haven't run `--restore` on a real Echo. It passes its offline tests.
 | `Pascal (Echo 3rd Gen) supports Mode 0 ... only` | Use the two commands in steps 5 and 6 as they are. The tool's menu offers things this Echo can't do. |
 | `this needs a version of echo-mt8167-installer that supports the Echo 3rd gen` | `--mt8167` points at another copy of the tool. Use the folder you built in [step 1](#build-the-unlock-tool). |
 | `echo-mt8167-installer's unlock is not on this Echo` | Do step 6 first. An Amazon update can take the unlock off too. |
-| `was not made for this Echo` | That TECHO5 release has no files for this Echo. You need one newer than dot-v1.0.122. |
+| `has no root filesystem for arm-pascal` | That TECHO5 release has no files for this Echo. You need one newer than dot-v1.0.122. |
+| `was not made for this Echo` | The file you gave with `--rootfs` is for another device. Build it with `--board pascal`. |
+| `this Echo's two loaders are not the same one` | Nothing was written. I don't have a tested way around this yet. Please open an issue. |
+| `this Echo starts Fire OS from slot B` | Nothing was written. Run the installer with `--select a`, and check that Fire OS starts. Keep it off your Wi-Fi. Then do step 7 again. |
+| `misc does not say which slot starts` | The same: `--select a` first. |
+| `has no pascal-recovery-ro.bin` | The unlock tool makes that file in step 5. Use the folder you did step 5 with. |
+| `is echo-mt8167-installer's source` | You gave `echo-mt8167-source`. Use `~/echo-mt8167-installer`. Don't get the zip from the Releases page, because it doesn't support this Echo yet. |
+| `No module named 'keystone'` | Run `~/echo-mt8167-installer/.venv/bin/pip install pyusb`, then run the installer again. |
 | It couldn't see how the first start went | That alone isn't a failure. Look for the Echo in Home Assistant in a few minutes. |
 | The ring spins blue and teal when you expected TECHO5 | Fire OS is starting. Unplug the Echo, and run the installer with `--select b`. |
 | No sound from the headphones | Try a plain pair, without a microphone or buttons. |

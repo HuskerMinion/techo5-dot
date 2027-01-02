@@ -76,6 +76,8 @@ BOARD_MARK = 'etc/techo5/boards/' + BOARD
 # The rescue system gives every unit this serial number.
 RESCUE_SERIAL = '0123456789ABCDEF'
 RESCUE_IMAGE = 'crumpet-recovery'
+# Whose root filesystem a release has for this Dot (dotimage.ROOTFS_KEYS): the Dot 3's, which this board runs too.
+RELEASE_BOARD = 'donut'
 # Whether the rescue may be the one that mounts nothing. install-pascal.py, which runs this script's code, takes either.
 READONLY_TOO = False
 
@@ -203,7 +205,7 @@ def get_release(a):
         made_for_this_dot(a.rootfs, a.rootfs)
         note('your own root filesystem and inputs; no release is fetched')
         return a.rootfs, a.inputs, None
-    rel = DotRelease(a.work, a.release, 'donut')  # the Dot 3's: this board runs the same root filesystem
+    rel = DotRelease(a.work, a.release, RELEASE_BOARD)
     rootfs = a.rootfs or rel.rootfs
     made_for_this_dot(rootfs, a.rootfs or 'release %s' % rel.version)
     note('TECHO5 Dot %s: root filesystem and rescue packages checked' % rel.version)

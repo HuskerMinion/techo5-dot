@@ -235,6 +235,7 @@ def _telling(function):
 
 ic.__doc__ = __doc__
 ic.BOARD, ic.BOARD_MARK, ic.RESCUE_IMAGE, ic.READONLY_TOO = BOARD, 'etc/techo5/boards/' + BOARD, BOARD + '-recovery-ro', True
+ic.RELEASE_BOARD = BOARD
 ic.Rescue, ic.Flash, ic.ask_name = Rescue, Flash, ask_name
 ic.unlock_tools, ic.build_boot_image, ic.is_techo5_boot = unlock_tools, build_boot_image, is_techo5_boot
 ic.argparse = types.SimpleNamespace(ArgumentParser=Parser, RawDescriptionHelpFormatter=argparse.RawDescriptionHelpFormatter)

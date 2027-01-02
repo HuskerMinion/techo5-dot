@@ -1,6 +1,6 @@
 #!/bin/busybox.static sh
-# TECHO5 Echo Dot 3rd gen, 2019 (crumpet) and Echo 3rd gen (pascal) initramfs init: boot a root filesystem slot from the store, or
-# stay up as the rescue environment: a root shell over USB, a log in the store's volume, Wi-Fi on the
+# TECHO5 Echo Dot 3rd gen, 2019 (crumpet) and Echo 3rd gen (pascal) initramfs init: boot a root filesystem slot
+# from the store, or stay up as the rescue environment: a root shell over USB, a log in the store's volume, Wi-Fi on the
 # network TECHO5 has saved, and SSH with the keys saved there. Rescue is what it does when there is no
 # store or slot, a slot is broken, five slot boots in a row never became healthy, or `slotctl rescue`
 # asked for it.

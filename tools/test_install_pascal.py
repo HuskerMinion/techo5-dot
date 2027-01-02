@@ -15,12 +15,14 @@ import re
 import struct
 import sys
 import tempfile
+import types
 import unittest
 import zlib
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import dotimage  # noqa: E402
 import techo5lib  # noqa: E402
 
 
@@ -226,6 +228,28 @@ class Install(unittest.TestCase):
 
     def test_a_release_without_this_echo(self):
         self.refused(self.echo(), '--rootfs', tc.rootfs(self.tmp + '/other.tgz'), says='not made for this Echo.*supports the Echo 3rd gen')
+
+    def test_it_takes_its_own_files_from_a_release(self):
+        # The Dot 3's has another daemon: a release gives this Echo arm-pascal, and one without it is refused.
+        asked = []
+
+        class Release:
+            version, rel, alpine = 'v1.0.123', types.SimpleNamespace(dir=self.tmp + '/rel'), self.tmp + '/alpine.tgz'
+
+            def __init__(rel, work, tag, board):
+                asked.append(board)
+                rel.rootfs = self.rootfs
+        os.makedirs(self.tmp + '/rel')
+        write(self.tmp + '/alpine.tgz', b'alpine')
+        a = types.SimpleNamespace(rootfs=None, inputs=None, work=self.tmp, release='latest')
+        with mock.patch.object(ic, 'DotRelease', Release), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ic.get_release(a), (self.rootfs, self.tmp + '/rel', 'v1.0.123'))
+        self.assertEqual(asked, ['pascal'])
+        self.assertEqual(dotimage.ROOTFS_KEYS['pascal'], 'arm-pascal')
+        self.assertEqual(dotimage.ROOTFS_KEYS[tc.ic.RELEASE_BOARD], 'arm-donut')
+        # The installer of the Dot 2 and Dot 3 never takes this Echo for one of its own.
+        self.assertFalse(dotimage.donut_platform('pascal'))
+        self.assertNotIn('pascal', dotimage.BOARD_TYPE_IDS.values())
 
     def test_an_unlock_tool_without_this_echo(self):
         d = self.echo()

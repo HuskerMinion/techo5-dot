@@ -328,6 +328,7 @@ if [ -d $g ]; then
 	case "$($BB tr -d '\000 ' < /proc/idme/device_type_id 2>/dev/null)" in
 	A1JJ0KFC4ZPNJ3) echo "Echo Input Linux" > $g/iProduct 2>/dev/null ;;
 	A1RABVCI4QCIKC) echo "Echo Dot 3 2019 Linux" > $g/iProduct 2>/dev/null ;;
+	A3FX4UWTP28V1P) echo "Echo 3 Linux" > $g/iProduct 2>/dev/null ;;
 	*) echo "Echo Dot 3 Linux" > $g/iProduct 2>/dev/null ;;
 	esac
 	sn=$($BB sed -n 's/.*androidboot.serialno=\([^ ]*\).*/\1/p' /proc/cmdline)

@@ -2,7 +2,8 @@
 # techo5-vendor-wake-adopt [--locales en-US,en-GB] [--words COMPUTER,ECHO]: adopt Amazon's Pryon wake-word
 # engine and Alexa models from Fire OS's active A/B system partition on the Echo Dot
 # 3rd gen (donut) and Echo Input (cupcake) into /store/techo5/vendor-wake, on demand. The Echo Dot 3rd
-# gen of 2019 (crumpet) has it in a UBI volume instead, system_a (SquashFS through ubiblock).
+# gen of 2019 (crumpet) and the Echo 3rd gen (pascal) have it in a UBI volume instead, system_a (SquashFS through
+# ubiblock).
 #
 # Run as root by echod when the owner picks Amazon's wake word engine, so adoption
 # happens immediately without waiting for a reboot. Also touches vendor-wake.on so
@@ -187,8 +188,12 @@ done
 
 UBI_VOL=
 MADE_BLK=
-if [ "$(bb tr -d '\000 ' < /proc/idme/device_type_id 2>/dev/null)" = A1RABVCI4QCIKC ]; then
-	# The 2019 Dot 3: Fire OS stays in slot A, and TECHO5's own files are where slot B's system was.
+NAND=
+case "$(bb tr -d '\000 ' < /proc/idme/device_type_id 2>/dev/null)" in
+A1RABVCI4QCIKC | A3FX4UWTP28V1P) NAND=1 ;;
+esac
+if [ -n "$NAND" ]; then
+	# The 2019 Dot 3 and the Echo 3rd gen: Fire OS stays in slot A, and TECHO5's own files are where slot B's system was.
 	UBI_VOL=$(ubivol system_a) || { echo "no Fire OS system on this unit" >&2; exit 5; }
 	[ -e "/dev/$UBI_VOL" ] || bb mdev -s
 	SYSTEM=/dev/ubiblock${UBI_VOL#ubi}
@@ -210,7 +215,8 @@ else
 	[ -b "$SYSTEM" ] || bb mknod -m 600 "$SYSTEM" b 179 "$SYSNUM" 2>/dev/null || true
 fi
 
-# mount_fireos: Fire OS's system at MNT, read-only: ext4 on the eMMC, SquashFS on the 2019 Dot 3's NAND.
+# mount_fireos: Fire OS's system at MNT, read-only: ext4 on the eMMC, SquashFS on the NAND of the 2019 Dot 3
+# and the Echo 3rd gen.
 mount_fireos() {
 	if [ -n "$UBI_VOL" ]; then
 		bb mount -t squashfs -o ro,nosuid,nodev,noexec "$SYSTEM" "$MNT" 2>/dev/null

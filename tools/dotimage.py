@@ -60,8 +60,10 @@ BOARD_NAMES = {
 DONUT_BOARDS = ('donut', 'cupcake')
 # Each board's root filesystem key in a release's manifest: the Echo Dot 3rd gen (donut) has its own
 # daemon (echod built with -tags dot,donut) and boot scripts (tools/linux/rootfs-donut), and the Echo
-# Input takes the same.
-ROOTFS_KEYS = {'biscuit': 'arm-dot', 'radar': 'arm-dot', 'donut': 'arm-donut', 'cupcake': 'arm-donut'}
+# Input takes the same. The Echo 3rd gen's (pascal) is the Dot 3's with a daemon of its own (-tags dot,donut,pascal); only
+# install-pascal.py asks for it, so the board is in none of the lists install-dot.py and update-boot.py go by.
+ROOTFS_KEYS = {'biscuit': 'arm-dot', 'radar': 'arm-dot', 'donut': 'arm-donut', 'cupcake': 'arm-donut',
+               'pascal': 'arm-pascal'}
 # The partitions the Dot 3's boot scripts (tools/linux/init-donut, rootfs-donut/etc/techo5/boot.sh,
 # update-boot.py) reach by number, since the initramfs has no by-name links. A unit whose partition
 # table puts any of them elsewhere must not get the image: it would write the bootloader message and the
@@ -155,7 +157,7 @@ class DotRelease:
         self.version = rel.version
         self.board = board
         self.rootfs = rel.rootfs(ROOTFS_KEYS[board])
-        donut = donut_platform(board)
+        donut = donut_platform(board) or board == 'pascal'
         self.kernel = rel.asset(KERNEL_ASSET) if not donut else None
         self.apks = os.path.join(rel.dir, 'apks-dot')
         tar_extract_all(rel.asset(APKS_ASSET), self.apks)

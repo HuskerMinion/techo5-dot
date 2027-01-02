@@ -189,7 +189,7 @@ Details are in [docs/install-crumpet.md](docs/install-crumpet.md) and [docs/hard
 
 <img src="images/pascal.png" alt="PASCAL" width="90" align="right">
 
-The round 2019 model R9P2A5 (`pascal`). It has the 2019 Dot 3's chip, kernel and storage, with seven microphones and a woofer and tweeter. It runs the Dot 3's root filesystem with its own daemon (`arm-pascal`). New, run on one unit. It needs a release newer than dot-v1.0.122.
+The small round tower from 2019, model R9P2A5 (`pascal`). It has the 2019 Dot 3's chip, kernel and storage, with seven microphones and a woofer and tweeter. It runs the Dot 3's root filesystem with its own daemon (`arm-pascal`). New, run on one unit. It needs a release newer than dot-v1.0.122.
 
 What works:
 

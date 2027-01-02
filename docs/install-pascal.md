@@ -1,7 +1,7 @@
 # Putting TECHO5 on an Echo 3rd gen
 
-This page is for the round, fabric-covered Echo 3rd gen from 2019: model **R9P2A5**, also called `pascal`. The model
-number is on the bottom. The small Echo Dot 3rd gen has its own guides: [2018](install-donut.md) and
+This page is for the Echo 3rd gen from 2019: model **R9P2A5**, also called `pascal`. It's a small round tower, the same
+shape as the Echo Plus 2nd gen. The model number is on the bottom. The small Echo Dot 3rd gen has its own guides: [2018](install-donut.md) and
 [2019](install-crumpet.md).
 
 This is one of the harder installs. You connect USB to three pads under the rubber foot, build the unlock tool, unlock

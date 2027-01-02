@@ -538,7 +538,10 @@ if [ -e $MODS/btmtksdio.ko ] && [ -e /sys/class/net/wlan0 ]; then
 			# In the background: the daemon picks BlueZ and bluez-alsa up whenever they arrive. But hci0
 			# itself comes first: this /dev/stpbt takes a second opener, and a BLE proxy that opened it
 			# before btbridge did would split the controller's replies with it.
-			/usr/local/sbin/techo5-bt > /dev/null 2>&1 &
+			# TECHO5_BT_CONNECT: bluetoothd with -E, for the connections the daemon's Bluetooth proxy lends
+			# Home Assistant on the Dot 3 (TECHO5's feature/bluetooth/central_donut.go, techo5#1119). The
+			# Echo Input boots here too; its daemon lends none, and -E alone changes nothing for it.
+			TECHO5_BT_CONNECT=1 /usr/local/sbin/techo5-bt > /dev/null 2>&1 &
 			i=0
 			while [ $i -lt 20 ] && [ ! -d /sys/class/bluetooth/hci0 ]; do $BB sleep 1; i=$((i + 1)); done
 			say "bluetooth hci0 $([ -d /sys/class/bluetooth/hci0 ] && echo up || echo missing)"

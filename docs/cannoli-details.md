@@ -115,6 +115,50 @@ for less than a second, and WSL is too slow to catch it. The Dot without a clock
 machine for the two builds. Those builds are gone now, but we don't have a report of an install from only a Mac yet.
 After `cannoli-boot-default.py --reboot`, the script may say it timed out even though the Dot started TECHO5 fine.
 
+**Did the Dot 5 show up on USB? (Mac)**
+
+A snapshot such as `ioreg -p IOUSB` can miss the Dot entirely. In repeated tests the
+MediaTek preloader appeared for just 623–625 ms. A short appearance still counts:
+macOS saw the device, even if it's gone by the time you check.
+
+On macOS 12 or later with the Xcode Command Line Tools, run this from the repository
+root. The [listener](../tools/cannoli-usb.c) uses IOKit notifications, not polling.
+It doesn't open the device or write a log.
+
+```sh
+clang tools/cannoli-usb.c -framework IOKit -framework CoreFoundation -o cannoli-usb
+./cannoli-usb
+```
+
+1. Wait for `READY`. Plug in and unplug a known-good USB data device on the same
+   port. Look for `ADD` and `REMOVE`. Devices already connected aren't listed.
+2. With the Dot powered off, connect the USB leads. Power it on normally and
+   watch for about 30 seconds. Stop with Ctrl-C.
+
+Example (times in seconds since the listener started):
+
+```text
++5.000s ADD MediaTek preloader (0e8d:2000)
++5.624s REMOVE MediaTek preloader (0e8d:2000)
+```
+
+- **Preloader appeared:** the USB data path worked on that attempt. This ID is
+  shared by other MediaTek devices, so match the event to the Dot's power-on.
+- **Only intermittent results:** with power disconnected, check the solder joints
+  or reseat the Dupont connectors and check pogo-pin alignment. Change one thing
+  at a time and repeat without moving the leads during the test.
+- **No matching event:** try a direct port and a known-good data cable. Silence
+  doesn't prove a wiring fault. **Listen to the Kernel.** Start this in a second
+  terminal before power-on to catch USB errors that can occur before enumeration:
+
+```sh
+log stream --style compact --level debug --predicate 'process == "kernel" AND (senderImagePath CONTAINS[c] "USB" OR eventMessage CONTAINS[c] "XHCI")'
+```
+
+Keep raw system logs private. An exclusive-access error naming the preloader
+means macOS already saw it; an error about an unrelated hub isn't evidence of a
+problem with the Dot.
+
 **Arch Linux:** there's no `dialout` group, so firebreak's `usermod` line fails as a whole and adds you to
 neither group ([#136](https://github.com/HuskerMinion/techo5-dot/issues/136)). Run
 `sudo usermod -aG plugdev "$USER"` and `sudo usermod -aG uucp "$USER"`.

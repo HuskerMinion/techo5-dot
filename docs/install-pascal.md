@@ -51,8 +51,12 @@ Unplug the Echo and open it. Connect three wires of the USB cable to these pads:
 
 The board photo is from the FCC teardown. The labels are mine.
 
-**Stay off TM33.** It's right beside them, and it carries about 17 V on the Echo Plus 2nd gen, which has the same
-pads.
+**Stay off TM33.** It's right beside them, and it carries about 17 V on the Echo Plus 2nd gen. Unplug the power and
+the USB cable every time you touch or move a wire.
+
+The pads are laid out as on the Echo Plus 2nd gen, and the same 3D-printed pogo-pin adapter fits both.
+[apnar's dock](https://www.printables.com/model/1993259) was made on an Echo 3rd gen. It takes three P100-B1 pins and
+has no hole over TM33. The Echo stands on it with its case on.
 
 Clean the pads first. If the computer doesn't see the Echo, swapping D+ and D− does no harm.
 

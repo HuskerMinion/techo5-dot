@@ -48,7 +48,10 @@ power in.
 **Leave the cable's red 5 V wire disconnected and insulated.** Wire colors aren't always right, so check with a
 meter.
 
-You can solder the wires, or print something that holds spring pins on the pads. I haven't tried either of these:
+You can solder the wires, or print something that holds spring pins on the pads. I use
+[this plug](../hardware/lidar/echo_plus_2nd_gen_screw_plug.stl), held by two of the base screws, with three P100-J
+pins. Its [OpenSCAD source](../hardware/lidar/echo_plus_2nd_gen_screw_plug.scad) is there too. I haven't tried these
+two:
 
 - [LeagueRaINi's pogo-pin jig](https://github.com/LeagueRaINi/lidar-mainline/tree/main/pogo-jig). It's held on with one
   screw.

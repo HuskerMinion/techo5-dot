@@ -8,7 +8,7 @@ This page is for the round, fabric-covered Echo 3rd gen, model **R9P2A5**, also 
 the bottom. The small Echo Dot 3rd gen has its own guides:
 [2018](install-donut.md) and [2019](install-crumpet.md).
 
-You open the Echo, connect a USB cable to three pads, back it up, unlock it and install TECHO5. Fire OS stays in
+You take the rubber foot off the Echo, connect a USB cable to three pads, back it up, unlock it and install TECHO5. Fire OS stays in
 slot A, and TECHO5 goes in slot B.
 
 **This can brick the Echo.** Use one you can live without. Plug it straight into the wall, and don't unplug it while
@@ -36,9 +36,10 @@ You'll watch the ring a lot, so here's what it means.
 
 ## Step 1: Connect USB
 
-**[not ready]** Photos of how it opens are still missing here.
+**[not ready]** Photos of the base are still missing here.
 
-Unplug the Echo and open it. Connect three wires of the USB cable to these pads:
+Unplug the Echo and take off the rubber foot. The pads are behind a small window in the base. Connect three wires of
+the USB cable to these pads:
 
 | USB wire | Pad |
 | --- | --- |
@@ -54,9 +55,20 @@ The board photo is from the FCC teardown. The labels are mine.
 **Stay off TM33.** It's right beside them, and it carries about 17 V on the Echo Plus 2nd gen. Unplug the power and
 the USB cable every time you touch or move a wire.
 
-The pads are laid out as on the Echo Plus 2nd gen, and the same 3D-printed pogo-pin adapter fits both.
-[apnar's dock](https://www.printables.com/model/1993259) was made on an Echo 3rd gen. It takes three P100-B1 pins and
-has no hole over TM33. The Echo stands on it with its case on.
+### The adapter I used
+
+The pads are laid out as on the Echo Plus 2nd gen, and the same 3D-printed adapter fits both:
+
+- [echo_plus_2nd_gen_screw_plug.stl](../hardware/lidar/echo_plus_2nd_gen_screw_plug.stl) is the plug.
+- [echo_plus_2nd_gen_screw_plug.scad](../hardware/lidar/echo_plus_2nd_gen_screw_plug.scad) is the OpenSCAD source, if a
+  size needs to change.
+
+Print it with the engraved side down, without supports. It takes three P100-J pogo pins, marked D+, D− and GND. Let
+the tips stick out about 4 mm from the flat underside of the bar. Two of the Echo's own base screws hold it, and it
+only fits one way around. There's no hole over TM33.
+
+[apnar's dock](https://www.printables.com/model/1993259) is another way, and was made on an Echo 3rd gen. The Echo
+stands on it with its case on. It takes three P100-B1 pins.
 
 Clean the pads first. If the computer doesn't see the Echo, swapping D+ and D− does no harm.
 

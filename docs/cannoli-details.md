@@ -117,47 +117,30 @@ After `cannoli-boot-default.py --reboot`, the script may say it timed out even t
 
 **Did the Dot 5 show up on USB? (Mac)**
 
-A snapshot such as `ioreg -p IOUSB` can miss the Dot entirely. In repeated tests the
-MediaTek preloader appeared for just 623–625 ms. A short appearance still counts:
-macOS saw the device, even if it's gone by the time you check.
-
-On macOS 12 or later with the Xcode Command Line Tools, run this from the repository
-root. The [listener](../tools/cannoli-usb.c) uses IOKit notifications, not polling.
-It doesn't open the device or write a log.
+**1. Run it**
 
 ```sh
 clang tools/cannoli-usb.c -framework IOKit -framework CoreFoundation -o cannoli-usb
 ./cannoli-usb
 ```
 
-1. Wait for `READY`. Plug in and unplug a known-good USB data device on the same
-   port. Look for `ADD` and `REMOVE`. Devices already connected aren't listed.
-2. With the Dot powered off, connect the USB leads. Power it on normally and
-   watch for about 30 seconds. Stop with Ctrl-C.
+Wait for `READY`, then power on the Dot with USB connected.
 
-Example (times in seconds since the listener started):
+**2. Expected result**
 
 ```text
 +5.000s ADD MediaTek preloader (0e8d:2000)
 +5.624s REMOVE MediaTek preloader (0e8d:2000)
 ```
 
-- **Preloader appeared:** the USB data path worked on that attempt. This ID is
-  shared by other MediaTek devices, so match the event to the Dot's power-on.
-- **Only intermittent results:** with power disconnected, check the solder joints
-  or reseat the Dupont connectors and check pogo-pin alignment. Change one thing
-  at a time and repeat without moving the leads during the test.
-- **No matching event:** try a direct port and a known-good data cable. Silence
-  doesn't prove a wiring fault. **Listen to the Kernel.** Start this in a second
-  terminal before power-on to catch USB errors that can occur before enumeration:
+An `ADD` matching power-on confirms detection. Stop with Ctrl-C.
 
-```sh
-log stream --style compact --level debug --predicate 'process == "kernel" AND (senderImagePath CONTAINS[c] "USB" OR eventMessage CONTAINS[c] "XHCI")'
-```
+**3. If nothing appears**
 
-Keep raw system logs private. An exclusive-access error naming the preloader
-means macOS already saw it; an error about an unrelated hub isn't evidence of a
-problem with the Dot.
+- Stop other ADB servers and retry.
+- With pogo pins, gently hold the adapter against the Dot to keep contact with the pads.
+- Check the listener by plugging and unplugging a known-good USB device:
+  expect `ADD` and `REMOVE`.
 
 **Arch Linux:** there's no `dialout` group, so firebreak's `usermod` line fails as a whole and adds you to
 neither group ([#136](https://github.com/HuskerMinion/techo5-dot/issues/136)). Run

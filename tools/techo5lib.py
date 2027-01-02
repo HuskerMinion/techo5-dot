@@ -1202,9 +1202,44 @@ def _windows_usb_serials(winreg, usb, dev):
     return serials
 
 
+def _macos_consoles(data, want_vid, want_pid):
+    """(port, USB serial or '') pairs for every IOSerialBSDClient under a USB device matching
+    (want_vid, want_pid), walked from `ioreg -a -r -c IOUSBHostDevice -l` plist output."""
+    found = {}
+
+    def clean(v):
+        if isinstance(v, bytes):
+            return v.decode('utf-8', 'replace').strip()
+        return v.strip() if isinstance(v, str) else ''
+
+    def walk(nodes, vid, pid, serial):
+        for n in nodes:
+            if not isinstance(n, dict):
+                continue
+            nv, np = n.get('idVendor'), n.get('idProduct')
+            ns = clean(n.get('USB Serial Number')) or clean(n.get('kUSBSerialNumberString'))
+            cv, cp, cs = vid, pid, serial
+            if isinstance(nv, int) and isinstance(np, int):
+                cls = n.get('IOObjectClass', '')
+                is_dev = isinstance(cls, str) and cls.endswith(('USBHostDevice', 'USBDevice'))
+                if is_dev or (nv, np) != (vid, pid):
+                    cv, cp, cs = nv, np, ns
+                elif ns:
+                    cs = ns
+            elif ns:
+                cs = ns
+            port = n.get('IOCalloutDevice')
+            if isinstance(port, str) and port and (cv, cp) == (want_vid, want_pid):
+                if not found.get(port):
+                    found[port] = cs
+            walk(n.get('IORegistryEntryChildren', ()), cv, cp, cs)
+
+    walk(data if isinstance(data, list) else [data], None, None, '')
+    return sorted(found.items())
+
+
 def list_consoles(ids):
-    """The serial ports with these USB ids now present, as (port, USB serial or ''). On macOS what stands
-    for the serial is the port's name, which has a digit or so after it: compare with is_serial."""
+    """The serial ports with these USB ids now present, as (port, USB serial or '')."""
     vid, pid = ids
     found = []
     if IS_WINDOWS:
@@ -1250,6 +1285,19 @@ def list_consoles(ids):
                             found.append((port, serials.get(inst.rsplit('&', 1)[0].upper(), '') if '&' in inst
                                           else inst))
     elif IS_MACOS:
+        import plistlib
+        try:
+            r = subprocess.run(['ioreg', '-a', '-r', '-c', 'IOUSBHostDevice', '-l'],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            r = None
+        if r is not None and r.returncode == 0:
+            if not r.stdout.strip():
+                return []
+            try:
+                return _macos_consoles(plistlib.loads(r.stdout), int(vid, 16), int(pid, 16))
+            except Exception:
+                pass
         import glob
         for p in sorted(glob.glob('/dev/cu.usbmodem*')):
             found.append((p, p[len('/dev/cu.usbmodem'):]))

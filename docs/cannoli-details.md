@@ -115,6 +115,33 @@ for less than a second, and WSL is too slow to catch it. The Dot without a clock
 machine for the two builds. Those builds are gone now, but we don't have a report of an install from only a Mac yet.
 After `cannoli-boot-default.py --reboot`, the script may say it timed out even though the Dot started TECHO5 fine.
 
+**Did the Dot 5 show up on USB? (Mac)**
+
+**1. Run it**
+
+```sh
+clang tools/cannoli-usb.c -framework IOKit -framework CoreFoundation -o cannoli-usb
+./cannoli-usb
+```
+
+Wait for `READY`, then power on the Dot with USB connected.
+
+**2. Expected result**
+
+```text
++5.000s ADD MediaTek preloader (0e8d:2000)
++5.624s REMOVE MediaTek preloader (0e8d:2000)
+```
+
+An `ADD` matching power-on confirms detection. Stop with Ctrl-C.
+
+**3. If nothing appears**
+
+- Stop other ADB servers and retry.
+- With pogo pins, gently hold the adapter against the Dot to keep contact with the pads.
+- Check the listener by plugging and unplugging a known-good USB device:
+  expect `ADD` and `REMOVE`.
+
 **Arch Linux:** there's no `dialout` group, so firebreak's `usermod` line fails as a whole and adds you to
 neither group ([#136](https://github.com/HuskerMinion/techo5-dot/issues/136)). Run
 `sudo usermod -aG plugdev "$USER"` and `sudo usermod -aG uucp "$USER"`.

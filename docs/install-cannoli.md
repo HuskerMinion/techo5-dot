@@ -55,6 +55,12 @@ Three things that save a lot of trouble:
 - Keep the D+ and D− wires twisted together, up to the last couple of inches.
 - If you use an adapter, make sure nothing presses the Dot's buttons and the pins can't move.
 
+**Optional: keep the contacts steady.** For repeated USB checks, plug the Dot's
+power adapter into a smart plug. You can then switch power without disturbing
+the USB leads or pogo pins. If you use a script or an agent, have it wait until
+the USB listener is ready, switch on once and stop on detection. Review the
+result before retrying. Never cycle power on a fixed timer or during a write.
+
 If `dmesg` says `device not accepting address` and `error -71`, the computer sees the Dot but the data is
 garbled. Shorten the untwisted part of D+ and D−, solder the cable's own wires instead of using a terminal
 block, and try without a hub.

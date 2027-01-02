@@ -105,6 +105,7 @@ class PackageDirs(unittest.TestCase):
             self.assertIn(('hotspot', 'apks-hotspot-dot'), dirs)
         self.assertNotIn(('donut', 'apks-donut-dot'), dot)
         self.assertIn(('donut', 'apks-donut-dot'), donut)
+        self.assertEqual(build.package_dirs('pascal'), donut)  # the Echo 3rd gen's is the Dot 3's image
         names = lambda lst: [mkrootfs.apk_name(f) for f in build.apk_list(os.path.join(HERE, 'linux', 'packages-%s.txt' % lst))]
         self.assertEqual(names('hotspot'), ['dnsmasq'])
         self.assertEqual(names('donut'), ['hostapd'])
@@ -576,6 +577,51 @@ class Image(unittest.TestCase):
         for f in ('crumpet.patch', 'crumpet.fragment', 'compat-4.4.22.h'):
             self.assertTrue(os.path.exists(os.path.join(HERE, 'linux', 'bt-modules', f)))
             self.assertIn('cp "$HERE/bt-modules/%s" "src/' % f, build)
+
+    def test_release_ships_the_echo_3(self):
+        # The Echo 3rd gen's image is the Dot 3's with its own daemon and mark: under its own key, as a tarball and as a
+        # pack, and left out as a whole with -NoPascal.
+        with open(os.path.join(HERE, 'release-dot.ps1'), encoding='utf-8') as f:
+            rsrc = f.read()
+        part = rsrc[rsrc.index('$pascalArgs = @()'):rsrc.index('$rootfsCannoli = Join-Path')]
+        self.assertIn('if (-not $NoPascal) {', part)
+        self.assertIn('--board pascal --daemon', part)
+        self.assertIn('--crumpet-bt-modules $CrumpetBtModules --out $rootfsPascal', part)
+        for name in ("'echod-arm-pascal'", '"techo5-pascal-rootfs-$Version.tar.gz"', '"techo5-pascal-files-$Version.idx.gz"',
+                     '"techo5-pascal-files-$Version.pack"', "'etc/techo5/boards/pascal'", "'-arm-pascal'", "'-rootfs-arm-pascal'",
+                     "'-delta'"):
+            self.assertIn(name, part)
+        self.assertIn("if ($inPascal -contains 'etc/techo5/boards/crumpet') { throw", part)
+        manifest = rsrc[rsrc.index('& $Go run ./cmd/mkmanifest'):rsrc.index('$names = ')]
+        self.assertIn('@pascalArgs', manifest)
+        self.assertIn('$names += $pascalNames', rsrc)
+        self.assertEqual(rsrc.count('$pascalDeltas'), 4)  # empty, filled, packed, and checked once published
+        self.assertIn('-tags dot,donut,pascal', rsrc)
+        self.assertIn("Assert-PrebuiltIs $PrebuiltArmPascal 'echod-arm-pascal'", rsrc)
+
+    @unittest.skipIf(os.name == 'nt', 'needs a POSIX shell')
+    def test_the_echo_3_is_known_as_a_nand_board(self):
+        # By its product id, as the 2019 Dot 3 is: its Fire OS is a UBI volume, and neither has a partition to write
+        # that brings Fire OS back.
+        import subprocess
+        sbin = os.path.join(HERE, 'linux', 'rootfs-donut', 'usr', 'local', 'sbin')
+        with open(os.path.join(sbin, 'techo5-vendor-wake-adopt'), encoding='utf-8') as f:
+            adopt = f.read()
+        adopt = adopt[adopt.index('NAND=\n'):adopt.index('if [ -n "$NAND" ]')]
+        with open(os.path.join(sbin, 'to-android'), encoding='utf-8') as f:
+            android = f.read()
+        android = android[:android.index('if [ "$1" != --yes ]')]
+        with tempfile.TemporaryDirectory() as t:
+            ident = os.path.join(t, 'id')
+            for typeid, nand, guide in (('A3FX4UWTP28V1P', '1', 'install-pascal.md'), ('A1RABVCI4QCIKC', '1', 'install-crumpet.md'),
+                                        ('A32DOYMUN6DTXA', '', None), ('A1JJ0KFC4ZPNJ3', '', None)):
+                with open(ident, 'wb') as f:
+                    f.write(typeid.encode() + b'\0')
+                run = lambda s: subprocess.run(['sh', '-c', s.replace('/proc/idme/device_type_id', ident)], capture_output=True, text=True)
+                self.assertEqual(run('bb() { "$@"; }\n' + adopt + 'echo "$NAND"').stdout.strip(), nand, typeid)
+                r = run(android)
+                self.assertEqual(r.returncode, 1 if guide else 0, typeid)
+                self.assertIn(guide or '', r.stdout)
 
     def test_both_dot_3s_build_the_same_bluetooth_code(self):
         # One maintained tree for the 64-bit and the 32-bit modules: a newer tag goes in both scripts.
@@ -1375,7 +1421,7 @@ class SmallerImage(unittest.TestCase):
     def test_no_board_has_apk_or_mke2fs_and_the_ext4_boards_keep_e2fsck(self):
         fsck = ('sbin/e2fsck', 'sbin/fsck.ext4', 'usr/lib/libext2fs.so.2.4', 'usr/lib/libext2fs.so.2',
                 'usr/lib/libcom_err.so.2.1', 'usr/lib/libcom_err.so.2')
-        for board, keeps in (('dot', True), ('donut', True), ('laser', True), ('cannoli', False), ('brownie', False)):
+        for board, keeps in (('dot', True), ('donut', True), ('pascal', True), ('laser', True), ('cannoli', False), ('brownie', False)):
             out = self.image(board=board)
             got = dict(self.members(out))
             for gone in ('sbin/apk', 'usr/lib/libapk.so.3.0.0', 'usr/share/apk/keys/a.rsa.pub', 'sbin/mke2fs',
@@ -1387,7 +1433,7 @@ class SmallerImage(unittest.TestCase):
             build.check_image(out, {}, board)
 
     def test_only_the_arm64_images_keep_what_alpines_bluealsa_needs(self):
-        for board in ('dot', 'donut', 'cannoli', 'brownie', 'laser'):
+        for board in ('dot', 'donut', 'pascal', 'cannoli', 'brownie', 'laser'):
             self.assertIn('usr/lib/libspandsp.so*', build.drop_unused_args(board), board)
         for board in build.ARM64_BOARDS:
             self.assertNotIn('usr/lib/libspandsp.so*', build.drop_unused_args(board), board)

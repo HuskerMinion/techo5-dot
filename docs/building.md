@@ -183,6 +183,9 @@ AMZ_TARBALL=... MAINLINE=... STABLE=... TOOLCHAIN=... \
 python3 tools/linux/build-dot-rootfs.py --daemon bin/echod-dot --release v0.0.0-test --out build/rootfs.tar.gz
 ```
 
+For the Echo 3rd gen, build the daemon with `-tags dot,donut,pascal` and add `--board pascal`. It's the Echo Dot 3rd gen's
+image with its own daemon, and takes the same files, with the 2019 Dot's Bluetooth modules.
+
 For the Echo Dot 3rd gen, build the daemon with `-tags dot,donut` and add `--board donut`; it takes
 the modules and wpa_supplicant from `build/` and adds
 [tools/linux/rootfs-donut](../tools/linux/rootfs-donut) over the Dot 2's files. The Echo Input runs

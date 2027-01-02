@@ -396,6 +396,8 @@ PACKAGE_DIRS = (('rescue', 'apks-dot'), ('bt', 'apks-bt-dot'), ('rootfs', 'apks-
 HOTSPOT_DIRS = (('hotspot', 'apks-hotspot-dot'),)
 # The Echo Dot 4th gen's (packages-brownie.txt): ubiupdatevol for its boot volumes and misc.
 BOARD_PACKAGE_DIRS = {'dot': HOTSPOT_DIRS, 'donut': HOTSPOT_DIRS + (('donut', 'apks-donut-dot'),),
+                      # The Echo 3rd gen: the Dot 3's image with its own daemon.
+                      'pascal': HOTSPOT_DIRS + (('donut', 'apks-donut-dot'),),
                       'brownie': (('brownie', 'apks-brownie-dot'),),
                       # The Echo Pop and the Echo Dot 4th gen on 6.18: mtd-utils' UBI tools, as the Dot 4's.
                       'churro': (('brownie', 'apks-brownie-dot'),),
@@ -442,9 +444,10 @@ def main(argv=None):
     j = os.path.join
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--daemon', required=True, help='echod built with -tags dot (-tags dot,donut for the Dot 3)')
-    ap.add_argument('--board', choices=('dot', 'donut', 'cannoli', 'brownie', 'brownie618', 'laser', 'churro', 'lidar'), default='dot',
+    ap.add_argument('--daemon', required=True, help='echod built with -tags dot (-tags dot,donut for the Dot 3, dot,donut,pascal for the Echo 3rd gen)')
+    ap.add_argument('--board', choices=('dot', 'donut', 'pascal', 'cannoli', 'brownie', 'brownie618', 'laser', 'churro', 'lidar'), default='dot',
                     help='dot: the Echo Dot 2nd gen (biscuit, radar); donut: the Echo Dot 3rd gen and the Echo Input; '
+                         'pascal: the Echo 3rd gen; '
                          'cannoli: the Echo Dot 5th gen; brownie: the Echo Dot 4th gen (4.9); '
                          'brownie618: the Echo Dot 4th gen on Linux 6.18 (arm64); laser: the Echo 4th gen; '
                          'churro: the Echo Pop (arm64); lidar: the Echo Plus 2nd gen (arm64)')
@@ -458,7 +461,8 @@ def main(argv=None):
                          "root filesystem for slot B's ramdisk; without it the installer needs one given")
     ap.add_argument('--crumpet-bt-modules', default=j(REPO, 'build', 'crumpet-bt-modules'),
                     help="with --board donut: the same four for the 2019 Echo Dot 3's 32-bit kernel, "
-                         "build-crumpet-bt-modules.sh's; without them the image has no Bluetooth audio there")
+                         "build-crumpet-bt-modules.sh's; without them the image has no Bluetooth audio there. "
+                         "With --board pascal, whose kernel takes the same ones, they are required")
     ap.add_argument('--release', required=True, help='the version this root filesystem is, e.g. v0.6.0')
     ap.add_argument('--wmtup', default=j(REPO, 'bin', 'wmtup'))
     ap.add_argument('--techo5', default=None,
@@ -491,7 +495,10 @@ def main(argv=None):
     a.shairport = a.shairport or j(REPO, 'bin', 'techo5-shairport-sync')
     a.nqptp = a.nqptp or j(REPO, 'bin', 'techo5-nqptp')
 
-    donut = a.board == 'donut'
+    # The Echo 3rd gen (pascal) has the 2019 Dot 3's kernel, storage and start: the Dot 3's image with echod built with
+    # -tags dot,donut,pascal, its own mark, and only the Bluetooth modules its kernel takes.
+    pascal = a.board == 'pascal'
+    donut = a.board == 'donut' or pascal
     # The Echo Dot 4th gen (brownie) is built as the Echo Dot 5th gen is, with its own overlay
     # (rootfs-brownie), echod built with -tags dot,cannoli,brownie, no system_a adoption (so no
     # ubiblock), and Bluetooth only once a stack built for its 4.9 kernel is given (--bt-modules
@@ -533,7 +540,9 @@ def main(argv=None):
     # The 2019 Echo Dot 3 (crumpet) runs the 2018 one's image on a 32-bit kernel: boot.sh loads its own four from
     # modules/crumpet there. All of them or none.
     crumpet_modules = [j(a.crumpet_bt_modules, os.path.basename(m)) for m in modules] if donut else []
-    if crumpet_modules and not os.path.isdir(a.crumpet_bt_modules):
+    if pascal:
+        modules = []  # the 2018 Dot 3's are 64-bit
+    elif crumpet_modules and not os.path.isdir(a.crumpet_bt_modules):
         print('no %s: the image has no Bluetooth stack for the 2019 Echo Dot 3 '
               '(tools/linux/build-crumpet-bt-modules.sh builds it)' % a.crumpet_bt_modules)
         crumpet_modules = []
@@ -580,7 +589,11 @@ def main(argv=None):
         shutil.copytree(j(HERE, 'rootfs'), overlay, symlinks=True)
         if laser:
             shutil.copytree(j(HERE, 'rootfs-brownie'), overlay, symlinks=True, dirs_exist_ok=True)
-        shutil.copytree(j(HERE, 'rootfs-' + a.board), overlay, symlinks=True, dirs_exist_ok=True)
+        shutil.copytree(j(HERE, 'rootfs-' + ('donut' if pascal else a.board)), overlay, symlinks=True, dirs_exist_ok=True)
+        if pascal:
+            # What its installer looks for. The 2019 Dot 3's goes, so that its own installer and updater refuse this image.
+            marks = j(overlay, 'etc', 'techo5', 'boards')
+            os.rename(j(marks, 'crumpet'), j(marks, 'pascal'))
         if laser:
             # The Dot 4's boot-slot and TECHO5-only tools write UBI volumes (ubiupdatevol), which the
             # Echo 4th gen's eMMC has none of; its boot.sh marks no boot slot good.
@@ -600,7 +613,7 @@ def main(argv=None):
             # avahi announces only what the AirPlay and Spotify Connect receivers register, not SSH.
             '--drop', 'etc/avahi/services/ssh.service', '--drop', 'etc/avahi/services/sftp-ssh.service',
             ] + drop_unused_args(a.board) + [
-            '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'cannoli': 'techo5-cannoli',
+            '--release', '%s %s (%s)' % ({'donut': 'techo5-donut', 'pascal': 'techo5-pascal', 'cannoli': 'techo5-cannoli',
                                           'brownie': 'techo5-brownie', 'laser': 'techo5-laser'}.get(a.board, 'techo5-dot'),
                                          a.release, commit), '-o', a.out]
     cmd += ['--add', a.bluealsa + '=/usr/bin/bluealsa']

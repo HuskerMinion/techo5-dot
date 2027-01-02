@@ -1,26 +1,33 @@
 # Putting TECHO5 on an Echo 3rd gen
 
-> **Draft. Don't follow this yet.** TECHO5 runs on one Echo 3rd gen, mine, installed with my own test scripts. No
-> release has files for this Echo, and the unlock tool doesn't support it yet. Steps marked **[not ready]** can't be
-> followed. Parts marked **[not tested]** are written but have never run on a real Echo.
+This page is for the round, fabric-covered Echo 3rd gen from 2019: model **R9P2A5**, also called `pascal`. The model
+number is on the bottom. The small Echo Dot 3rd gen has its own guides: [2018](install-donut.md) and
+[2019](install-crumpet.md).
 
-This page is for the round, fabric-covered Echo 3rd gen, model **R9P2A5**, also called `pascal`. The model number is on
-the bottom. The small Echo Dot 3rd gen has its own guides:
-[2018](install-donut.md) and [2019](install-crumpet.md).
+This is one of the harder installs. You connect USB to three pads under the rubber foot, build the unlock tool, unlock
+the Echo and then install TECHO5. You don't open the case.
 
-You take the rubber foot off the Echo, connect a USB cable to three pads, back it up, unlock it and install TECHO5. Fire OS stays in
-slot A, and TECHO5 goes in slot B.
+**It runs on one Echo so far, mine, installed from Linux with the steps below.** I unlocked that one with my own scripts
+before the unlock tool knew this Echo. The tool has since backed it up and checked its unlock, but nobody has done a
+first unlock with the tool yet. Please open an issue and tell me how it went.
 
-**This can brick the Echo.** Use one you can live without. Plug it straight into the wall, and don't unplug it while
-anything is being written.
+**If something goes wrong, this can brick the Echo.** Use one you can live without. Plug it straight into the wall, and
+don't unplug it or touch the USB wires while anything is being written.
 
-## What you need
+Fire OS stays on the Echo, in slot A. TECHO5 goes in slot B and starts at every power-on.
 
-- The Echo and its own power adapter.
-- A computer with Linux, Python 3, git and `adb`. That's what I used. Windows and macOS haven't been tried.
-- A way to hold a USB cable on three small pads: soldered wires, or a pogo-pin adapter. I used pogo pins.
+You need a TECHO5 release newer than dot-v1.0.122. Older ones have no files for this Echo, and the installer stops
+before it touches anything.
+
+## What you'll need
+
+- The Echo and its own power adapter. The adapter powers it the whole time.
+- A computer with Linux. I used Ubuntu. macOS hasn't been tried, and the unlock tool refuses this Echo on Windows.
 - A good, short USB data cable. A poor one cost me more time than everything else.
-- Plain headphones, if you want to test the jack. Ones with a microphone or volume buttons may not work in it.
+- A way to hold three wires on small pads. I use a 3D-printed plug with pogo pins. [Step 2](#step-2-connect-usb) has it.
+- A Wi-Fi network with a WPA2 password.
+- Home Assistant with the ESPHome integration. It's built in.
+- About an hour.
 
 ## What the ring is telling you
 
@@ -28,34 +35,98 @@ You'll watch the ring a lot, so here's what it means.
 
 | Ring | What it means |
 | --- | --- |
-| Solid blue that stays | The Echo is in fastboot and waiting for USB. |
+| Solid blue that stays | Fastboot, and the Echo is waiting for USB. |
 | Green | Fastboot, and USB is connected. Let go of the Action button. |
 | Spinning blue and teal | Fire OS is starting. |
 | Pulsing orange or yellow | TECHO5 is running and hasn't been set up yet. |
 | Red | The microphones are muted. |
 
-## Step 1: Connect USB
+## Step 1: Set up your computer
 
-Unplug the Echo and take off the rubber foot. The pads are behind a small window in the base. Connect three wires of
-the USB cable to these pads:
+These are for Ubuntu and Debian. First, get what the tools need:
+
+```
+sudo apt update
+sudo apt install git make bzip2 curl unzip python3 python3-venv adb gcc gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf libc6-dev-armhf-cross linux-libc-dev-armhf-cross
+```
+
+Then let your user talk to the Echo over USB:
+
+```
+sudo groupadd -f plugdev
+sudo tee /etc/udev/rules.d/72-pascal.rules <<'EOR'
+SUBSYSTEM=="usb", ATTR{idVendor}=="0bb4", ATTR{idProduct}=="0c01", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", ATTR{idProduct}=="d001", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", MODE="0660", GROUP="dialout", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
+EOR
+sudo udevadm control --reload-rules && sudo udevadm trigger
+sudo usermod -aG plugdev,dialout "$USER"
+```
+
+Log out and back in.
+
+### Build the unlock tool
+
+The unlock tool is [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer) by Devily0204. I added
+this Echo to it in [pull request 54](https://github.com/Devily0204/echo-mt8167-installer/pull/54), which isn't in
+one of its releases yet. So you build the tool from that pull request. It took about three minutes here:
+
+```
+cd ~
+git clone https://github.com/Devily0204/echo-mt8167-installer echo-mt8167-source
+cd echo-mt8167-source
+git fetch origin pull/54/head
+git checkout FETCH_HEAD
+python3 -m venv .venv
+.venv/bin/pip install keystone-engine pyusb
+bash recovery/build_binaries.sh build/recovery
+.venv/bin/python tools/package_release.py --initramfs build/recovery/crumpet-initramfs.cpio.gz --manifest build/recovery/initramfs-manifest.json --output dist
+unzip dist/echo-mt8167-installer.zip -d ~/echo-mt8167-installer
+```
+
+You use the `~/echo-mt8167-installer` folder from here on. Keep it, because TECHO5's installer needs it too.
+
+Check that it's ready. This doesn't need the Echo:
+
+```
+cd ~/echo-mt8167-installer
+./install-echo.sh --backup-only --check-only
+```
+
+It should say `Python ... and ADB are ready.`
+
+### Get TECHO5's installer
+
+```
+cd ~
+git clone https://github.com/HuskerMinion/techo5-dot
+```
+
+## Step 2: Connect USB
+
+Unplug the power **and** the USB cable first. Do that every time you touch, move or remove a wire.
+
+Take off the rubber foot. The pads are behind a small window in the base. Connect three wires of the USB cable:
 
 | USB wire | Pad |
 | --- | --- |
 | Green (D+) | TM4 |
 | White (D−) | TM5 |
 | Black (ground) | TM37 |
-| Red (5 V) | **Leave it off** |
+| Red (5 V) | **Leave it off**, and insulate it |
 
 ![The Echo's board with the six USB pads enlarged: D+ is TM4 and D− is TM5 in the top row, ground is TM37 below TM4, and TM33 below TM5 stays empty](images/pascal-usb/pads.jpg)
 
 The board photo is from the FCC teardown. The labels are mine.
 
-**Stay off TM33.** It's right beside them, and it carries about 17 V on the Echo Plus 2nd gen. Unplug the power and
-the USB cable every time you touch or move a wire.
+**Stay off TM33.** It's right beside them, and it carries about 17 V on the Echo Plus 2nd gen. That can destroy the
+Echo and your computer.
 
-### The adapter I used
+Clean the pads before you connect anything. Wire colors aren't always right, so check yours with a meter.
 
-The pads are laid out as on the Echo Plus 2nd gen, and the same 3D-printed adapter fits both:
+### The plug I use
+
+The pads are laid out as on the Echo Plus 2nd gen, and the same 3D-printed plug fits both:
 
 - [echo_plus_2nd_gen_screw_plug.stl](../hardware/lidar/echo_plus_2nd_gen_screw_plug.stl) is the plug.
 - [echo_plus_2nd_gen_screw_plug.scad](../hardware/lidar/echo_plus_2nd_gen_screw_plug.scad) is the OpenSCAD source, if a
@@ -69,76 +140,112 @@ only fits one way around. There's no hole over TM33.
 
 That's mine, with the case closed and a test clip on each pin. Only one of the two screws is in.
 
-[apnar's dock](https://www.printables.com/model/1993259) is another way, and was made on an Echo 3rd gen. The Echo
-stands on it with its case on. It takes three P100-B1 pins.
+You can also use [apnar's dock](https://www.printables.com/model/1993259), which was made on an Echo 3rd gen. The Echo
+stands on it with its case on. It takes three P100-B1 pins. Soldered wires should work too.
 
-Clean the pads first. If the computer doesn't see the Echo, swapping D+ and D− does no harm.
+## Step 3: Make Fire OS forget your Wi-Fi
 
-## Step 2: Start fastboot
+Plug the Echo in and let Fire OS start. Hold the **Action** button for 25 seconds, until the ring turns orange. That
+resets the Echo to how it came from the factory. Let it start once more, then unplug it. **Don't set it up again.**
+
+From now on, keep Fire OS off your Wi-Fi. An Amazon update could write over TECHO5 or take the unlock off.
+
+## Step 4: Start fastboot
+
+You'll do this each time a tool asks for fastboot, so try it once now:
 
 1. Unplug the Echo's power.
-2. Hold the **Action** button.
-3. Plug the power in, and keep holding until the ring turns **green**.
-4. Let go.
+2. Plug the USB cable into the computer.
+3. Hold the **Action** button, the one with the dot.
+4. Plug the power in, and keep holding until the ring turns **green**.
+5. Let go.
 
-If the ring stays **blue**, the button worked and USB didn't. Check the pads and the cable, then try another USB port. A
-USB hub between the Echo and the computer is worth trying too. That's where mine first connected.
+If the ring stays **blue**, the button worked and USB didn't. Check the pads and the cable. Then try another USB port,
+or a USB hub between the Echo and the computer. Mine first connected through a hub.
 
-## Step 3: Back it up
+## Step 5: Back it up
 
-**[not ready]** The unlock tool's backup has to support this Echo first.
-
-The backup is about 510 MB. Keep a second copy on another computer. It's made for your Echo only, so never use
-somebody else's.
-
-## Step 4: Unlock it
-
-**[not ready]** This uses [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer), which
-doesn't support this Echo yet.
-
-The unlock changes the partition table, and that's the riskiest moment. If the power goes out during it, the Echo may
-not start again.
-
-**Keep Fire OS off your Wi-Fi from now on.** An Amazon update could write over TECHO5 or take the unlock off.
-
-**Never flash or erase a boot slot from fastboot on this Echo.** After the unlock the slots overlap other partitions
-the Echo needs.
-
-## Step 5: Install TECHO5
-
-**[not ready] [not tested]** The installer passes its offline tests, but it hasn't installed a real Echo yet. It needs
-an unlock tool that supports this Echo, and a TECHO5 release with files for it.
-
-Do a dry run first. It checks everything and writes nothing on the Echo:
+This reads the whole Echo and writes nothing to it:
 
 ```
-git clone https://github.com/HuskerMinion/techo5-dot
-cd techo5-dot
+cd ~/echo-mt8167-installer
+./install-echo.sh --backup-only --full-speed-usb
+```
+
+1. At `Select backup type`, press Enter for the full backup.
+2. At `New backup directory on the PC`, press Enter.
+3. When it asks for fastboot, start it as in step 4. Then press Enter.
+4. Wait for `Full partition backup completed`. It shows where the backup is. The Echo turns itself off.
+
+The first run needs the internet, because it downloads a few files and builds the rescue system.
+
+The backup is about 510 MB. Put a second copy on another computer. It holds your Echo's keys, so keep it private, and
+never use somebody else's.
+
+`--full-speed-usb` is the slower, steadier USB speed. Mine didn't work without it.
+
+If it says `RAM recovery does not yet support this device/LK build`, stop here. The tool knows one version of this
+Echo's loader, `6f7225e-20230407_015438`. Mine had it with Fire OS build 8888, the newest at the time. An Echo with an
+older Fire OS has to take Amazon's update first. Then do steps 3 to 5 again.
+
+## Step 6: Unlock it
+
+**This is the riskiest step.** It changes the Echo's partition table. If the power goes out while it's being written, the
+Echo may never start again.
+
+```
+./install-echo.sh --bootchain-only --no-block-ota --full-speed-usb
+```
+
+1. Start fastboot as in step 4 when it asks, and press Enter.
+2. It offers another backup. You have one, so type `N`.
+3. It says what it will do. Type `YES`.
+4. Wait for `Bootchain patch is installed and verified`. The Echo turns itself off.
+
+Leave out `--no-block-ota` and the tool stops, because its update blocker doesn't work on this Echo.
+
+**Never flash or erase a boot slot from fastboot after this.** The bigger boot slots lie over other partitions the Echo
+needs.
+
+## Step 7: Do a dry run
+
+This checks everything, downloads TECHO5 and builds your Echo's boot image. It writes nothing on the Echo:
+
+```
+cd ~/techo5-dot
 python3 tools/install-pascal.py --mt8167 ~/echo-mt8167-installer --dry-run
 ```
 
-If that ends well, install:
+Start fastboot as in step 4 when it says so. It finds the Echo by itself, so you don't press Enter here.
+
+When it's done, unplug the Echo.
+
+## Step 8: Install TECHO5
 
 ```
 python3 tools/install-pascal.py --mt8167 ~/echo-mt8167-installer
 ```
 
-It asks for a name and your Wi-Fi, and then for fastboot as in step 2. Before it erases anything, it shows what will
-go and you type `ERASE`. Don't unplug the Echo until it says so.
+1. Type a name, your Wi-Fi network and its password.
+2. Start fastboot when it asks.
+3. It shows what will be erased. Type `ERASE`. This takes a few minutes. **Don't unplug anything.**
+4. When it says `Installed`, unplug the Echo and plug it in again. Don't hold a button this time.
+5. It watches the first start over USB, and ends with `Done: it is running TECHO5, and healthy.` Mine took under a
+   minute. TECHO5 restarts itself once to set the time zone.
 
-At the end, unplug the Echo and plug it in again with no button held. The first start takes about half a minute.
-Leave the USB wires on until you've seen TECHO5 start.
+Leave the USB wires on until you've seen TECHO5 start. They're the way back if it doesn't.
 
-## Step 6: Add it to Home Assistant
+## Step 9: Add it to Home Assistant
 
-Go to **Settings → Devices & services**. The Echo should be there under Discovered. Click **Add** and paste in the
-key the installer shows.
+1. Go to **Settings → Devices & services**. The Echo should be there under Discovered.
+2. Click **Add** and paste in the key the installer showed. It's also in `backups/<serial>/home-assistant.key`.
+3. Open the Echo's ESPHome entry, click **Configure**, and turn on **Allow the device to perform Home Assistant
+   actions**.
+4. Pick a wake word on the Echo's Assist satellite.
 
-If the Wi-Fi changes later, set it over USB:
+Now say the wake word and ask it something.
 
-```
-python3 tools/set-wifi.py --serial <serial> --ssid "My network"
-```
+Once it all works, unplug the power and the USB cable. Then take the plug or the wires off and put the rubber foot back.
 
 Music, wake words and the rest are in
 [Setting it up](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md).
@@ -147,18 +254,32 @@ Music, wake words and the rest are in
 
 | Part | On my Echo |
 | --- | --- |
-| Speaker | Works, with Amazon's own tuning read from the Echo. Sounds fine loud too; the highest level in my log is 21 of 30. |
-| 3.5 mm jack, as an output | Works. The sound moves to it when you plug in, and back when you unplug. |
-| Microphones | All seven work. |
-| Wake word | Works, also over music. |
-| Action, volume and mute buttons | Work. |
+| Speaker | Works, with Amazon's own tuning read from the Echo. |
+| Microphones and wake word | All seven work. It hears the wake word over music too. |
+| Buttons, light ring, hardware mute | Work. |
 | Wi-Fi, Bluetooth music, Home Assistant, Music Assistant | Work. |
+| 3.5 mm jack, as an output | Works. The sound moves to it when you plug in, and back when you unplug. |
+| 3.5 mm jack, as a line in | Works. Choose **Internal speaker, jack is line in** under **Audio output**. |
 | Light sensor | Works, and shows in Home Assistant. |
 | Timers | Work, with sound. |
-| 3.5 mm jack, as a line input | Works. Tested with music from another Echo on a 3.5 mm cable. Choose **Internal speaker, jack is line in** under **Audio output**. |
-| Updates and Roll back from Home Assistant | Work. |
-| A new version that doesn't start | **[not tested]** TECHO5 should go back to the version before by itself. |
-| Going back to Fire OS | **[not tested]** |
+| Updates and **Roll back** from Home Assistant | Work. |
+| A new version that doesn't start | Works. I gave mine a broken one. It tried it twice, which takes about 8 minutes, and then went back to the version before by itself. |
+
+## Options
+
+| Option | What it does |
+| --- | --- |
+| `--wifi-from <address>` | Copies the Wi-Fi network and its password from a TECHO5 device already on it. That device needs SSH switched on, with your SSH key. |
+| `--name`, `--wifi`, `--wifi-passphrase-file`, `--force` | Answer its questions from a script. |
+| `--no-wifi` | Writes no network. Set one later over USB with `python3 tools/set-wifi.py --serial <serial> --ssid "My network"`. |
+| `--let-home-assistant-add` | Writes no key. The first Home Assistant to add the Echo sets one, within 30 minutes of its first start on the network. |
+| `--ssh-key <file>` | Allows an SSH public key. |
+| `--rootfs`, `--inputs` | Install your own build instead of the release's ([building.md](building.md)). |
+| `--select a`, `--select b` | Only chooses what starts: Fire OS or TECHO5. |
+| `--restore` | Puts slot B back as it was before TECHO5. |
+
+Running the installer on an Echo that has TECHO5 installs it afresh. Its settings and Wi-Fi go. The key in
+`backups/<serial>/`, if it's still there, is used again.
 
 ## Updates
 
@@ -170,20 +291,23 @@ If an update is refused for lack of room, do what the [2019 Dot's guide](install
 
 ## Going back to Fire OS
 
-**[not tested]** Fire OS hasn't started on my Echo since the unlock changed the partition table. These are written, and
-pass their offline tests. Both need the USB wires and fastboot.
+Both ways need the USB wires and fastboot.
 
-Start Fire OS, and keep TECHO5 in slot B:
+This starts Fire OS and keeps TECHO5 in slot B:
 
 ```
 python3 tools/install-pascal.py --mt8167 ~/echo-mt8167-installer --select a
 ```
 
-Put slot B back as it was before TECHO5, from the copies in `backups/<serial>/`:
+Use `--select b` to come back to TECHO5. @@SELECT@@
+
+This puts slot B back as it was before TECHO5, from the copies in `backups/<serial>/`:
 
 ```
 python3 tools/install-pascal.py --mt8167 ~/echo-mt8167-installer --restore
 ```
+
+I haven't run `--restore` on a real Echo. It passes its offline tests.
 
 **Keep Fire OS off your Wi-Fi then too.**
 
@@ -191,9 +315,35 @@ python3 tools/install-pascal.py --mt8167 ~/echo-mt8167-installer --restore
 
 | What you see | What to do |
 | --- | --- |
-| The ring stays blue | Fastboot is waiting for USB. See step 2. |
+| The ring stays blue | Fastboot is waiting for USB. See [step 4](#step-4-start-fastboot). |
 | The computer's log says `error -71` or `error -110` | The USB signal is bad. Try a better cable, clean the pads, or go through a USB hub. |
 | The ring turns green, but the computer can't talk to it | The first question to fastboot can time out. Try again without touching the Echo. |
+| The unlock tool waits for the rescue system | Give it two minutes. Mine takes about 45 seconds to show up over USB. |
+| `Pascal (Echo 3rd Gen) supports Mode 0 ... only` | Use the two commands in steps 5 and 6 as they are. The tool's menu offers things this Echo can't do. |
+| `this needs a version of echo-mt8167-installer that supports the Echo 3rd gen` | `--mt8167` points at another copy of the tool. Use the folder you built in [step 1](#build-the-unlock-tool). |
+| `echo-mt8167-installer's unlock is not on this Echo` | Do step 6 first. An Amazon update can take the unlock off too. |
+| `was not made for this Echo` | That TECHO5 release has no files for this Echo. You need one newer than dot-v1.0.122. |
+| It couldn't see how the first start went | That alone isn't a failure. Look for the Echo in Home Assistant in a few minutes. |
+| The ring spins blue and teal when you expected TECHO5 | Fire OS is starting. Unplug the Echo, and run the installer with `--select b`. |
 | No sound from the headphones | Try a plain pair, without a microphone or buttons. |
-| The ring spins blue and teal when you expected TECHO5 | Fire OS is starting. Unplug the Echo before it gets on your Wi-Fi. |
-| TECHO5 doesn't start | Hold Action and plug in the power. Fastboot still works, so the Echo can be rescued over USB. |
+| TECHO5 doesn't start | Hold Action and plug in the power. Fastboot still works, so run the installer again, or go back to Fire OS. |
+
+Stuck on something else? Open an issue and paste what the installer said. Leave out your Wi-Fi password, the key, the
+serial number and the files in `backups`.
+
+## What it writes
+
+The unlock changes the partition table, so the boot slots are bigger.
+
+The installer writes three things: `system_b` with TECHO5's files, `boot_b` with its boot image, and the record in
+`misc` that says which slot starts. It copies `boot_a`, `boot_b`, `misc` and Fire OS's `system_b` to
+`backups/<serial>/` first, and reads back everything it writes. Slot B is chosen last, so an install that's cut short
+still starts Fire OS.
+
+The board is described in [hardware-pascal.md](hardware-pascal.md).
+
+## Credits
+
+- [Devily0204](https://github.com/Devily0204/echo-mt8167-installer) made the unlock tool and its rescue system.
+- [apnar](https://www.printables.com/model/1993259) made the dock.
+- TECHO5 on this Echo builds on the 2019 Echo Dot 3rd gen's port by [Jer0](https://github.com/Jer0).

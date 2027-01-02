@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="images/biscuit.png" alt="BISCUIT" width="110">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="110">&nbsp;&nbsp;<img src="images/laser.png" alt="LASER" width="110">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="110">&nbsp;&nbsp;<img src="images/crumpet.png" alt="CRUMPET" width="110">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="110">&nbsp;&nbsp;<img src="images/lidar.png" alt="LIDAR" width="110">&nbsp;&nbsp;<img src="images/brownie.png" alt="BROWNIE" width="110">&nbsp;&nbsp;<img src="images/ganache.png" alt="GANACHE" width="110">&nbsp;&nbsp;<img src="images/cannoli.png" alt="CANNOLI" width="110">&nbsp;&nbsp;<img src="images/churro.png" alt="CHURRO" width="110">
+  <img src="images/biscuit.png" alt="BISCUIT" width="110">&nbsp;&nbsp;<img src="images/radar.png" alt="RADAR" width="110">&nbsp;&nbsp;<img src="images/laser.png" alt="LASER" width="110">&nbsp;&nbsp;<img src="images/donut.png" alt="DONUT" width="110">&nbsp;&nbsp;<img src="images/crumpet.png" alt="CRUMPET" width="110">&nbsp;&nbsp;<img src="images/pascal.png" alt="PASCAL" width="110">&nbsp;&nbsp;<img src="images/cupcake.png" alt="CUPCAKE" width="110">&nbsp;&nbsp;<img src="images/lidar.png" alt="LIDAR" width="110">&nbsp;&nbsp;<img src="images/brownie.png" alt="BROWNIE" width="110">&nbsp;&nbsp;<img src="images/ganache.png" alt="GANACHE" width="110">&nbsp;&nbsp;<img src="images/cannoli.png" alt="CANNOLI" width="110">&nbsp;&nbsp;<img src="images/churro.png" alt="CHURRO" width="110">
 </p>
 
 <h1 align="center">TECHO5 Dot</h1>
@@ -34,7 +34,7 @@
 
 ---
 
-TECHO5 Dot replaces Fire OS and Alexa on eleven Amazon Echo speakers (Dots, Echos, the Echo Plus, the Input and the Pop) with a small Alpine Linux system and one daemon, `echod`. Each becomes a local Home Assistant voice satellite: it hears the wake word on the device, talks to Home Assistant over its encrypted native API, and sends nothing to Amazon. It uses the internet only to check this repo for ed25519-signed updates and set its clock. It's a sibling of [TECHO5](https://github.com/HuskerMinion/techo5), which does the same for the Echo Show 5; both run the same daemon source, built per device.
+TECHO5 Dot replaces Fire OS and Alexa on twelve Amazon Echo speakers (Dots, Echos, the Echo Plus, the Input and the Pop) with a small Alpine Linux system and one daemon, `echod`. Each becomes a local Home Assistant voice satellite: it hears the wake word on the device, talks to Home Assistant over its encrypted native API, and sends nothing to Amazon. It uses the internet only to check this repo for ed25519-signed updates and set its clock. It's a sibling of [TECHO5](https://github.com/HuskerMinion/techo5), which does the same for the Echo Show 5; both run the same daemon source, built per device.
 
 TECHO5 Dot's daemon began as [EchoLocal](https://github.com/ygelfand/echolocal)'s Echo Dot 2 daemon by Yuri Gelfand (MIT), which first made the Echo Dot 2 an ESPHome-native Home Assistant satellite. It has grown a great deal since, as TECHO5's `echod`. Most of EchoLocal's original code is still in it, including the wake word engine, the audio client and the service framework. See [NOTICE](NOTICE) for the full attribution.
 
@@ -48,7 +48,7 @@ I plan to support it for a long time. Keep your backups.
 | [Echo 2nd gen](#echo-2nd-gen) (2017) | XC56PY | `radar` | Working on several units | [install-radar.md](docs/install-radar.md) |
 | [Echo Dot 3rd gen, 2018](#echo-dot-3rd-gen) | D9N29T | `donut` | Working on several units | [install-donut.md](docs/install-donut.md) |
 | [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on ten units; Bluetooth audio since dot-v1.0.114 | [install-crumpet.md](docs/install-crumpet.md) |
-| [Echo 3rd gen](#echo-3rd-gen) (2019) | R9P2A5 | `pascal` | Not in a release yet; being tried on one unit | [install-pascal.md](docs/install-pascal.md) (draft) |
+| [Echo 3rd gen](#echo-3rd-gen) (2019) | R9P2A5 | `pascal` | New, run on one unit; needs a release newer than dot-v1.0.122 | [install-pascal.md](docs/install-pascal.md) |
 | [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on several units | [install-cupcake.md](docs/install-cupcake.md) |
 | [Echo Plus 2nd gen](#echo-plus-2nd-gen) (2018) | L9D29R | `lidar` | New, run on two units | [install-lidar.md](docs/install-lidar.md) |
 | [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on several units | [install-brownie.md](docs/install-brownie.md) |
@@ -66,7 +66,7 @@ The Echo Dot 3rd gen with clock is a different board and isn't supported.
 - A computer with Python 3, `git` and, for most devices, `adb`. Your device's guide says which system works.
 - Home Assistant.
 
-The Dots and Echos that use `install-dot.py` need unlocking first. So do the 2019 Dot 3rd gen, the Echo Plus 2nd gen and the Dot 5th gen. Their guides say what to use. The Echo Dot 4th gen, Echo Dot 4th gen with clock, Echo 4th gen and Echo Pop don't need rooting first.
+The Dots and Echos that use `install-dot.py` need unlocking first. So do the 2019 Dot 3rd gen, the Echo 3rd gen, the Echo Plus 2nd gen and the Dot 5th gen. Their guides say what to use. The Echo Dot 4th gen, Echo Dot 4th gen with clock, Echo 4th gen and Echo Pop don't need rooting first.
 
 ## Installing
 
@@ -187,21 +187,26 @@ Details are in [docs/install-crumpet.md](docs/install-crumpet.md) and [docs/hard
 
 ### Echo 3rd gen
 
-The round Echo of 2019 is model R9P2A5 (`pascal`). **It isn't in a release yet**, so there's nothing to install. TECHO5 runs on one unit, mine, put there with my own test scripts.
+<img src="images/pascal.png" alt="PASCAL" width="90" align="right">
 
-What works there:
+The round 2019 model R9P2A5 (`pascal`). It has the 2019 Dot 3's chip, kernel and storage, with seven microphones and a woofer and tweeter. It runs the Dot 3's root filesystem with its own daemon (`arm-pascal`). New, run on one unit. It needs a release newer than dot-v1.0.122.
 
+What works:
+
+- Voice with Home Assistant, the on-device wake word and all seven microphones
 - The woofer and tweeter, with Amazon's own tuning read from the unit
-- All seven microphones, the wake word, the buttons and the light ring
 - The 3.5 mm jack, as an output and as a line in
-- Wi-Fi, Bluetooth music, the light sensor, and updates and **Roll back** from Home Assistant
+- The buttons, hardware mute, light ring and light sensor
+- Wi-Fi, Bluetooth music and Music Assistant
+- Updates and **Roll back** from Home Assistant
 
-What's missing:
+What's different:
 
-- The unlock tool, [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer), doesn't support this Echo yet.
-- `tools/install-pascal.py` and going back to Fire OS haven't been tried on a real unit.
+- There's no USB socket. You take off the rubber foot and connect three wires to pads under it, with a [3D-printed plug](docs/install-pascal.md#the-plug-i-use) or solder. The case stays closed.
+- It needs unlocking first, with [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer). That tool's support for this Echo isn't in one of its releases yet, so the guide shows how to build it.
+- Fire OS stays in slot A, and TECHO5 goes in slot B.
 
-It has the 2019 Dot 3's chip, kernel and storage, so it runs that Dot's root filesystem with its own daemon (`arm-pascal`). The draft guide is [docs/install-pascal.md](docs/install-pascal.md).
+Install: [docs/install-pascal.md](docs/install-pascal.md). Board: [docs/hardware-pascal.md](docs/hardware-pascal.md).
 
 ### Echo Input
 
@@ -443,6 +448,7 @@ About the same, not faster. By Linux's own clock, the Dot is on Wi-Fi at 21 s an
 - [docs/hardware-radar.md](docs/hardware-radar.md): Echo 2nd gen board, audio, kernel, unlock and USB.
 - [docs/hardware-donut.md](docs/hardware-donut.md): Echo Dot 3rd gen board, partitions, boot image, Wi-Fi, audio and Bluetooth modules.
 - [docs/hardware-crumpet.md](docs/hardware-crumpet.md): 2019 Echo Dot 3rd gen storage, partitions and boot image.
+- [docs/hardware-pascal.md](docs/hardware-pascal.md): Echo 3rd gen board, USB pads, audio and boot.
 - [docs/hardware-cupcake.md](docs/hardware-cupcake.md): Echo Input differences from the Echo Dot 3rd gen and open checks.
 - [docs/hardware-cannoli.md](docs/hardware-cannoli.md): Echo Dot 5th gen board.
 - [docs/microphones.md](docs/microphones.md): array measurements, echo cancellation and the LED whine that turned out to be Fire OS's.
@@ -454,6 +460,7 @@ About the same, not faster. By Linux's own clock, the Dot is on Wi-Fi at 21 s an
 - `cmd/ubiblock`: UBI block management and volume updates, for the Dot 5.
 - Daemon source: [TECHO5](https://github.com/HuskerMinion/techo5), branch `main`, built with `-tags dot`. Other targets use:
   - `-tags dot,donut` for Echo Dot 3rd gen and Echo Input
+  - `-tags dot,donut,pascal` for Echo 3rd gen
   - `-tags dot,lidar` for Echo Plus 2nd gen, built for arm64
   - `-tags dot,cannoli` for Echo Dot 5th gen
   - `-tags dot,cannoli,brownie` for Echo Dot 4th gen and with clock
@@ -476,6 +483,7 @@ Codename badges are photos from Wikimedia Commons:
 | CANNOLI | Sicilian cannoli with pistachio, candied orange and chocolate chips, photo by mat's eye, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Cannoli_siciliani_(7472226896).jpg) | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
 | CHURRO | Churros de lazo, looped churros, photo by Juan Emilio Prades Bel, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Churros_de_lazo.jpg) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | CRUMPET | Two crumpets, photo by Joe Nixon from Leeds, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Two_crumpets_copy.jpg) | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
+| PASCAL | The calculator Blaise Pascal built in 1642, at the Musée des Arts et Métiers in Paris, photo by Tieum512, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Machine_a_Calculer_Blaise_Pascale_1642_-_Mus%C3%A9e_des_arts_et_m%C3%A9tiers.jpg) | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
 | GANACHE | Chocolate ganache being poured, photo by Luisa Contreras, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:00_Ganach%C3%A9_de_chocolate.jpg) | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
 | LASER | Laser guide star of ESO's Very Large Telescope pointed at the Milky Way's center, photo by ESO/Yuri Beletsky, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Laser_Towards_Milky_Ways_Centre.jpg) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 

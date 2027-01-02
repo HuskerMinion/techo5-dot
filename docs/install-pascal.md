@@ -36,8 +36,6 @@ You'll watch the ring a lot, so here's what it means.
 
 ## Step 1: Connect USB
 
-**[not ready]** Photos of the base are still missing here.
-
 Unplug the Echo and take off the rubber foot. The pads are behind a small window in the base. Connect three wires of
 the USB cable to these pads:
 
@@ -66,6 +64,10 @@ The pads are laid out as on the Echo Plus 2nd gen, and the same 3D-printed adapt
 Print it with the engraved side down, without supports. It takes three P100-J pogo pins, marked D+, D− and GND. Let
 the tips stick out about 4 mm from the flat underside of the bar. Two of the Echo's own base screws hold it, and it
 only fits one way around. There's no hole over TM33.
+
+![The base of the Echo with the rubber foot off and the plug screwed on, three pogo pins standing in it with a test clip on each](images/pascal-usb/plug.jpg)
+
+That's mine, with the case closed and a test clip on each pin. Only one of the two screws is in.
 
 [apnar's dock](https://www.printables.com/model/1993259) is another way, and was made on an Echo 3rd gen. The Echo
 stands on it with its case on. It takes three P100-B1 pins.

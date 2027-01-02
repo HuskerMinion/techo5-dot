@@ -16,7 +16,7 @@ don't unplug it or touch the USB wires while anything is being written.
 
 Fire OS stays on the Echo, in slot A. TECHO5 goes in slot B and starts at every power-on.
 
-You need a TECHO5 release newer than dot-v1.0.122. Older ones have no files for this Echo, and the installer stops
+You need dot-v1.0.123 or later. Older ones have no files for this Echo, and the installer stops
 before it touches anything.
 
 ## What you'll need
@@ -333,7 +333,7 @@ I haven't run `--restore` on a real Echo. It passes its offline tests.
 | `Pascal (Echo 3rd Gen) supports Mode 0 ... only` | Use the two commands in steps 5 and 6 as they are. The tool's menu offers things this Echo can't do. |
 | `this needs a version of echo-mt8167-installer that supports the Echo 3rd gen` | `--mt8167` points at another copy of the tool. Use the folder you built in [step 1](#build-the-unlock-tool). |
 | `echo-mt8167-installer's unlock is not on this Echo` | Do step 6 first. An Amazon update can take the unlock off too. |
-| `has no root filesystem for arm-pascal` | That TECHO5 release has no files for this Echo. You need one newer than dot-v1.0.122. |
+| `has no root filesystem for arm-pascal` | That TECHO5 release has no files for this Echo. You need dot-v1.0.123 or later. |
 | `was not made for this Echo` | The file you gave with `--rootfs` is for another device. Build it with `--board pascal`. |
 | `this Echo's two loaders are not the same one` | Nothing was written. I don't have a tested way around this yet. Please open an issue. |
 | `this Echo starts Fire OS from slot B` | Nothing was written. Run the installer with `--select a`, and check that Fire OS starts. Keep it off your Wi-Fi. Then do step 7 again. |

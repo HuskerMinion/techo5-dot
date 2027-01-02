@@ -1,7 +1,7 @@
 # Putting TECHO5 on an Echo Plus 2nd gen
 
-This page is for the Echo Plus 2nd gen from 2018: model **L9D29R**, also called `lidar`. It's the fabric one with
-the temperature sensor and the Zigbee radio. The first Echo Plus and the Echo 2nd gen are different devices.
+This page is for the Echo Plus 2nd gen from 2018: model **L9D29R**, also called `lidar`. It's a small round
+tower with a temperature sensor and a Zigbee radio. The first Echo Plus and the Echo 2nd gen are different devices.
 
 This is one of the harder installs. You have to unlock the Echo first, and you connect USB wires to its board.
 

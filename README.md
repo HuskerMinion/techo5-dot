@@ -235,7 +235,7 @@ Install: [docs/install-cupcake.md](docs/install-cupcake.md). It needs Fire OS 6.
 
 <img src="images/lidar.png" alt="LIDAR" width="90" align="right">
 
-The 2018 model L9D29R (`lidar`): the fabric one with a temperature sensor and a Zigbee radio. It's new, and it runs on two units so far.
+The 2018 model L9D29R (`lidar`): a small round tower with a temperature sensor and a Zigbee radio. It's new, and it runs on two units so far.
 
 What works:
 

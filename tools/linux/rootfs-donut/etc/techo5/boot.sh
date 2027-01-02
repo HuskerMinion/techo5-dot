@@ -71,7 +71,9 @@ SLOT=$($BB cat /run/techo5/slot 2>/dev/null)
 # /run/techo5/inplace and without it never stages one. Taken out of the slot as they are read: they live on
 # the slot's own disk under the tmpfs, where a later boot by another ramdisk must not find them.
 CRUMPET=
-[ "$($BB cat /run/techo5/board 2>/dev/null)" = crumpet ] && CRUMPET=1
+# The one with a clock (doebrite) is that board too, as far as this script goes.
+BOARD=$($BB cat /run/techo5/board 2>/dev/null)
+case "$BOARD" in crumpet | doebrite) CRUMPET=1 ;; esac
 INPLACE=$($BB cat /run/techo5/inplace 2>/dev/null)
 $BB rm -f /run/techo5/board /run/techo5/inplace
 # 0755, not the 1777 a tmpfs gets without a mode: root's scripts and the daemon use fixed names in
@@ -114,7 +116,7 @@ $BB mdev -s
 echo 7 4 1 7 > /proc/sys/kernel/printk
 
 say() { echo "techo5-donut boot: $*"; }
-say "slot $($BB cat /run/techo5/slot 2>/dev/null) release $($BB cat /etc/techo5-release 2>/dev/null)${CRUMPET:+ on crumpet}"
+say "slot $($BB cat /run/techo5/slot 2>/dev/null) release $($BB cat /etc/techo5-release 2>/dev/null)${CRUMPET:+ on $BOARD}"
 
 # The 2019 Dot 3's mute latch reports its state on GPIO 108 (the kernel's gpio-privacy driver). Started from
 # flash, that pin has the chip's pull-up on, which the latch cannot pull down: the button cuts the microphones
@@ -322,6 +324,7 @@ if [ -d $g ]; then
 	case "$($BB tr -d '\000 ' < /proc/idme/device_type_id 2>/dev/null)" in
 	A1JJ0KFC4ZPNJ3) echo "Echo Input Linux" > $g/iProduct 2>/dev/null ;;
 	A1RABVCI4QCIKC) echo "Echo Dot 3 2019 Linux" > $g/iProduct 2>/dev/null ;;
+	A30YDR2MK8HMRV) echo "Echo Dot 3 with clock Linux" > $g/iProduct 2>/dev/null ;;
 	*) echo "Echo Dot 3 Linux" > $g/iProduct 2>/dev/null ;;
 	esac
 	sn=$($BB sed -n 's/.*androidboot.serialno=\([^ ]*\).*/\1/p' /proc/cmdline)

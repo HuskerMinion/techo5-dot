@@ -657,6 +657,7 @@ foreach ($h in 'pryon_stream', 'vendorwake-exec') {
 }
 # The mark the 2019 Echo Dot 3rd gen looks for before it installs a release (TECHO5 boardfit_linux.go).
 if ($inDonut -notcontains 'etc/techo5/boards/crumpet') { throw "$rootfsDonut has no etc/techo5/boards/crumpet: the 2019 Echo Dot 3rd gen would refuse it" }
+if ($inDonut -notcontains 'etc/techo5/boards/doebrite') { throw "$rootfsDonut has no etc/techo5/boards/doebrite: the Echo Dot 3rd gen with clock would refuse it" }
 if ($inDonut -notcontains 'usr/local/sbin/techo5-vendor-wake-adopt') { throw "$rootfsDonut has no usr/local/sbin/techo5-vendor-wake-adopt" }
 # Its Bluetooth stack: without these modules that one has no Bluetooth audio, and nothing would say so here.
 foreach ($m in 'cmac', 'bluetooth', 'hci_vhci', 'rfcomm') {

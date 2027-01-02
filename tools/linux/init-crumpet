@@ -15,6 +15,9 @@
 # that fails here has to end in this rescue environment. Whatever happens, the Action button held at
 # power-on gives the loader's fastboot, and from it a rescue system in RAM that can select slot A again.
 #
+# The one with a clock (doebrite) runs this too: it differs in the clock and in how its loader is got past
+# (build-doebrite-image.py), and is told apart by its device type.
+#
 # Storage is raw NAND under UBI, attached by the kernel (ubi.mtd= on its command line). Everything of
 # TECHO5's is in one UBIFS volume, system_b, mounted at /data: the store, the logs, the daemon's state.
 # Fire OS's userdata is never mounted, and nothing is written to misc, to a boot volume or to system_a.
@@ -190,6 +193,7 @@ boot_slot() {
 	# The root filesystem is the Dot 3's (rootfs-donut): this tells its boot.sh that storage is this
 	# unit's, with /data and /store mounted already.
 	echo crumpet > /newroot/run/techo5/board
+	[ "$($BB tr -d '\000 ' < /proc/idme/device_type_id 2>/dev/null)" = A30YDR2MK8HMRV ] && echo doebrite > /newroot/run/techo5/board
 	# Tells the daemon's updater this ramdisk finishes an in-place update (slotctl inplace-apply, above).
 	echo 1 > /newroot/run/techo5/inplace
 	$BB mount --bind $STOREDIR /newroot/store || { say "bind of the store failed"; $BB umount /newroot; return 1; }

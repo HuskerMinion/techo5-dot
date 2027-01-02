@@ -36,7 +36,7 @@ You'll watch the ring a lot, so here's what it means.
 
 ## Step 1: Connect USB
 
-**[not ready]** Photos of how it opens and of the pads are still missing here.
+**[not ready]** Photos of how it opens are still missing here.
 
 Unplug the Echo and open it. Connect three wires of the USB cable to these pads:
 
@@ -46,6 +46,10 @@ Unplug the Echo and open it. Connect three wires of the USB cable to these pads:
 | White (D−) | TM5 |
 | Black (ground) | TM37 |
 | Red (5 V) | **Leave it off** |
+
+![The Echo's board with the six USB pads enlarged: D+ is TM4 and D− is TM5 in the top row, ground is TM37 below TM4, and TM33 below TM5 stays empty](images/pascal-usb/pads.jpg)
+
+The board photo is from the FCC teardown. The labels are mine.
 
 **Stay off TM33.** It's right beside them, and it carries about 17 V on the Echo Plus 2nd gen, which has the same
 pads.

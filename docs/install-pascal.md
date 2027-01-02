@@ -1,11 +1,12 @@
 # Putting TECHO5 on an Echo 3rd gen
 
-> **Draft. Don't follow this yet.** TECHO5 runs on one Echo 3rd gen, installed with my own test scripts. The unlock
-> tool doesn't support this Echo yet, so the steps marked **[not ready]** can't be followed.
+> **Draft. Don't follow this yet.** TECHO5 runs on one Echo 3rd gen, mine, installed with my own test scripts. No
+> release has files for this Echo, and the unlock tool doesn't support it yet. Steps marked **[not ready]** can't be
+> followed. Parts marked **[not tested]** are written but have never run on a real Echo.
 
 This page is for the round, fabric-covered Echo 3rd gen, model **R9P2A5**, also called `pascal`. The model number is on
-the bottom. The small Echo Dot 3rd gen has
-[its own guide](install-donut.md).
+the bottom. The small Echo Dot 3rd gen has its own guides:
+[2018](install-donut.md) and [2019](install-crumpet.md).
 
 You open the Echo, connect a USB cable to three pads, back it up, unlock it and install TECHO5. Fire OS stays in
 slot A, and TECHO5 goes in slot B.
@@ -34,6 +35,8 @@ You'll watch the ring a lot, so here's what it means.
 | Red | The microphones are muted. |
 
 ## Step 1: Connect USB
+
+**[not ready]** Photos of how it opens and of the pads are still missing here.
 
 Unplug the Echo and open it. Connect three wires of the USB cable to these pads:
 
@@ -81,16 +84,25 @@ the Echo needs.
 
 ## Step 5: Install TECHO5
 
-**[not ready]** The installer is written and passes its offline tests. It hasn't installed a real Echo yet, and it
-needs an unlock tool that supports this one.
+**[not ready] [not tested]** The installer passes its offline tests, but it hasn't installed a real Echo yet. It needs
+an unlock tool that supports this Echo, and a TECHO5 release with files for it.
+
+Do a dry run first. It checks everything and writes nothing on the Echo:
 
 ```
 git clone https://github.com/HuskerMinion/techo5-dot
 cd techo5-dot
+python3 tools/install-pascal.py --mt8167 ~/echo-mt8167-installer --dry-run
+```
+
+If that ends well, install:
+
+```
 python3 tools/install-pascal.py --mt8167 ~/echo-mt8167-installer
 ```
 
-It asks for a name and your Wi-Fi, and then for fastboot as in step 2. Don't unplug the Echo until it says so.
+It asks for a name and your Wi-Fi, and then for fastboot as in step 2. Before it erases anything, it shows what will
+go and you type `ERASE`. Don't unplug the Echo until it says so.
 
 At the end, unplug the Echo and plug it in again with no button held. The first start takes about half a minute.
 Leave the USB wires on until you've seen TECHO5 start.
@@ -123,7 +135,35 @@ Music, wake words and the rest are in
 | Timers | Work, with sound. |
 | 3.5 mm jack, as a line input | Works. Tested with music from another Echo on a 3.5 mm cable. Choose **Internal speaker, jack is line in** under **Audio output**. |
 | Updates and Roll back from Home Assistant | Work. |
-| Going back to Fire OS | Not tested yet. |
+| A new version that doesn't start | **[not tested]** TECHO5 should go back to the version before by itself. |
+| Going back to Fire OS | **[not tested]** |
+
+## Updates
+
+Updates come through Home Assistant, and only the files that changed are downloaded. On my Echo one took 17 MB of
+download and about 90 seconds. The version before stays in the other slot, and **Roll back** returns to it.
+
+TECHO5 takes about 49 MB of the 124 MB it has. An update adds 23 to 27 MB, because the two versions share most files.
+If an update is refused for lack of room, do what the [2019 Dot's guide](install-crumpet.md#room-for-updates) says.
+
+## Going back to Fire OS
+
+**[not tested]** Fire OS hasn't started on my Echo since the unlock changed the partition table. These are written, and
+pass their offline tests. Both need the USB wires and fastboot.
+
+Start Fire OS, and keep TECHO5 in slot B:
+
+```
+python3 tools/install-pascal.py --mt8167 ~/echo-mt8167-installer --select a
+```
+
+Put slot B back as it was before TECHO5, from the copies in `backups/<serial>/`:
+
+```
+python3 tools/install-pascal.py --mt8167 ~/echo-mt8167-installer --restore
+```
+
+**Keep Fire OS off your Wi-Fi then too.**
 
 ## If something goes wrong
 

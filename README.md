@@ -48,6 +48,7 @@ I plan to support it for a long time. Keep your backups.
 | [Echo 2nd gen](#echo-2nd-gen) (2017) | XC56PY | `radar` | Working on several units | [install-radar.md](docs/install-radar.md) |
 | [Echo Dot 3rd gen, 2018](#echo-dot-3rd-gen) | D9N29T | `donut` | Working on several units | [install-donut.md](docs/install-donut.md) |
 | [Echo Dot 3rd gen, 2019 refresh](#echo-dot-3rd-gen-2019) | C78MP8 | `crumpet` | Working on ten units; Bluetooth audio since dot-v1.0.114 | [install-crumpet.md](docs/install-crumpet.md) |
+| [Echo 3rd gen](#echo-3rd-gen) (2019) | R9P2A5 | `pascal` | Not in a release yet; being tried on one unit | [install-pascal.md](docs/install-pascal.md) (draft) |
 | [Echo Input](#echo-input) (2018) | C1125P | `cupcake` | Working on several units | [install-cupcake.md](docs/install-cupcake.md) |
 | [Echo Plus 2nd gen](#echo-plus-2nd-gen) (2018) | L9D29R | `lidar` | New, run on two units | [install-lidar.md](docs/install-lidar.md) |
 | [Echo Dot 4th gen](#echo-dot-4th-gen) (2020) | B7W64E | `brownie` | Working on several units | [install-brownie.md](docs/install-brownie.md) |
@@ -183,6 +184,24 @@ What's different:
 - `tools/linux/build-crumpet-image.py` builds the boot image for `boot_b`. Fire OS stays in `boot_a` and `system_a`.
 
 Details are in [docs/install-crumpet.md](docs/install-crumpet.md) and [docs/hardware-crumpet.md](docs/hardware-crumpet.md).
+
+### Echo 3rd gen
+
+The round Echo of 2019 is model R9P2A5 (`pascal`). **It isn't in a release yet**, so there's nothing to install. TECHO5 runs on one unit, mine, put there with my own test scripts.
+
+What works there:
+
+- The woofer and tweeter, with Amazon's own tuning read from the unit
+- All seven microphones, the wake word, the buttons and the light ring
+- The 3.5 mm jack, as an output and as a line in
+- Wi-Fi, Bluetooth music, the light sensor, and updates and **Roll back** from Home Assistant
+
+What's missing:
+
+- The unlock tool, [echo-mt8167-installer](https://github.com/Devily0204/echo-mt8167-installer), doesn't support this Echo yet.
+- `tools/install-pascal.py` and going back to Fire OS haven't been tried on a real unit.
+
+It has the 2019 Dot 3's chip, kernel and storage, so it runs that Dot's root filesystem with its own daemon (`arm-pascal`). The draft guide is [docs/install-pascal.md](docs/install-pascal.md).
 
 ### Echo Input
 
@@ -428,7 +447,7 @@ About the same, not faster. By Linux's own clock, the Dot is on Wi-Fi at 21 s an
 - [docs/hardware-cannoli.md](docs/hardware-cannoli.md): Echo Dot 5th gen board.
 - [docs/microphones.md](docs/microphones.md): array measurements, echo cancellation and the LED whine that turned out to be Fire OS's.
 - [docs/building.md](docs/building.md): building the kernel, modules, `wpa_supplicant`, `bluez-alsa`, the daemon and the root filesystems yourself.
-- `tools/`: the device installers (`install-dot.py`, `install-crumpet.py`, `install-lidar.py`, `install-cannoli.py`, `install-brownie.py`, `install-ganache.py`, `install-laser.py`, `install-churro.py`), plus `cannoli-boot-default.py`, `set-wifi.py`, `update-boot.py` and `backup-dot.py`.
+- `tools/`: the device installers (`install-dot.py`, `install-crumpet.py`, `install-pascal.py`, `install-lidar.py`, `install-cannoli.py`, `install-brownie.py`, `install-ganache.py`, `install-laser.py`, `install-churro.py`), plus `cannoli-boot-default.py`, `set-wifi.py`, `update-boot.py` and `backup-dot.py`.
 - `tools/linux/`: initramfs, root filesystem overlays, slot tool, firewall, kernel, and build scripts and patches for `cannoli_hwfixup`, `wpa_supplicant` and `bluez-alsa`.
 - `hardware/laser/`: two printable plugs for the Echo 4th gen's USB pads, for pogo pins or jumper wires.
 - `cmd/wmtup`: Wi-Fi chip bring-up without Android, for the Dot 2 and Echo 2.

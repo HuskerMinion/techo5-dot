@@ -112,7 +112,21 @@ for less than a second, and WSL is too slow to catch it. The Dot without a clock
 
 **Mac:** tonygauderman unlocked and installed a Dot 5 from an Apple Silicon Mac
 ([#246](https://github.com/HuskerMinion/techo5-dot/issues/246)). That was before dot-v1.0.120, so they used a Linux
-machine for the two builds. Those builds are gone now, but we don't have a report of an install from only a Mac yet.
+machine for the two builds. Those builds are gone now, and since then two Dots 5 without a clock have been unlocked
+and installed from a Mac alone, with firebreak 2.0.1 and dot-v1.0.120 on one Dot and dot-v1.0.122 on the other.
+Nothing was compiled and no other computer was used. The steps are the ones above, with `adb`, `fastboot` and `uv`
+from Homebrew. This is what was different:
+
+- Make sure no other adb server is running on the Mac. If one is, give firebreak and the installer their own with
+  `ANDROID_ADB_SERVER_PORT=<port>` in every command.
+- In the rescue system a read from the Dot could stop half-way (`ERROR: Truncated UBI read`,
+  `Backup read failed or was truncated` or `ERROR: Cannoli ADB operation failed`). It came right every time: power-cycle
+  the Dot, which comes back in the rescue system, run `adb kill-server` and `adb start-server`, then start the unlock
+  again. It carries on from where the Dot is.
+- Holding each adb read still for a moment and then letting it go, over and over (`kill -STOP` and `kill -CONT` on the
+  client), let the back-ups read without a stop.
+- If adb shows `unauthorized` some minutes after it showed `device`, run `adb kill-server` and `adb start-server`.
+
 After `cannoli-boot-default.py --reboot`, the script may say it timed out even though the Dot started TECHO5 fine.
 
 **Arch Linux:** there's no `dialout` group, so firebreak's `usermod` line fails as a whole and adds you to
